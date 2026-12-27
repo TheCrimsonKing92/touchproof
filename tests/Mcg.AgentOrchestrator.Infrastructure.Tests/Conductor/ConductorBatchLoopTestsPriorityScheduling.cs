@@ -15,7 +15,7 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
     [InlineData(false)]
     public void DependencyPriorityOrdersGateThenIntegratesBeforeWorker(bool high)
     {
-        using var isolation = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolation = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         using var fixture = new SchedulingFixture(high);
         Assert.Equal(AgentRole.Developer, fixture.H.Tasks.Single().RequiredRole);
         Assert.Equal(WorkTaskStatus.Assigned, fixture.H.Tasks.Single().Status);
@@ -60,7 +60,7 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
     [Fact]
     public void RelaunchDriftRepairOrdersAdmissionAndCheckpointsDependency()
     {
-        using var isolation = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolation = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         using var fixture = new SchedulingFixture(true);
         var snapshot = fixture.Kernel.ExportSnapshot();
         Assert.Equal("high", snapshot.Goals.Single(goal => goal.Id == fixture.D.Id.Value).PriorityScheduling!.EffectiveLevel);
@@ -86,7 +86,7 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
     [InlineData(false, false)]
     public void GroupingKeepsHighHeadAndPreservesNormalPair(bool high, bool compatible)
     {
-        using var isolation = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolation = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var root = CreateTempDirectory("priority-groups");
         try
         {
@@ -137,7 +137,7 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
     [InlineData(true, false)]
     public void DependencyPairNeverEntersCohortOrTrain(bool train, bool dependency)
     {
-        using var isolation = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolation = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var root = CreateTempDirectory("priority-dependent-group");
         try
         {
@@ -224,7 +224,7 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
     [Fact]
     public void CriticalGoalCannotPreemptLiveAttemptOrBypassDependency()
     {
-        using var isolation = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolation = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var root = CreateTempDirectory("priority-live");
         try
         {
@@ -279,7 +279,7 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
     [Fact]
     public void ReconciledReceiptDoesNotCountAsNewPriorityAdmission()
     {
-        using var isolation = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolation = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var root = CreateTempDirectory("priority-receipt");
         try
         {

@@ -15,7 +15,7 @@ public sealed class ConductorBatchLoopTestsGoalPriorityAdmission : ConductorBatc
     [Xunit.InlineData(true, 4)]
     public void PriorityOrdersTheNextWorkerWithoutWithholdingCapacity(bool critical, int cap)
     {
-        using var scope = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var scope = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var kernel = new AgentOrchestratorKernel();
         var goals = Enumerable.Range(0, 4).Select(i => GoalLifecycleCommands.CreateAndActivateSimpleGoal(
             kernel, DefaultAgents(), $"Goal {i}")).ToArray();
@@ -50,7 +50,7 @@ public sealed class ConductorBatchLoopTestsGoalPriorityAdmission : ConductorBatc
     [Xunit.Fact]
     public void CriticalLeadsAcceptanceAdmissionOrder()
     {
-        using var scope = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var scope = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         Assert.Equal(new[] { 3, 0, 1, 2 }, AcceptanceOrder(true));
         Assert.Equal(new[] { 0, 1, 2, 3 }, AcceptanceOrder(false));
     }

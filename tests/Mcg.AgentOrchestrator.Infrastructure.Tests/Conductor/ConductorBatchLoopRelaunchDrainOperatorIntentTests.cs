@@ -181,7 +181,7 @@ public sealed class ConductorBatchLoopRelaunchDrainOperatorIntentTests(ITestOutp
                     handoffs++;
                     rebuildAtHandoff = File.ReadAllText(eventPath).Contains("LOOP_RELAUNCH_REBUILD", StringComparison.Ordinal);
                     store.EnqueueAsync(Retry(lateTarget, "after-rebuild", now)).GetAwaiter().GetResult();
-                    return ConductorLiveGroupedGateCountTests.Handoff();
+                    return GroupedGateSupport.Handoff();
                 }).Run(kernel, driver, ConductorAutonomyPolicy.Conservative, Path.Combine(root, "stop"),
                     maxIterations: 10, watchInterval: TimeSpan.FromSeconds(1), keepAliveWhenIdle: true,
                     persistGoalTick: (current, ids) => repository.SaveGoalSnapshotsAsync(

@@ -139,7 +139,7 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
     private sealed class AdmissionFixture : IDisposable
     {
         internal const string MainRevision = "cccccccccccccccccccccccccccccccccccccccc";
-        private readonly ConductorBatchLoopTestsParallelAcceptance.EnvVarScope _buildRoot;
+        private readonly ParallelAcceptanceSupport.EnvVarScope _buildRoot;
         private readonly IDisposable _liveGateProbe;
         private readonly HashSet<GoalId> _landed = [];
         private readonly Goal _landingGoal;
@@ -159,7 +159,7 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
 
         internal AdmissionFixture(string landingPath, bool grouped)
         {
-            _buildRoot = new ConductorBatchLoopTestsParallelAcceptance.EnvVarScope(
+            _buildRoot = new ParallelAcceptanceSupport.EnvVarScope(
                 DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable, Path.Combine(Root, "dotnet"));
             _liveGateProbe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
             _landingGoal = CreateVerifiedSimpleGoal(Kernel, "Land completed acceptance receipt");

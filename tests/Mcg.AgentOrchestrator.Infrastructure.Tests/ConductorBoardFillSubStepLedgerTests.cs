@@ -8,8 +8,8 @@ public sealed class ConductorBoardFillSubStepLedgerTests
     {
         using var h = new BoardFillTestHarness();
         h.Kernel.CreateGoal("Active board-fill timing fixture");
-        var ready = BoardFillReadyItemSelectorTests.Item();
-        var gated = BoardFillReadyItemSelectorTests.Item('b') with { Tags = "owner-gated" };
+        var ready = BoardFillReadyItems.Item();
+        var gated = BoardFillReadyItems.Item('b') with { Tags = "owner-gated" };
         var clock = new LedgerClock();
         var events = new ConductEventLogWriter(h.EventsPath);
         var host = new ConductorBoardFillHost(h.Store, (_, _) => throw new InvalidOperationException("Board is full"),
@@ -37,9 +37,9 @@ public sealed class ConductorBoardFillSubStepLedgerTests
         var loop = new ConductorBatchLoop(processCpuTime: () => clock.Cpu)
             .WithBoardFill(host).WithDiagnosticTimeProvider(clock);
 
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, h.Kernel,
-            ConductorBatchLoopTestsStepLedger.FixtureDriver());
-        var prewalk = ConductorBatchLoopTestsStepLedger.Phase(tick, "prewalk");
+        var tick = ConductorLoopStepFixture.OneTick(loop, h.Kernel,
+            ConductorLoopStepFixture.FixtureDriver());
+        var prewalk = ConductorLoopStepFixture.Phase(tick, "prewalk");
         Assert.Contains(",board-fill:24:1,", prewalk);
         Assert.Matches(@"board_fill_steps=board-fill-round-read:0:[1-9]\d*," +
             @"board-fill-backlog-acquisition:11:1,board-fill-epic-membership:13:1," +

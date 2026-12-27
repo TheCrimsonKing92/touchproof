@@ -113,7 +113,7 @@ public sealed class SoloRepairAdmissionPriorityTests(ITestOutputHelper output) :
             ConductorParallelAcceptanceAttemptCoordinator coordinator;
             if (live)
             {
-                coordinator = ConductorBatchLoopTestsParallelAcceptance.ThreadedAcceptanceAttemptCoordinator(
+                coordinator = ParallelAcceptanceSupport.ThreadedAcceptanceAttemptCoordinator(
                     _attemptRoot, out var waitForAttempts, acquireStableSlotLease: (_, _) => null);
                 _waitForAttempts = waitForAttempts;
             }
@@ -161,7 +161,7 @@ public sealed class SoloRepairAdmissionPriorityTests(ITestOutputHelper output) :
         internal Goal BindRepair(Goal dependent)
         {
             var repair = AddGoal("Repair", "repair.cs");
-            var finding = SoloRepairReplayTests.Finding() with
+            var finding = SoloRepairReplaySupport.Finding() with
             {
                 FailureSignature = new SoloRepairFailureSignature("Sample.Tests.SoloTests", "expected true")
             };

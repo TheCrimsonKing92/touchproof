@@ -10,8 +10,8 @@ public sealed class ConductorBatchLoopTestsPromptRolloutWatchLanding(ITestOutput
     public void LandingSinkPersistsNovelPhrasesAndReceiptReplayDoesNotResetWatch()
     {
         using var repo = new PromptRolloutTestRepository();
-        var now = PromptRolloutWatchEvaluationTests.LandedAt;
-        var kernel = new AgentOrchestratorKernel(new PromptRolloutWatchEvaluationTests.FixedClock());
+        var now = PromptRolloutSupport.LandedAt;
+        var kernel = new AgentOrchestratorKernel(new PromptRolloutSupport.FixedClock());
         var goal = kernel.CreateGoal("Prompt landing");
         var driver = MakeDriver();
         var receipt = new ConductorLandingReceipt(goal.Id.Value, [PromptRolloutPhraseStep.RoleRequirementsPath], repo.LandingSha);
@@ -27,7 +27,7 @@ public sealed class ConductorBatchLoopTestsPromptRolloutWatchLanding(ITestOutput
         var reloaded = Assert.Single(new PromptRolloutWatchStore(repo.StorePath).Load(_ => { }));
         Assert.Equal(repo.LandingSha, reloaded.LandingSha);
         Assert.Equal(goal.Id.Value, reloaded.LandingGoalId);
-        Assert.Equal(PromptRolloutWatchEvaluationTests.LandedAt, reloaded.LandedAt);
+        Assert.Equal(PromptRolloutSupport.LandedAt, reloaded.LandedAt);
         Assert.Contains("negative_control", reloaded.Phrases);
         Assert.Contains("revert-src", reloaded.Phrases);
         Assert.Equal("open", reloaded.State);
@@ -39,7 +39,7 @@ public sealed class ConductorBatchLoopTestsPromptRolloutWatchLanding(ITestOutput
     {
         using var repo = new PromptRolloutTestRepository();
         var coordinator = new PromptRolloutWatchCoordinator(repo.Root, new(repo.StorePath), _ => { });
-        var kernel = new AgentOrchestratorKernel(new PromptRolloutWatchEvaluationTests.FixedClock());
+        var kernel = new AgentOrchestratorKernel(new PromptRolloutSupport.FixedClock());
         var goal = kernel.CreateGoal("Ordinary landing");
         var driver = MakeDriver();
         new ConductorBatchLoop(promptRolloutWatch: coordinator, measuredSweep: _ =>
@@ -55,13 +55,13 @@ public sealed class ConductorBatchLoopTestsPromptRolloutWatchLanding(ITestOutput
     public void LoopTickWritesExactlyOneTypedConductEventAgainstLandingGoal()
     {
         using var repo = new PromptRolloutTestRepository();
-        var landedAt = PromptRolloutWatchEvaluationTests.LandedAt;
-        var kernel = new AgentOrchestratorKernel(new PromptRolloutWatchEvaluationTests.FixedClock());
+        var landedAt = PromptRolloutSupport.LandedAt;
+        var kernel = new AgentOrchestratorKernel(new PromptRolloutSupport.FixedClock());
         var landing = kernel.CreateGoal("Prompt landing");
         var store = new PromptRolloutWatchStore(repo.StorePath);
         store.Append(new(repo.LandingSha, landing.Id.Value, landedAt, ["negative_control", "revert-src"], [], [], []));
         foreach (var id in new[] { "aaaaaaaa", "bbbbbbbb", "dddddddd" })
-            PromptRolloutWatchEvaluationTests.AddEvent(kernel, id, AgentRole.Tester, ProgressKind.TaskRetried,
+            PromptRolloutSupport.AddEvent(kernel, id, AgentRole.Tester, ProgressKind.TaskRetried,
                 "revert-src", landedAt.AddSeconds(1));
         var logPath = Path.Combine(repo.Root, "conduct-events.log");
         var writer = new ConductEventLogWriter(logPath, utcNow: () => landedAt);

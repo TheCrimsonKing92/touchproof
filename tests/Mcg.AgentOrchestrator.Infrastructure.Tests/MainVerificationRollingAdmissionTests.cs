@@ -590,7 +590,7 @@ public sealed class MainVerificationRollingAdmissionTests
 
     private sealed class Fixture : IDisposable
     {
-        private readonly ConductorVerbStartTests.Fixture _root = new();
+        private readonly ConductorStartSupport.Fixture _root = new();
         private readonly SqliteRunEventStore _events;
         private readonly SpawnProcessIdentity _owner;
 

@@ -28,8 +28,8 @@ public sealed class AdmissionPrepSubStepTimingTests(ITestOutputHelper output) : 
         {
             if (measured.Contains(name)) cpu += TimeSpan.FromMilliseconds(7);
         });
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        var line = ConductorBatchLoopTestsStepLedger.Phase(tick, "acceptance-admission");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        var line = ConductorLoopStepFixture.Phase(tick, "acceptance-admission");
         Assert.StartsWith("PHASE_TIMING ", line);
         Assert.Contains(" prep_substeps=", line);
         foreach (var name in measured)

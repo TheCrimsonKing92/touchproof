@@ -221,7 +221,7 @@ public sealed class ProviderUsageHoldJsonTests
     private sealed class FixedTime : TimeProvider { public override DateTimeOffset GetUtcNow() => Start.AddMinutes(2); }
     private sealed class Fixture : IDisposable
     {
-        private readonly ConductorVerbStartTests.Fixture _workspace = new();
+        private readonly ConductorStartSupport.Fixture _workspace = new();
         internal OrchestratorWorkspace Workspace => _workspace.Workspace;
         internal readonly Clock Clock = new();
         internal readonly AgentOrchestratorKernel Kernel;
@@ -262,7 +262,7 @@ public sealed class ProviderUsageHoldJsonTests
             using var output = new StringWriter();
             using var error = new StringWriter();
             Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"], Workspace,
-                lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => Start.AddDays(-1),
+                lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => Start.AddDays(-1),
                 mainCommit: () => "fixture", output: output, error: error, time: new FixedTime(), readObserver: observer));
             Assert.Equal("", error.ToString());
             return output.ToString();

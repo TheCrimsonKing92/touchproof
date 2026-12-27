@@ -253,7 +253,7 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
             var holders = new AcceptanceHolderExitFixture();
             var coordinator = gateDeveloperTasks > 0 ? new ConductorGroupedGateAttemptCoordinator(Path.Combine(root, "gates"),
                 generationId: 111, isProcessAlive: pid => pid == 222, utcNow: () => now, classifyHolder: holders.Classify) : null;
-            var gate = coordinator is null ? null : ConductorLiveGroupedGateCountTests.SaveAttempt(coordinator, root, "train") with
+            var gate = coordinator is null ? null : GroupedGateSupport.SaveAttempt(coordinator, root, "train") with
             {
                 Members = [new(landing.Id.Value, "branch", "candidate", [], [], ChangeRiskTier.Behavior)]
             };
@@ -320,7 +320,7 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
                     {
                         handoffAtSleep = sleeps;
                         detachPersistedBeforeHandoff = detachPersisted;
-                        return ConductorLiveGroupedGateCountTests.Handoff();
+                        return GroupedGateSupport.Handoff();
                     })
                 {
                     ReadUpgradeDrainGateDurations = _ =>

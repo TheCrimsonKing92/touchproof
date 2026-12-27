@@ -485,7 +485,7 @@ public sealed class SoloRepairEvidenceTests
         bool wrongCandidateCase, string expected)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var candidatePath = Path.Combine(fixture.Root, "candidate.trx");
         var baselinePath = Path.Combine(fixture.Root, "baseline.trx");
         var candidateIdentity = wrongCandidateCase ? First + "(value: 2)" : finding.Identity;
@@ -612,7 +612,7 @@ public sealed class SoloRepairEvidenceTests
         using var fixture = new SoloAttributedFailureRouteFixture();
         var trx = Path.Combine(fixture.Root, scenario + ".trx");
         WriteTrx(trx, passed, First + $"(value: {observedCase})");
-        var finding = SoloRepairReplayTests.Finding() with { Identity = First + "(value: 1)" };
+        var finding = SoloRepairReplaySupport.Finding() with { Identity = First + "(value: 1)" };
         var result = FocusedResult(finding, finding.Main, trx, passed, executed, First + $"(value: {observedCase})");
 
         var validation = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(result,
@@ -631,7 +631,7 @@ public sealed class SoloRepairEvidenceTests
     public void FocusedRepairProof_RequiresTheOriginalProject(string wrongArm, string? observedProject)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var trx = Path.Combine(fixture.Root, "same-identity.trx");
         var validating = wrongArm == "validation";
         WriteTrx(trx, validating, finding.Identity);

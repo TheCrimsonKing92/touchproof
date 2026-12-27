@@ -14,7 +14,7 @@ public sealed class ConductorBatchLoopTestsFailedRoundCheckpointCancelExclusion 
         f.WriteEdits();
         var before = FailedRoundCheckpointFixture.Git(f.Worktree, "rev-parse", "HEAD");
         var store = new CancelDispatchIntentTestStore();
-        var intent = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.Intent(f.Goal, f.Worker)
+        var intent = CancelDispatchSupport.Intent(f.Goal, f.Worker)
             with { CreatedAt = f.Clock.UtcNow };
         await store.EnqueueAsync(intent);
         var runner = new BackgroundDispatchRunner(f.Clock,

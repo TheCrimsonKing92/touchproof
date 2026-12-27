@@ -118,7 +118,7 @@ public sealed class SoloRepairHighPriorityReservationCrossTickTests
             _ => new GoalLifecycleFacts(WorkspaceExists: true),
             (_, _, _, _) => throw new InvalidOperationException("Lookup cannot escalate."),
             (_, _) => throw new InvalidOperationException("Lookup cannot start a check."), checkAttempts: attempts);
-        var finding = SoloRepairReplayTests.Finding() with { Inherited = false, Reason = "Needs focused attribution." };
+        var finding = SoloRepairReplaySupport.Finding() with { Inherited = false, Reason = "Needs focused attribution." };
         var other = fixture.Kernel.CreateGoal("Independent acceptance waiter");
         store.Retain(fixture.Goal.Id.Value, [finding]);
         store.Retain(other.Id.Value, [finding]);

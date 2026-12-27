@@ -23,8 +23,8 @@ public sealed class ConductorBatchLoopTestsWalkSubstepTiming(ITestOutputHelper o
         });
         var loop = new ConductorBatchLoop(processCpuTime: () => cpu).WithDiagnosticTimeProvider(clock);
 
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        var line = ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        var line = ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
 
         Assert.Equal(2, tick.Advanced);
         Assert.Contains(" walk_substeps=hold-create-workspace:20:12:2 ", line, StringComparison.Ordinal);

@@ -124,7 +124,7 @@ public sealed class ConductorBatchLoopTestsOperatorCancelDispatchPreservation : 
     private static async Task<int> ApplyCancelTick(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task)
     {
         var store = new CancelDispatchIntentTestStore();
-        var intent = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.Intent(goal, task);
+        var intent = CancelDispatchSupport.Intent(goal, task);
         await store.EnqueueAsync(intent);
         var runner = new BackgroundDispatchRunner(isStillRunning: _ => false, tryKillOwnedProcess: _ => false)
         {

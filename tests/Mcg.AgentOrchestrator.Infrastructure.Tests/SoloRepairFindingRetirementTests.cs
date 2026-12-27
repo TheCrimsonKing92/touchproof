@@ -315,7 +315,7 @@ public sealed class SoloRepairFindingRetirementTests
         var linked = Assert.Single(scenario.Store.ReadFindings(goalId));
         Assert.True(linked.Inherited);
         Assert.Equal(inherited.Key, linked.Key);
-        Assert.Equal(1, SoloRepairReplayTests.Count(scenario.StorePath, "solo_repair_dependency"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(scenario.StorePath, "solo_repair_dependency"));
         Assert.Equal(introduced.Key, Assert.Single(scenario.Store.ReadFindings(goalId, introduced: true)).Key);
         Assert.Empty(scenario.Store.ReadRetiredFindings(goalId));
     }
@@ -465,7 +465,7 @@ public sealed class SoloRepairFindingRetirementTests
 
         public SoloRepairFinding OlderFinding(char shaDigit) => Finding(new string(shaDigit, 40), $"original-{shaDigit}");
 
-        public SoloRepairFinding Finding(string candidate, string attempt) => SoloRepairReplayTests.Finding() with
+        public SoloRepairFinding Finding(string candidate, string attempt) => SoloRepairReplaySupport.Finding() with
         {
             Candidate = candidate, Main = Main, Baseline = Main, Attempt = attempt,
             Inherited = false, Reason = "capture unavailable", BaselineCheck = attempt

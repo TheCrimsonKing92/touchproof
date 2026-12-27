@@ -4,9 +4,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class BoardFillNearDuplicateTests
 {
-    private static readonly DateTimeOffset Now = BoardFillReadyItemSelectorTests.Now;
+    private static readonly DateTimeOffset Now = BoardFillReadyItems.Now;
     private static readonly IReadOnlySet<string> None = new HashSet<string>();
-    private static BacklogItem Item(char id = 'a') => BoardFillReadyItemSelectorTests.Item(id) with
+    private static BacklogItem Item(char id = 'a') => BoardFillReadyItems.Item(id) with
     { Title = "Fix board fill regression", Body = "See `src/BoardFill.cs:35-67`." };
     private static BoardFillDraftRound Round(BacklogItem item, DateTimeOffset started) =>
         new("round-" + item.Id, item.Id, item.UpdatedAt, null, null, "failed", null, null, [], started, started);

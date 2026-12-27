@@ -10,9 +10,9 @@ public sealed class ConductorBatchLoopTestsOperatorCancelDispatchIntent : Conduc
     [Xunit.Fact]
     public async Task BatchTickAppliesOperatorCancelAndDoesNotRedispatch()
     {
-        var (kernel, goal, task) = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.RunningTask();
+        var (kernel, goal, task) = CancelDispatchSupport.RunningTask();
         var store = new CancelDispatchIntentTestStore();
-        var intent = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.Intent(goal, task);
+        var intent = CancelDispatchSupport.Intent(goal, task);
         await store.EnqueueAsync(intent);
         var runner = new BackgroundDispatchRunner(isStillRunning: _ => false, tryKillOwnedProcess: _ => false)
         {
@@ -58,10 +58,10 @@ public sealed class ConductorBatchLoopTestsOperatorCancelDispatchIntent : Conduc
     [Xunit.Fact]
     public async Task BatchSweepRefreshDoesNotPreemptOperatorCancelIntent()
     {
-        var (kernel, goal, task) = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.RunningTask(
+        var (kernel, goal, task) = CancelDispatchSupport.RunningTask(
             DateTimeOffset.UtcNow.AddHours(-2), AgentRole.Researcher);
         var store = new CancelDispatchIntentTestStore();
-        var intent = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.Intent(goal, task);
+        var intent = CancelDispatchSupport.Intent(goal, task);
         await store.EnqueueAsync(intent);
         kernel.RecordDispatchProviderSessionId(goal.Id, task.Id, "session-after-cancel");
         var runner = new BackgroundDispatchRunner(isStillRunning: _ => false, tryKillOwnedProcess: _ => false)

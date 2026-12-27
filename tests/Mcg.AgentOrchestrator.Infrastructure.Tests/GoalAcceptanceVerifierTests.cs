@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-#if !CONDUCTOR_TEST_PROJECT
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -7,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier), Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
@@ -1346,19 +1345,6 @@ public abstract class GoalAcceptanceVerifierTestBase
     }
 }
 
-internal sealed class OptInRealAcceptanceVerifierFactAttribute : Xunit.FactAttribute
-{
-    private const string EnvironmentVariable = "MCG_RUN_REAL_ACCEPTANCE_VERIFIER_TESTS";
-
-    public OptInRealAcceptanceVerifierFactAttribute()
-    {
-        if (!string.Equals(Environment.GetEnvironmentVariable(EnvironmentVariable), "1", StringComparison.OrdinalIgnoreCase))
-        {
-            Skip = $"Set {EnvironmentVariable}=1 to run the opt-in real acceptance verifier smoke.";
-        }
-    }
-}
-#endif
 internal sealed class RecordingTimeProvider : TimeProvider
 {
     private long _currentTicks;
@@ -1412,6 +1398,7 @@ internal sealed class RecordingTimeProvider : TimeProvider
     }
 }
 
+
 internal static class AcceptanceManifestTestDefaults
 {
     public static string WithEngine(
@@ -1450,5 +1437,18 @@ internal static class AcceptanceManifestTestDefaults
         engine["timeouts"] = new JsonObject();
         candidate["engine"] = engine;
         return candidate.ToJsonString();
+    }
+}
+
+internal sealed class OptInRealAcceptanceVerifierFactAttribute : Xunit.FactAttribute
+{
+    private const string EnvironmentVariable = "MCG_RUN_REAL_ACCEPTANCE_VERIFIER_TESTS";
+
+    public OptInRealAcceptanceVerifierFactAttribute()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable(EnvironmentVariable), "1", StringComparison.OrdinalIgnoreCase))
+        {
+            Skip = $"Set {EnvironmentVariable}=1 to run the opt-in real acceptance verifier smoke.";
+        }
     }
 }

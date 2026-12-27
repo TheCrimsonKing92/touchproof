@@ -7,7 +7,7 @@ public sealed class ConductorStatusLandingBlockerTests
     [Fact]
     public async Task Status_VerifiedBlocker_PrintsOneExactHumanLineAndLeavesJsonUnchanged()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var kernel = new AgentOrchestratorKernel();
         var first = kernel.CreateGoal(new GoalId("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "held verified goal");
         kernel.CreateGoal(new GoalId("cccccccccccccccccccccccccccccccc"), "goal without blocker");
@@ -29,7 +29,7 @@ public sealed class ConductorStatusLandingBlockerTests
             using var output = new StringWriter();
             using var error = new StringWriter();
             Assert.Equal(0, CliConductorCommand.Run(arguments, fixture.Workspace,
-                lockProbe: new ConductorVerbStartTests.FixedProbe(null),
+                lockProbe: new ConductorStartSupport.FixedProbe(null),
                 bootTime: () => DateTimeOffset.UnixEpoch, mainCommit: () => "def456",
                 output: output, error: error, userPathReader: ConductorStatusSeededFixture.UnavailableUserPath));
             Assert.Equal("", error.ToString());

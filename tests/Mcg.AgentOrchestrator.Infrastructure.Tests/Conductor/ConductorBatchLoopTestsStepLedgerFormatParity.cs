@@ -32,7 +32,7 @@ public sealed class ConductorBatchLoopTestsStepLedgerFormatParity(ITestOutputHel
         }, processCpuTime: () => cpu, janitorialTimestamp: () => 0)
             .WithDiagnosticTimeProvider(clock);
 
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
 
         var lines = tick.ProgressLines!;
         Assert.Single(lines, line => line.Contains(" prewalk_steps="));

@@ -60,8 +60,8 @@ public sealed class ConductorBatchLoopTestsWalkStepLedger(ITestOutputHelper outp
                 if (costs.TryGetValue(name, out var cost)) Advance(cost.Cpu, cost.Wall);
             });
 
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        var line = ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        var line = ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
 
         Assert.Equal(3, advances);
         Assert.Equal(3, refreshes);
@@ -112,8 +112,8 @@ public sealed class ConductorBatchLoopTestsWalkStepLedger(ITestOutputHelper outp
                 clock.Advance(TimeSpan.FromMilliseconds(8));
             });
 
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, MakeDriver());
-        var line = ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, MakeDriver());
+        var line = ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
         Assert.Equal("walk-advance:4:8:1,walk-retry-advance:1:1:3,walk-outcome-capacity:0:0:1," +
             "walk-disposition:0:0:1,walk-policy-decision:0:0:1,walk-reap:0:0:0," +
             "walk-set-aside:0:0:0,walk-projection-invalidate:0:0:2," + ZeroSelectionSteps + HoldSteps(1) + "walk-remainder:0:0:1",
@@ -163,8 +163,8 @@ public sealed class ConductorBatchLoopTestsWalkStepLedger(ITestOutputHelper outp
                     clock.Advance(TimeSpan.FromMilliseconds(cost * 2));
                 });
 
-            var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-            var line = ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+            var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+            var line = ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
 
             Assert.Equal(1, selections);
             Assert.Equal(1, tick.Advanced);

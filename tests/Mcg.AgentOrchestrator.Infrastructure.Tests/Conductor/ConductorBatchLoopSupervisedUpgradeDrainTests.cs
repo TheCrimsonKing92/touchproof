@@ -219,7 +219,7 @@ public sealed class ConductorBatchLoopSupervisedUpgradeDrainTests(ITestOutputHel
                 selfRelaunch: _ =>
                 {
                     handoffs++;
-                    return ConductorLiveGroupedGateCountTests.Handoff();
+                    return GroupedGateSupport.Handoff();
                 }).Run(kernel, driver, policy, stopPath, maxIterations: 6,
                     watchInterval: TimeSpan.FromSeconds(1), keepAliveWhenIdle: true, sleepFunc: _ =>
                     {

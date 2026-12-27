@@ -74,7 +74,7 @@ public sealed class SoloRepairAttributionHoldOwnerTests
         var path = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
         var store = new SoloBaselineRepairStore(path);
         Assert.Contains(store.ReadFindings(goal.Id.Value), row => row.Inherited && row.Identity == finding.Identity);
-        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
         Assert.Equal(ConductorHoldOwner.BackgroundAttempt, hold.Owner);
         Assert.Single(hold.Decision!.Facts, fact => fact.Name == "deadline");
@@ -199,7 +199,7 @@ public sealed class SoloRepairAttributionHoldOwnerTests
         var clock = new SoloRepairCheckTestDatabase.ManualClock();
         var goal = fixture.Goal;
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
-        store.Retain(goal.Id.Value, [SoloRepairReplayTests.Finding()]);
+        store.Retain(goal.Id.Value, [SoloRepairReplaySupport.Finding()]);
         var pair = new GateReadyCandidateRevisionPair(fixture.Context.CandidateSha, fixture.Context.MainSha);
         var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, new ControlledVerifier(fixture.Root),
             _ => pair, _ => null, () => throw new InvalidOperationException(),

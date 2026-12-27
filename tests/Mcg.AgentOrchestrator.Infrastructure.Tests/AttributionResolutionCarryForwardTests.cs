@@ -335,7 +335,7 @@ public sealed class AttributionResolutionCarryForwardTests
     [InlineData("tests/other.cs")]
     public void Decision_RequiresSourceEvidenceAndChecksEveryMappedPath(string? changed)
     {
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var source = new SoloRepairAttributionPair("goal", SoloBaselineRepairStore.AttributionFindingKey(finding),
             finding.Candidate, finding.Main);
         finding = finding with { OperatorAttributionPair = source };
@@ -355,7 +355,7 @@ public sealed class AttributionResolutionCarryForwardTests
     [Fact]
     public void Decision_UnchangedPairOrUnusableSourceEvidence_CannotCarry()
     {
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var source = new SoloRepairAttributionPair("goal", SoloBaselineRepairStore.AttributionFindingKey(finding),
             finding.Candidate, finding.Main);
         finding = finding with { OperatorAttributionPair = source };
@@ -418,7 +418,7 @@ public sealed class AttributionResolutionCarryForwardTests
 
             var candidate = _fixture.Git("rev-parse", "candidate");
             var main = _fixture.Git("rev-parse", "main");
-            Finding = SoloRepairReplayTests.Finding() with
+            Finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = candidate, Main = main, Baseline = main,
                 Identity = SoloAttributedFailureRouteFixture.First,
@@ -504,7 +504,7 @@ public sealed class AttributionResolutionCarryForwardTests
             return audit;
         }
 
-        internal void MarkSourceWaitUnresolved() => SoloRepairReplayTests.ExecuteSql(
+        internal void MarkSourceWaitUnresolved() => SoloRepairReplaySupport.ExecuteSql(
             Path.Combine(_workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName),
             "UPDATE solo_repair_attribution_wait SET state = 'ProofUnresolved'");
 

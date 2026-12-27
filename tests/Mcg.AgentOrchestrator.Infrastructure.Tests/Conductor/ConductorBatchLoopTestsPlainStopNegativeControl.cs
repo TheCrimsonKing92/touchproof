@@ -16,7 +16,7 @@ public sealed class ConductorBatchLoopTestsPlainStopNegativeControl(ITestOutputH
 
     private static async Task VerifyPlainStopWithHeldGate(bool startDrainFirst)
     {
-        using var paths = new ConductorVerbStartTests.Fixture();
+        using var paths = new ConductorStartSupport.Fixture();
         var stopPath = paths.Workspace.ConductorStopFilePath;
         var drainPath = ConductorDrainSignal.PathFor(stopPath);
         var clock = new ManualConductorTimeProviderForTests(

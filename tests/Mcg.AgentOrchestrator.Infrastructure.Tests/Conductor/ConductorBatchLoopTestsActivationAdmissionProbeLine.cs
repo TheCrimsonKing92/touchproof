@@ -168,7 +168,7 @@ public sealed class ConductorBatchLoopTestsActivationAdmissionProbeLine(ITestOut
         var root = NewRoot();
         try
         {
-            var fixture = new ConductorContinuitySupervisorDeliberateHoldProbeTests.LoopFixture(
+            var fixture = new ContinuityProbeSupport.LoopFixture(
                 root, () => DateTimeOffset.UnixEpoch, "gather");
             using var census = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
             var text = AsyncLocalConsoleRouter.Capture(() => new ConductorBatchLoop(utcNow: () => DateTimeOffset.UnixEpoch).Run(

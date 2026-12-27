@@ -98,7 +98,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
     [Xunit.Fact]
     public void LiveCensusFailureAfterAttemptBlocksFurtherAdmissionAndRecordsReason()
     {
-        using var isolatedRoot = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolatedRoot = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         using var release = new ManualResetEventSlim(false);
         var kernel = new AgentOrchestratorKernel();
         var goals = Enumerable.Range(0, 2)
@@ -112,7 +112,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
 
         try
         {
-            var coordinator = ConductorBatchLoopTestsParallelAcceptance.ThreadedAcceptanceAttemptCoordinator(
+            var coordinator = ParallelAcceptanceSupport.ThreadedAcceptanceAttemptCoordinator(
                 attemptRoot,
                 out waitForAttempts);
             using var liveGateProbe = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>

@@ -111,7 +111,7 @@ public sealed class AttributionResolutionIntentTests
             Store = new(StorePath);
             var current = _fixture.Context;
             LivePair = new(current.CandidateSha, current.MainSha);
-            Finding = SoloRepairReplayTests.Finding() with
+            Finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = movedAttribution ? new string('1', 40) : current.CandidateSha,
                 Main = current.MainSha,

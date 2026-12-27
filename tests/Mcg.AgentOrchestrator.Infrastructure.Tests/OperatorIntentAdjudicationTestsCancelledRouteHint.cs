@@ -16,7 +16,7 @@ public sealed class OperatorIntentAdjudicationTestsCancelledRouteHint(ITestOutpu
         var root = CreateTempDirectory("mcg-adjudicate-cancelled");
         try
         {
-            var (kernel, goal, task) = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.RunningTask();
+            var (kernel, goal, task) = CancelDispatchSupport.RunningTask();
             kernel.RecordTaskProcessCancelled(goal.Id, task.Id, task.LastProcess! with
             {
                 WasCancelled = true,
@@ -53,7 +53,7 @@ public sealed class OperatorIntentAdjudicationTestsCancelledRouteHint(ITestOutpu
         var root = CreateTempDirectory("mcg-adjudicate-running");
         try
         {
-            var (kernel, goal, task) = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.RunningTask();
+            var (kernel, goal, task) = CancelDispatchSupport.RunningTask();
             Assert.Equal(WorkTaskStatus.Running, task.Status);
             var harness = new Harness(root);
             var intent = await harness.Enqueue(goal, task, shape);

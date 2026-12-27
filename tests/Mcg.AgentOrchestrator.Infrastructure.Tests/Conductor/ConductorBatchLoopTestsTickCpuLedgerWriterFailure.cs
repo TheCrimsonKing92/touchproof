@@ -37,7 +37,7 @@ public sealed class ConductorBatchLoopTestsTickCpuLedgerWriterFailure(ITestOutpu
         Directory.CreateDirectory(root);
         var (kernel, _) = SimpleGoal("CPU accounting dispatch");
         var cpu = TimeSpan.Zero;
-        var clock = new ConductorTickPhaseRemainderTests.FixtureClock();
+        var clock = new TickPhaseSupport.FixtureClock();
         var driver = MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             dispatchAndStart: goal =>

@@ -120,7 +120,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     [Fact]
     public void UnknownDiffAndMissingTestSourceMappingRequireRecheck()
     {
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         Assert.True(new SoloRepairFindingRecheckEligibility(SoloRepairRecheckScope.Unknown).IsAffected(finding));
         Assert.True(IsAffected([ProductionPath], ReverseDependencyTestSelection.Resolved([]),
             finding with { Identity = "Unmapped.Tests.UnknownTests.Fails" }));
@@ -138,7 +138,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     {
         Assert.True(IsAffected([path], ReverseDependencyTestSelection.Resolved([])));
         Assert.True(IsAffected([path], ReverseDependencyTestSelection.Resolved([]),
-            SoloRepairReplayTests.Finding() with { Identity = "Sample.Tests.OtherTests.Fails" }));
+            SoloRepairReplaySupport.Finding() with { Identity = "Sample.Tests.OtherTests.Fails" }));
     }
 
     [Fact]
@@ -177,7 +177,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         var workspace = Workspace(fixture);
         var (_, main, checkout) = CreateMappedWorktree(fixture);
 
-        var other = SoloRepairReplayTests.Finding() with { Identity = "Sample.Tests.OtherTests.Fails" };
+        var other = SoloRepairReplaySupport.Finding() with { Identity = "Sample.Tests.OtherTests.Fails" };
         var candidate = AddCandidateFile(fixture, checkout, path, "No test mapping.");
 
         var scope = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
@@ -212,7 +212,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         Assert.Equal("resolved", scope.Reason);
         Assert.True(scope.CanSuppress);
         var eligibility = new SoloRepairFindingRecheckEligibility(scope);
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         Assert.True(eligibility.IsAffected(finding));
         Assert.False(eligibility.IsAffected(finding with { Identity = "Sample.Tests.OtherTests.Fails" }));
     }
@@ -271,7 +271,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         candidate = AddCandidateFile(fixture, checkout, "Directory.Build.props", "<Project />");
         var build = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
         Assert.Equal("scope-unknown:build-system", build.Reason);
-        Assert.True(new SoloRepairFindingRecheckEligibility(build).IsAffected(SoloRepairReplayTests.Finding()));
+        Assert.True(new SoloRepairFindingRecheckEligibility(build).IsAffected(SoloRepairReplaySupport.Finding()));
     }
 
     [Fact]
@@ -360,5 +360,5 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     private static bool IsAffected(IReadOnlyList<string> paths, ReverseDependencyTestSelection selection,
         SoloRepairFinding? finding = null) =>
         new SoloRepairFindingRecheckEligibility(new(true, paths, selection, TestSources))
-            .IsAffected(finding ?? SoloRepairReplayTests.Finding());
+            .IsAffected(finding ?? SoloRepairReplaySupport.Finding());
 }

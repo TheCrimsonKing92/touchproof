@@ -18,7 +18,7 @@ public sealed class ConductorBatchLoopTestsUnappliedExitStream : ConductorBatchL
         var root = Path.Combine(Path.GetTempPath(), $"mcg-unapplied-exit-stream-{Guid.NewGuid():N}");
         try
         {
-            var (kernel, goal, task, process) = DispatchExitSweepEligibilityTests.SeedExitedRound(
+            var (kernel, goal, task, process) = DispatchExitSupport.SeedExitedRound(
                 WorkTaskStatus.Failed,
                 root);
             var logPath = Path.Combine(root, ".orchestrator", "logs", ConductEventLogWriter.CurrentFileName);

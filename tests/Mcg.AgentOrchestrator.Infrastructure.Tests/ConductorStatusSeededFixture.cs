@@ -24,7 +24,7 @@ internal sealed class ConductorStatusSeededFixture : IDisposable
     ];
     internal static readonly DateTimeOffset At = new(2026, 10, 17, 11, 7, 0, TimeSpan.Zero);
     private static readonly JsonSerializerOptions Options = new() { Converters = { new JsonStringEnumConverter() } };
-    private readonly ConductorVerbStartTests.Fixture _workspace = new();
+    private readonly ConductorStartSupport.Fixture _workspace = new();
     internal OrchestratorWorkspace Workspace => _workspace.Workspace;
     internal static string CompletedId(int index) => index.ToString("x32", CultureInfo.InvariantCulture);
     internal static GoalId[] EvidenceIds => [new(Failed), new(OtherFailed), new(CompletedId(1)), new(CompletedId(2)), new(CompletedId(3))];
@@ -76,7 +76,7 @@ internal sealed class ConductorStatusSeededFixture : IDisposable
         using var output = new StringWriter(CultureInfo.InvariantCulture);
         using var error = new StringWriter(CultureInfo.InvariantCulture);
         Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"],
-            Workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => DateTimeOffset.UnixEpoch,
+            Workspace, lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => DateTimeOffset.UnixEpoch,
             mainCommit: () => "fixture", output: output, error: error, time: new FixedTime(), readObserver: observer,
             userPathReader: UnavailableUserPath));
         Assert.Equal("", error.ToString());

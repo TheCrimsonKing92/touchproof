@@ -14,17 +14,17 @@ public sealed class ConductorBatchLoopTestsRunningWorkerOutputReads(ITestOutputH
     {
         using var fixture = new HeldGoalWorkerFixture(initialBytes);
         var loop = fixture.Loop();
-        var first = ConductorBatchLoopTestsStepLedger.OneTick(loop, fixture.Kernel, fixture.Driver);
+        var first = ConductorLoopStepFixture.OneTick(loop, fixture.Kernel, fixture.Driver);
         Assert.Equal(1, first.Held);
         Assert.Equal(initialBytes, fixture.BytesRead); // Proves the production refresh selected the injected reader.
         fixture.GrowTo(nextBytes);
         var before = fixture.BytesRead;
-        var second = ConductorBatchLoopTestsStepLedger.OneTick(loop, fixture.Kernel, fixture.Driver);
+        var second = ConductorLoopStepFixture.OneTick(loop, fixture.Kernel, fixture.Driver);
         Assert.Equal(1, second.Held);
         Assert.Equal(nextBytes - initialBytes, fixture.BytesRead - before);
         Assert.True(fixture.Task.LastProcess!.IsRunning);
-        output.WriteLine(ConductorBatchLoopTestsStepLedger.Phase(first, "per-goal-walk"));
-        output.WriteLine(ConductorBatchLoopTestsStepLedger.Phase(second, "per-goal-walk"));
+        output.WriteLine(ConductorLoopStepFixture.Phase(first, "per-goal-walk"));
+        output.WriteLine(ConductorLoopStepFixture.Phase(second, "per-goal-walk"));
     }
 
     [Theory]
@@ -34,9 +34,9 @@ public sealed class ConductorBatchLoopTestsRunningWorkerOutputReads(ITestOutputH
     {
         using var fixture = new HeldGoalWorkerFixture(1_048_576);
         var loop = fixture.Loop();
-        if (priorHold) Assert.Equal(1, ConductorBatchLoopTestsStepLedger.OneTick(loop, fixture.Kernel, fixture.Driver).Held);
+        if (priorHold) Assert.Equal(1, ConductorLoopStepFixture.OneTick(loop, fixture.Kernel, fixture.Driver).Held);
         File.WriteAllText(fixture.Process.ExitCodePath, "7");
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, fixture.Kernel, fixture.Driver);
+        var tick = ConductorLoopStepFixture.OneTick(loop, fixture.Kernel, fixture.Driver);
         Assert.Equal(7, fixture.Task.LastProcess!.ExitCode);
         Assert.False(fixture.Task.LastProcess.IsRunning);
         // This output has no Reviewer terminal contract, so completion requests a same-role repair.

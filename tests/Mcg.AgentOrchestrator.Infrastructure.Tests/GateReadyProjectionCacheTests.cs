@@ -280,8 +280,8 @@ public sealed class GateReadyProjectionCacheTests(ITestOutputHelper output) : Co
         kernel.CancelGoal(goal.Id, "Leave the eligible set");
         GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Keep admission ticking");
         var loop = new ConductorBatchLoop(processCpuTime: () => TimeSpan.Zero, janitorialTimestamp: () => 0);
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        var line = ConductorBatchLoopTestsStepLedger.Phase(tick, "acceptance-admission");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        var line = ConductorLoopStepFixture.Phase(tick, "acceptance-admission");
         Assert.Contains(" prep_projection_cache=hits:0,misses:0", line);
         Assert.Equal(0, driver.ProjectionCache.Count);
     }

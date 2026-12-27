@@ -11,8 +11,8 @@ public sealed class ConductorBatchLoopTestsMainSuspectRelease
         scenario.Run();
         Assert.Equal(AcceptanceEngineHealth.Unhealthy, (await scenario.Circuit.ReadAsync()).Health);
 
-        var tip = new AcceptanceEngineMainSuspectReleaseTests.TipReader();
-        var probe = new AcceptanceEngineMainSuspectReleaseTests.ProbeStub(MainSuspectReleaseProbeOutcome.Passed);
+        var tip = new MainSuspectReleaseSupport.TipReader();
+        var probe = new MainSuspectReleaseSupport.ProbeStub(MainSuspectReleaseProbeOutcome.Passed);
         var release = new AcceptanceEngineMainSuspectRelease(scenario.Events, scenario.Circuit, tip, probe, _ => { });
         var loop = new ConductorBatchLoop(acceptanceEngineCircuit: scenario.Circuit,
             canaryDrainClock: new ManualStewardTimeProvider()).WithMainSuspectRelease(release);
@@ -32,8 +32,8 @@ public sealed class ConductorBatchLoopTestsMainSuspectRelease
     {
         using var scenario = AcceptanceCohortWorkflowTestsMainSuspect.CreateScenario();
         scenario.Run();
-        var tip = new AcceptanceEngineMainSuspectReleaseTests.TipReader();
-        var probe = new AcceptanceEngineMainSuspectReleaseTests.ProbeStub(MainSuspectReleaseProbeOutcome.Passed);
+        var tip = new MainSuspectReleaseSupport.TipReader();
+        var probe = new MainSuspectReleaseSupport.ProbeStub(MainSuspectReleaseProbeOutcome.Passed);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource<MainSuspectReleaseProbeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var tick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

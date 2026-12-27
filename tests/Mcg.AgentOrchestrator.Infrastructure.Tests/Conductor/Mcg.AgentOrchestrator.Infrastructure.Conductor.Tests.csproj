@@ -1,6 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <DefineConstants>$(DefineConstants);CONDUCTOR_TEST_PROJECT</DefineConstants>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -82,84 +81,46 @@
     <Compile Include="..\CliAcceptanceGitRepositoryTemplate.cs" Link="CliAcceptanceGitRepositoryTemplate.cs" />
     <Compile Include="..\CliAppCommandTimeoutReport.cs" Link="CliAppCommandTimeoutReport.cs" />
     <Compile Include="..\CliCommandTests.cs" Link="CliCommandTests.cs" />
-    <!-- Batch sources required by root callers, source guards or discovery. -->
-    <Compile Include="..\ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied.cs" Link="ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected.cs" Link="ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsDrainStop.cs" Link="ConductorBatchLoopTestsDrainStop.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsEvidencePermitQueueScenario.cs" Link="ConductorBatchLoopTestsEvidencePermitQueueScenario.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsGatePermitQueueScenario.cs" Link="ConductorBatchLoopTestsGatePermitQueueScenario.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsExplicitParkReconciliation.cs" Link="ConductorBatchLoopTestsExplicitParkReconciliation.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests.cs" Link="ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsOperatorIntentBoundary.cs" Link="ConductorBatchLoopTestsOperatorIntentBoundary.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsParallelAcceptance.cs" Link="ConductorBatchLoopTestsParallelAcceptance.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsParallelAcceptanceCensus.cs" Link="ConductorBatchLoopTestsParallelAcceptanceCensus.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsParallelAcceptanceEscalationPayload.cs" Link="ConductorBatchLoopTestsParallelAcceptanceEscalationPayload.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsReapingDetach.cs" Link="ConductorBatchLoopTestsReapingDetach.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsSelfHandoffDrainCap.cs" Link="ConductorBatchLoopTestsSelfHandoffDrainCap.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsSlowGoalVisitRecord.cs" Link="ConductorBatchLoopTestsSlowGoalVisitRecord.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsStepLedger.cs" Link="ConductorBatchLoopTestsStepLedger.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsStewardCaseDClose.cs" Link="ConductorBatchLoopTestsStewardCaseDClose.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsWakeSweepDecisionPersistence.cs" Link="ConductorBatchLoopTestsWakeSweepDecisionPersistence.cs" />
-    <Compile Include="..\ConductorBatchLoopTestsWatchProgress.cs" Link="ConductorBatchLoopTestsWatchProgress.cs" />
-    <Compile Include="..\ConductorBatchLoopVerificationReconcileTests.cs" Link="ConductorBatchLoopVerificationReconcileTests.cs" />
-    <!-- Shared fixtures and their declaring test files. -->
+    <!-- Shared Batch fixtures. Runnable tests and declared guards have one owner. -->
     <Compile Include="..\AcceptanceCohortWorkflowTestsMainSuspect.cs" Link="AcceptanceCohortWorkflowTestsMainSuspect.cs" />
-    <Compile Include="..\AcceptanceEngineMainSuspectReleaseTests.cs" Link="AcceptanceEngineMainSuspectReleaseTests.cs" />
     <Compile Include="..\AcceptanceHolderExitFixture.cs" Link="AcceptanceHolderExitFixture.cs" />
     <Compile Include="..\AcceptanceStableSlotTestSupport.cs" Link="AcceptanceStableSlotTestSupport.cs" />
-    <Compile Include="..\GoalAcceptanceVerifierTests.cs" Link="GoalAcceptanceVerifierTests.cs" />
     <Compile Include="..\AdmissionFactsTestData.cs" Link="AdmissionFactsTestData.cs" />
-    <Compile Include="..\AttributedFailureDeveloperRouteTests.cs" Link="AttributedFailureDeveloperRouteTests.cs" />
-    <Compile Include="..\BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.cs" Link="BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.cs" />
     <Compile Include="..\BackgroundGateStartHarness.cs" Link="BackgroundGateStartHarness.cs" />
-    <Compile Include="..\BoardFillAssessmentTestFixture.cs" Link="BoardFillAssessmentTestFixture.cs" />
-    <Compile Include="..\BoardFillReadyItemSelectorTests.cs" Link="BoardFillReadyItemSelectorTests.cs" />
-    <Compile Include="..\BoardFillSnapshotTestDatabase.cs" Link="BoardFillSnapshotTestDatabase.cs" />
+    <Compile Include="..\BoardFillReadyItems.cs" Link="BoardFillReadyItems.cs" />
     <Compile Include="..\BoardFillTestHarness.cs" Link="BoardFillTestHarness.cs" />
-    <Compile Include="..\CollaborationItemStoreTests.cs" Link="CollaborationItemStoreTests.cs" />
+    <Compile Include="..\CancelDispatchSupport.cs" Link="CancelDispatchSupport.cs" />
     <Compile Include="..\CompletionBuildEvidenceFixture.cs" Link="CompletionBuildEvidenceFixture.cs" />
-    <Compile Include="..\ConductorContinuitySupervisorDeliberateHoldProbeTests.cs" Link="ConductorContinuitySupervisorDeliberateHoldProbeTests.cs" />
     <Compile Include="..\ConductorDecisionPersistenceLoopFixture.cs" Link="ConductorDecisionPersistenceLoopFixture.cs" />
-    <Compile Include="..\ConductorGroupedGateAttemptRelaunchDrainCountTests.cs" Link="ConductorGroupedGateAttemptRelaunchDrainCountTests.cs" />
-    <Compile Include="..\ConductorLiveGroupedGateCountTests.cs" Link="ConductorLiveGroupedGateCountTests.cs" />
     <Compile Include="..\ConductorLoopStepFixture.cs" Link="ConductorLoopStepFixture.cs" />
-    <Compile Include="..\ConductorStewardCaseFTriggerTests.cs" Link="ConductorStewardCaseFTriggerTests.cs" />
-    <Compile Include="..\ConductorTickPhaseRemainderTests.cs" Link="ConductorTickPhaseRemainderTests.cs" />
-    <Compile Include="..\ConductorVerbStartTests.cs" Link="ConductorVerbStartTests.cs" />
+    <Compile Include="..\ConductorStartSupport.cs" Link="ConductorStartSupport.cs" />
+    <Compile Include="..\ContinuityProbeSupport.cs" Link="ContinuityProbeSupport.cs" />
     <Compile Include="..\CountingLogReadStream.cs" Link="CountingLogReadStream.cs" />
-    <Compile Include="..\DispatchExitSweepEligibilityTests.cs" Link="DispatchExitSweepEligibilityTests.cs" />
-    <Compile Include="..\ExplicitParkTestFixture.cs" Link="ExplicitParkTestFixture.cs" />
+    <Compile Include="..\DispatchExitSupport.cs" Link="DispatchExitSupport.cs" />
     <Compile Include="..\FailedRoundCheckpointFixture.cs" Link="FailedRoundCheckpointFixture.cs" />
     <Compile Include="..\FailedRoundCheckpointRepositoryTemplate.cs" Link="FailedRoundCheckpointRepositoryTemplate.cs" />
-    <Compile Include="..\GoalBuildRootChangeTriggerTests.cs" Link="GoalBuildRootChangeTriggerTests.cs" />
-    <Compile Include="..\GoalBuildRootFixture.cs" Link="GoalBuildRootFixture.cs" />
+    <Compile Include="..\FakeCollaborationItemStore.cs" Link="FakeCollaborationItemStore.cs" />
+    <Compile Include="..\GroupedGateHolderSupport.cs" Link="GroupedGateHolderSupport.cs" />
+    <Compile Include="..\GroupedGateScenarioSupport.cs" Link="GroupedGateScenarioSupport.cs" />
+    <Compile Include="..\GroupedGateSupport.cs" Link="GroupedGateSupport.cs" />
     <Compile Include="..\HeldGoalRecoveryFixture.cs" Link="HeldGoalRecoveryFixture.cs" />
     <Compile Include="..\HeldGoalWorkerFixture.cs" Link="HeldGoalWorkerFixture.cs" />
+    <Compile Include="..\MainSuspectReleaseSupport.cs" Link="MainSuspectReleaseSupport.cs" />
     <Compile Include="..\MergeTrainAdmissionTestContext.cs" Link="MergeTrainAdmissionTestContext.cs" />
-    <Compile Include="..\MergeTrainReachAttributionTests.cs" Link="MergeTrainReachAttributionTests.cs" />
-    <Compile Include="..\OperatorLessonRecordIntentTests.cs" Link="OperatorLessonRecordIntentTests.cs" />
-    <Compile Include="..\OperatorLessonUntilGoalRecordTests.cs" Link="OperatorLessonUntilGoalRecordTests.cs" />
-    <Compile Include="..\OperatorLessonUntilGoalRetirementTests.cs" Link="OperatorLessonUntilGoalRetirementTests.cs" />
-    <Compile Include="..\OwnedAttemptExitWait.cs" Link="OwnedAttemptExitWait.cs" />
+    <Compile Include="..\OperatorLessonGoalSupport.cs" Link="OperatorLessonGoalSupport.cs" />
+    <Compile Include="..\OperatorLessonHarness.cs" Link="OperatorLessonHarness.cs" />
+    <Compile Include="..\OperatorLessonRetirementSupport.cs" Link="OperatorLessonRetirementSupport.cs" />
     <Compile Include="..\PanelIncrementalTestFixture.cs" Link="PanelIncrementalTestFixture.cs" />
     <Compile Include="..\PanelTestHarness.cs" Link="PanelTestHarness.cs" />
     <Compile Include="..\PanelTriggerTestFixture.cs" Link="PanelTriggerTestFixture.cs" />
-    <Compile Include="..\PostLandingOperatorCheckTests.cs" Link="PostLandingOperatorCheckTests.cs" />
+    <Compile Include="..\ParallelAcceptanceSupport.cs" Link="ParallelAcceptanceSupport.cs" />
+    <Compile Include="..\PromptRolloutSupport.cs" Link="PromptRolloutSupport.cs" />
     <Compile Include="..\PromptRolloutTestRepository.cs" Link="PromptRolloutTestRepository.cs" />
-    <Compile Include="..\PromptRolloutWatchEvaluationTests.cs" Link="PromptRolloutWatchEvaluationTests.cs" />
-    <Compile Include="..\ProspectiveEvidenceGateResolverClassLineageTests.cs" Link="ProspectiveEvidenceGateResolverClassLineageTests.cs" />
-    <Compile Include="..\ProspectiveEvidenceGateResolverTests.cs" Link="ProspectiveEvidenceGateResolverTests.cs" />
-    <Compile Include="..\PullRequestLandingTestFixture.cs" Link="PullRequestLandingTestFixture.cs" />
-    <Compile Include="..\PullRequestTrackingTestFixture.cs" Link="PullRequestTrackingTestFixture.cs" />
-    <Compile Include="..\RelaunchDrainV1GroupedGateScenarioTests.cs" Link="RelaunchDrainV1GroupedGateScenarioTests.cs" />
-    <Compile Include="..\RepositoryTestReachTests.cs" Link="RepositoryTestReachTests.cs" />
-    <Compile Include="..\SoloAttributedFailureRouteFixture.cs" Link="SoloAttributedFailureRouteFixture.cs" />
-    <Compile Include="..\SoloBaselineRepairCheckDeadlinePersistenceTests.cs" Link="SoloBaselineRepairCheckDeadlinePersistenceTests.cs" />
-    <Compile Include="..\SoloBaselineRepairStoreTestWrites.cs" Link="SoloBaselineRepairStoreTestWrites.cs" />
-    <Compile Include="..\SoloRepairEvidenceTests.cs" Link="SoloRepairEvidenceTests.cs" />
-    <Compile Include="..\SoloRepairReplayTests.cs" Link="SoloRepairReplayTests.cs" />
-    <Compile Include="..\SoloRepairWorkflowTests.cs" Link="SoloRepairWorkflowTests.cs" />
-    <Compile Include="..\TerminalBuildRootRetentionScenarioTests.cs" Link="TerminalBuildRootRetentionScenarioTests.cs" />
+    <Compile Include="..\SoloRepairCheckTestDatabase.cs" Link="SoloRepairCheckTestDatabase.cs" />
+    <Compile Include="..\SoloRepairReplaySupport.cs" Link="SoloRepairReplaySupport.cs" />
+    <Compile Include="..\SoloRepairSample.cs" Link="SoloRepairSample.cs" />
+    <Compile Include="..\StewardCaseFHarness.cs" Link="StewardCaseFHarness.cs" />
+    <Compile Include="..\TickPhaseSupport.cs" Link="TickPhaseSupport.cs" />
     <Compile Include="..\WorkerBuildApplicabilityFixture.cs" Link="WorkerBuildApplicabilityFixture.cs" />
     <Compile Include="..\FindingEvidence\ConductorDriverTestsFindingEvidence.cs" Link="FindingEvidence\ConductorDriverTestsFindingEvidence.cs" />
     <Compile Include="..\FixtureRefFileReader.cs" Link="FixtureRefFileReader.cs" />

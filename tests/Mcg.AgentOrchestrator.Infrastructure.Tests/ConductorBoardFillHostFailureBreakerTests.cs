@@ -70,7 +70,7 @@ public sealed class ConductorBoardFillHostFailureBreakerTests
         h.Host.ServiceTick(h.Kernel);
         Assert.Single(BackoffLines(h));
         h.Clock.UtcNow = h.Clock.UtcNow.AddMinutes(1);
-        var round = h.Store.Begin(BoardFillReadyItemSelectorTests.Item('e'), h.Clock.UtcNow);
+        var round = h.Store.Begin(BoardFillReadyItems.Item('e'), h.Clock.UtcNow);
         h.Store.Finish(round, new("failed", 1, null, null, null, []), h.Clock.UtcNow);
         h.Host.ServiceTick(h.Kernel);
         Assert.Null(h.Host.CurrentRound);
@@ -86,7 +86,7 @@ public sealed class ConductorBoardFillHostFailureBreakerTests
     {
         foreach (var key in new[] { 'b', 'c', 'd' })
         {
-            var round = h.Store.Begin(BoardFillReadyItemSelectorTests.Item(key), h.Clock.UtcNow);
+            var round = h.Store.Begin(BoardFillReadyItems.Item(key), h.Clock.UtcNow);
             h.Store.Finish(round, new(key == 'c' ? "stale" : "failed", 1, null, null, null, []), h.Clock.UtcNow);
         }
     }

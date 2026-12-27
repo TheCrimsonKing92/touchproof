@@ -26,7 +26,7 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceRunClass : ConductorBat
     [Xunit.Fact]
     public void VerifiedGoalStartsWithFocusedHeartbeatFromActiveGoal()
     {
-        using var isolatedRoot = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolatedRoot = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         using var release = new ManualResetEventSlim(false);
         using var started = new ManualResetEventSlim(false);
         var kernel = new AgentOrchestratorKernel();
@@ -52,7 +52,7 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceRunClass : ConductorBat
                 getLandingFileScopes: goal =>
                     [$"src/Mcg.AgentOrchestrator.App/Orchestration/{goal.Id.Value[..8]}.cs"],
                 parallelAcceptanceAttemptCoordinator:
-                    ConductorBatchLoopTestsParallelAcceptance.ThreadedAcceptanceAttemptCoordinator(
+                    ParallelAcceptanceSupport.ThreadedAcceptanceAttemptCoordinator(
                         attemptRoot, out waitForAttempts));
 
             BatchTickSummary? tick = null;

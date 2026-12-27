@@ -15,7 +15,7 @@ public sealed class ConductorStatusHumanOutputPinTests
     [Fact]
     public async Task SeededStatus_PreservesEveryHumanByte()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         await Seed(fixture.Workspace);
         Assert.Equal(Lines(
             "Conductor: stopped",
@@ -41,7 +41,7 @@ public sealed class ConductorStatusHumanOutputPinTests
     [Fact]
     public void RunningOwner_PreservesEveryHumanByte()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Directory.CreateDirectory(fixture.Workspace.LogDirectory);
         File.WriteAllText(fixture.Workspace.ConductEventsLogPath,
             "{\"timestamp\":\"2026-09-26T08:00:00+00:00\",\"eventKind\":\"loop-start\",\"detail\":\"LOOP_START\"}\r\n");
@@ -66,7 +66,7 @@ public sealed class ConductorStatusHumanOutputPinTests
     [Fact]
     public void EmptyWorkspace_PreservesEveryHumanByte()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Assert.Equal(Lines(
             "Conductor: stopped",
             "Since: unavailable",
@@ -92,7 +92,7 @@ public sealed class ConductorStatusHumanOutputPinTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(owner), bootTime: () => Start.AddDays(-1),
+            lockProbe: new ConductorStartSupport.FixedProbe(owner), bootTime: () => Start.AddDays(-1),
             mainCommit: () => "def456", output: output, error: error,
             userPathReader: ConductorStatusSeededFixture.UnavailableUserPath));
         Assert.Equal("", error.ToString());

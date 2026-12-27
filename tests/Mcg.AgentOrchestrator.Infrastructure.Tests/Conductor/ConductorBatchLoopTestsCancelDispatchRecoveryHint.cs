@@ -27,7 +27,7 @@ public sealed class ConductorBatchLoopTestsCancelDispatchRecoveryHint(ITestOutpu
         Assert.Equal(WorkTaskStatus.Running, task.Status);
         Assert.False(Directory.Exists(missingPath));
         var store = new CancelDispatchIntentTestStore();
-        var intent = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.Intent(goal, task);
+        var intent = CancelDispatchSupport.Intent(goal, task);
         await store.EnqueueAsync(intent);
         var runner = new BackgroundDispatchRunner(isStillRunning: _ => false, tryKillOwnedProcess: _ => false)
         {

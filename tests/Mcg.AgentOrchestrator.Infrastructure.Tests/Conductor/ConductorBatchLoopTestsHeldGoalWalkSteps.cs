@@ -8,7 +8,7 @@ public sealed class ConductorBatchLoopTestsHeldGoalWalkSteps(ITestOutputHelper o
     public void RunningHoldReportsNamedSubsteps()
     {
         using var fixture = new HeldGoalWorkerFixture(1_048_576);
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(fixture.Loop(), fixture.Kernel, fixture.Driver);
+        var tick = ConductorLoopStepFixture.OneTick(fixture.Loop(), fixture.Kernel, fixture.Driver);
         Assert.Equal(1, tick.Held);
         Report(tick, ["walk-held-goal", "walk-running-refresh", "walk-hold-entry-gates",
             "walk-hold-lifecycle-reconcile", "walk-hold-lifecycle-facts", "walk-running-hold-reason"]);
@@ -30,7 +30,7 @@ public sealed class ConductorBatchLoopTestsHeldGoalWalkSteps(ITestOutputHelper o
 
     private void Report(BatchTickSummary tick, string[] names)
     {
-        var line = ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+        var line = ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
         output.WriteLine(line); // Acceptance supplies these measured exclusive CPU columns to Reviewer.
         foreach (var name in names.Append("walk-goal-overhead"))
             Assert.Matches(Regex.Escape(name) + @":\d+:\d+:[1-9]\d*(?:,| )", line);

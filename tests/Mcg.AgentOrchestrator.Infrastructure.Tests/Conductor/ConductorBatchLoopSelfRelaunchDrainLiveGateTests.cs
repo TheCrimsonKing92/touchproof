@@ -240,7 +240,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                     handoffs++;
                     detachedAtHandoff = idle is not null &&
                         Reviewer(idle).LastProcess is { IsRunning: true, WasGracefullyDetachedByConductor: true };
-                    return ConductorLiveGroupedGateCountTests.Handoff();
+                    return GroupedGateSupport.Handoff();
                 }).Run(kernel, driver, ConductorAutonomyPolicy.Permissive, stopPath,
                     persistTick: _ => checkpointed |= idle is not null && Reviewer(idle).LastProcess is { IsRunning: true },
                     maxIterations: 10, watchInterval: TimeSpan.FromSeconds(1), keepAliveWhenIdle: true,
@@ -403,7 +403,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 Path.Combine(root, "attempts"), generationId: 111,
                 isProcessAlive: pid => pid == 222, utcNow: () => now,
                 classifyHolder: holders.Classify);
-            var attempt = ConductorLiveGroupedGateCountTests.SaveAttempt(coordinator, root, kind);
+            var attempt = GroupedGateSupport.SaveAttempt(coordinator, root, kind);
             var kernel = new AgentOrchestratorKernel();
             CreateVerifiedSimpleGoal(kernel, "Update conductor runtime");
             if (runningDispatch)
@@ -419,7 +419,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                     OwnedProcessIds: [111], ProcessIdentityStartedAt: now));
             }
             var admissions = 0;
-            var driver = ConductorLiveGroupedGateCountTests.LandingDriver(() => admissions++);
+            var driver = GroupedGateSupport.LandingDriver(() => admissions++);
             var polls = 0;
             var sleeps = 0;
             var handoffs = 0;
@@ -452,7 +452,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 {
                     handoffs++;
                     handoffAtSleep = sleeps;
-                    return ConductorLiveGroupedGateCountTests.Handoff();
+                    return GroupedGateSupport.Handoff();
                 }).Run(kernel, driver, ConductorAutonomyPolicy.Conservative, stopPath,
                     maxIterations: 10, watchInterval: TimeSpan.FromSeconds(1), keepAliveWhenIdle: true,
                     sleepFunc: interval =>

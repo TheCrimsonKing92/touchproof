@@ -134,7 +134,7 @@ public sealed class ConductorBatchLoopTestsParallelLandingAcceptanceEscalationDe
     [Xunit.Fact]
     public void ReconcileAdmission_UnsatisfiedVerificationGate_PersistsDecision()
     {
-        using var paths = new ConductorVerbStartTests.Fixture();
+        using var paths = new ConductorStartSupport.Fixture();
         var (kernel, goal, _) = SeedInconsistentVerifiedGoalWithHealthyNeighbor();
         Assert.True(AcceptancePrecheck.HasCompletedPassedVerificationForAllTasks(goal));
         Assert.False(kernel.BuildVerificationGate(goal.Id).IsSatisfied);

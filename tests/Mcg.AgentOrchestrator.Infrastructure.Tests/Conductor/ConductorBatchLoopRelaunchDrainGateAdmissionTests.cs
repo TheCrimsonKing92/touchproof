@@ -11,9 +11,9 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
     [Xunit.Trait("Category", "CrossTick")]
     public void RunningWorker_DurableHolderGate_RebuildsOnDetachTickWithLeaseUnchanged()
     {
-        using var scenario = new RelaunchDrainV1GroupedGateScenarioTests.Scenario();
+        using var scenario = new GroupedGateScenarioSupport.Scenario();
         using var homeFixture = new HomeBuildAdoptionFixture();
-        using var durable = new ConductorGroupedGateAttemptRelaunchDrainCountTests.DurableHolderFixture(
+        using var durable = new GroupedGateHolderSupport.DurableHolderFixture(
             scenario.AttemptRoot, "cohort");
         var gateDriver = scenario.Driver(durable.Coordinator);
         var detector = homeFixture.Detector(() => null);
@@ -55,8 +55,8 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
             selfRelaunch: _ =>
             {
                 handoffs++;
-                return ConductorLiveGroupedGateCountTests.Handoff();
-            }).Run(kernel, ConductorLiveGroupedGateCountTests.LandingDriver(), ConductorAutonomyPolicy.Conservative,
+                return GroupedGateSupport.Handoff();
+            }).Run(kernel, GroupedGateSupport.LandingDriver(), ConductorAutonomyPolicy.Conservative,
                 stopPath, maxIterations: 5, watchInterval: TimeSpan.FromSeconds(1),
                 keepAliveWhenIdle: true, sleepFunc: _ =>
                 {
@@ -238,7 +238,7 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
                 executionDirectory: root, mergeTrainsEnabled: false);
             var output = AsyncLocalConsoleRouter.Capture(() => new ConductorBatchLoop(
                 utcNow: () => DateTimeOffset.UnixEpoch, selfRelaunchEnabled: true,
-                selfRelaunch: _ => ConductorLiveGroupedGateCountTests.Handoff(), countLiveGroupedGates: () => 0)
+                selfRelaunch: _ => GroupedGateSupport.Handoff(), countLiveGroupedGates: () => 0)
                 .Run(kernel, driver, policy, Path.Combine(root, "stop"), maxIterations: 1));
 
             Assert.Contains("LOOP_RELAUNCH_SCHEDULED tick=1", output, StringComparison.Ordinal);
@@ -431,7 +431,7 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
                 selfRelaunch: _ =>
                 {
                     handoffs++;
-                    return ConductorLiveGroupedGateCountTests.Handoff();
+                    return GroupedGateSupport.Handoff();
                 }).Run(kernel, driver, policy, stopPath, maxIterations: 6,
                     watchInterval: TimeSpan.FromSeconds(1), keepAliveWhenIdle: true, sleepFunc: _ =>
                     {

@@ -185,7 +185,7 @@ public sealed class EpicPlanSourceFactsTests : CliCommandTestBase
     public void Missing_state_read_does_not_create_a_store_and_unreadable_state_throws()
     {
         var path = Path.Combine(root, "absent.db");
-        var source = BoardFillReadyItemSelectorTests.Item();
+        var source = BoardFillReadyItems.Item();
         Assert.True(EpicPlanGoalClaimSnapshot.Read(path).Resolve(source).AutomaticIntakeEligible);
         Assert.False(File.Exists(path));
         File.WriteAllText(path, "not SQLite");
@@ -206,11 +206,11 @@ public sealed class EpicPlanSourceFactsTests : CliCommandTestBase
                 CREATE TABLE goals(id TEXT, status TEXT, source_backlog_item_id TEXT);
                 INSERT INTO goals VALUES ('legacy-goal', 'Completed', $source);
                 """;
-            command.Parameters.AddWithValue("$source", BoardFillReadyItemSelectorTests.Item().Id);
+            command.Parameters.AddWithValue("$source", BoardFillReadyItems.Item().Id);
             command.ExecuteNonQuery();
         }
         var before = File.ReadAllBytes(path);
-        var facts = EpicPlanGoalClaimSnapshot.Read(path).Resolve(BoardFillReadyItemSelectorTests.Item());
+        var facts = EpicPlanGoalClaimSnapshot.Read(path).Resolve(BoardFillReadyItems.Item());
         Assert.Equal(EpicPlanOwnershipResolution.Legacy, facts.Resolution);
         Assert.Equal(SourceBacklogCoverage.Full, facts.Coverage);
         Assert.Equal("legacy-goal", facts.OwnerGoalId);

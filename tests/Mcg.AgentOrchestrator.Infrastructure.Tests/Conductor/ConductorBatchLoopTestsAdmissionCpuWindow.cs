@@ -57,7 +57,7 @@ public sealed class ConductorBatchLoopTestsAdmissionCpuWindow(ITestOutputHelper 
                 probeCalls++;
                 if (admissionProbe) AddCpu(30);
             });
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
         Assert.Equal(1, dispatchCalls);
         Assert.Equal(1, probeCalls);
         return tick;

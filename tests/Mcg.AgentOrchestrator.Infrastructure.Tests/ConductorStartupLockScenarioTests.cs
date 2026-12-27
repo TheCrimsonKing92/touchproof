@@ -11,7 +11,7 @@ public sealed class ConductorStartupLockScenarioTests
     [InlineData("state-upgrade")]
     public void StartupSurvivesTwoLocksAndReportsReadinessWithRealLeaseAndState(string operation)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         using var lease = ConductorLoopLeaseController.Acquire(workspace.OrchestratorDirectory);
         var elapsed = TimeSpan.Zero;
@@ -35,7 +35,7 @@ public sealed class ConductorStartupLockScenarioTests
     [Fact]
     public void PersistentStartupLockStopsAtBudgetWithDiagnosticContext()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         using var lease = ConductorLoopLeaseController.Acquire(workspace.OrchestratorDirectory);
         var elapsed = TimeSpan.Zero;
@@ -60,7 +60,7 @@ public sealed class ConductorStartupLockScenarioTests
     [Fact]
     public void InjectedPolicySetupDelegateIsStillCalledExactlyOnce()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var error = new StringWriter();
         var calls = 0;
         var resolution = CliConductLoopStartup.PrepareConductLoopPolicy(

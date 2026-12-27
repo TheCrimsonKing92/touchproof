@@ -17,7 +17,7 @@ public sealed class MainFullVerificationHoldEventTests
     [InlineData("matched", "newest", "goal-1", false)]
     public async Task FailedTrxProducesOperatorHoldWithPinnedCommitAndTest(string reach, string landing, string goal, bool tipMoves)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var path = workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
@@ -83,7 +83,7 @@ public sealed class MainFullVerificationHoldEventTests
     public async Task IncompleteRaisesOneVerifyItemPerCommitAcrossPollsAndRetries(
         bool throws, string reason, int attempts)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
         var items = CollaborationItemStore.ForDirectory(fixture.Workspace.OrchestratorDirectory);
@@ -133,7 +133,7 @@ public sealed class MainFullVerificationHoldEventTests
     [Fact]
     public void InfrastructureFailureWithoutReadableTestIdentityIsIncomplete()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var absent = Path.Combine(fixture.Workspace.ExecutionDirectory, "absent.trx");
         var verification = new AcceptanceVerificationResult(false, false, 1, null,
             Checks: [new("tests", false, 1, null, TestResultPaths: [absent])]);

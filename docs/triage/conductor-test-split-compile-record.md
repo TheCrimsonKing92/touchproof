@@ -101,40 +101,59 @@ Of 119 direct driver files, 97 moved byte-for-byte. Root still compiles 22, incl
 
 Linked runnable classes such as LandingExecutorTests, GoalWorktreeTestsAcceptanceRetry and PreReviewEvidenceRelaunchProvenanceLaunchPathTests run in both projects. Before the Batch move, root retained 147 Batch, four Continuity and eight Steward files.
 
-Acceptance supplies the two cold runs from the reproduction block above for comparison with the historical 4.0 GB and 13â€“14 minute baseline.
+Acceptance supplies the two cold runs from the reproduction block above for comparison with the historical 4.0 GB and 13–14 minute baseline.
 
 ## Batch slice
 
 Discovery base `dc589aa04430f75a4bbdbfa42b4c9e08948b9e26` had 147 direct `ConductorBatch*.cs` files.
-126 moved byte-for-byte into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
-whose four callers moved. The other 21 compile in both projects. Two already had links.
-`ConductorBatchLoopTestsReapFault.cs` now compiles directly in Conductor and loses its root occurrence.
+126 moved into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
+whose four callers moved. Edits to moved sources redirect shared helper references.
+Of the 21 Batch files in root, only the two pre-existing test-free base files are linked.
+The other 19 compile solely in Infrastructure.Tests. In particular, the live-tree guard
+`ConductorBatchLoopTestsStepLedger` has a single project owner. Its callers use
+`ConductorLoopStepFixture` directly. `ConductorBatchLoopTestsReapFault.cs` now compiles
+directly in Conductor and loses its root occurrence.
 
 | Project | Direct .cs files after Batch |
 | --- | ---: |
 | Infrastructure.Conductor.Tests | 283 |
-| Infrastructure.Tests | 4210 |
+| Infrastructure.Tests | 4230 |
 
-The counts use the reproduction block's top-level convention. Conductor gained a serial
-collection definition for `IsolatedDotnetRoot`.
-Conductor links `GoalAcceptanceVerifierTests.cs` for its clock and manifest helpers.
-`CONDUCTOR_TEST_PROJECT` excludes the verifier tests from that assembly and keeps the
-manifest lookup at its original source path. The 58 additional support links include test files that declare shared helpers.
-For example, `ConductorContinuitySupervisorDeliberateHoldProbeTests.cs` supplies a probe to
-`ConductorBatchLoopTestsActivationAdmissionProbeLine.cs`.
+Direct counts exclude links and subdirectories. The root count includes 20 new helper files.
+Conductor gained the serial collection definition for `IsolatedDotnetRoot`. The Batch slice adds
+40 links for shared support. Each group below supplies the named fixture or dependency to
+Conductor and root callers. The existing Driver links are counted separately.
 
-### Batch files retained and linked
+| Shared support files (without .cs) | Use |
+| --- | --- |
+| AcceptanceCohortWorkflowTestsMainSuspect, MainSuspectReleaseSupport | Main-suspect release scenarios, tip reader and probe |
+| AcceptanceHolderExitFixture, GroupedGateHolderSupport, GroupedGateScenarioSupport, GroupedGateSupport | Grouped gate ownership, landing, handoff and drain |
+| AcceptanceStableSlotTestSupport, ParallelAcceptanceSupport | Isolated build roots, stable slot leases and threaded attempts |
+| AdmissionFactsTestData, MergeTrainAdmissionTestContext, ContinuityProbeSupport | Admission inputs and activation probe loop |
+| BackgroundGateStartHarness, HeldGoalRecoveryFixture, HeldGoalWorkerFixture | Gate launch and held-worker recovery |
+| BoardFillReadyItems, BoardFillTestHarness, PanelTestHarness, PanelIncrementalTestFixture, PanelTriggerTestFixture | Ready items, board fill and incremental panel decisions |
+| CancelDispatchSupport, DispatchExitSupport, CountingLogReadStream | Running tasks, cancel intents, exited tasks and worker output |
+| CompletionBuildEvidenceFixture, WorkerBuildApplicabilityFixture, FailedRoundCheckpointFixture, FailedRoundCheckpointRepositoryTemplate | Checkpoint repository setup and worker build evidence |
+| ConductorDecisionPersistenceLoopFixture, ConductorLoopStepFixture, TickPhaseSupport | Persisted decisions, tick steps and phase clock |
+| ConductorStartSupport | Workspace, launcher and lock probe for start and stop scenarios |
+| FakeCollaborationItemStore | In-memory collaboration state for gate fault isolation |
+| OperatorLessonHarness, OperatorLessonGoalSupport, OperatorLessonRetirementSupport | Lesson stores, landed-goal checks and retirement |
+| PromptRolloutSupport, PromptRolloutTestRepository | Landing clock, events and rollout repository |
+| SoloRepairCheckTestDatabase, SoloRepairReplaySupport, SoloRepairSample | Repair checks, shared sample identity and SQLite rows |
+| StewardCaseFHarness | Steward trigger and retry feedback |
+
+### Batch files retained in root
 
 Names below omit the common `ConductorBatchLoopTests` prefix and `.cs` extension except
 where the full file name appears.
 
 | Root file | Dependency |
 | --- | --- |
-| `ConductorBatchLoopTests.cs` | Root subclasses such as `AdmissionFactsMainAdvanceTests` inherit the base. |
-| `Shared` | The root base inherits this support class and `ConductorLoopStepFixture` calls its helpers. |
-| `StepLedger` | `AdmissionFactsMainAdvanceTests` calls `OneTick`. |
+| `ConductorBatchLoopTests.cs` | Linked base. Root subclasses such as `AdmissionFactsMainAdvanceTests` inherit the base. |
+| `Shared` | Linked helper. The root base inherits this support class and `ConductorLoopStepFixture` calls its helpers. |
+| `StepLedger` | The live-tree structural guard needs one root owner. Admission callers share `ConductorLoopStepFixture`. |
 | `StewardCaseDClose` | `ConductEventOperatorClassifierTests` calls `ReplyClose`. |
-| `ParallelAcceptance` | `GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdentity` calls `IsolatedDotnetRootScope` and `SoloRepairAdmissionPriorityTests` calls `ThreadedAcceptanceAttemptCoordinator`. Both source guards and the size ratchet resolve this root file. |
+| `ParallelAcceptance` | Both source guards and the size ratchet resolve this root file. Root and Conductor callers share `ParallelAcceptanceSupport`. |
 | `ParallelAcceptanceCensus` | This partial declaration must compile with the root ParallelAcceptance class. |
 | `ParallelAcceptanceEscalationPayload` | This partial declaration also belongs to the root ParallelAcceptance class. |
 | `CompletedGoalWaitAnswerApplied` | `WholeTestTimeoutSourceGuardTests` reads this root source by class name. |
@@ -160,7 +179,7 @@ origin for attribution. Concatenate the two projects' display names, one line pe
 and sort with `[StringComparer]::Ordinal` for `base.txt` and `head.txt` in
 `docs/triage/conductor-test-project-batch-slice-test-names/`. Record both commit IDs.
 
-For `added.txt`, take one occurrence per test declared in a newly linked root file.
+The Batch links contain no test methods, so expect an empty `added.txt`. Verify this against discovery.
 Attribute discoveries to their declaring files, including partial classes. For `removed.txt`, take
 the base Conductor discoveries of ReapFault. Sort each the same way. For every name,
 check that removed occurrences fit within base, head equals base plus added minus removed,
@@ -170,7 +189,7 @@ observations in the Driver table and compare both projects with the 4.0 GB and 1
 
 ## Next slice
 
-Continue with the four ConductorContinuity and eight ConductorSteward files. The 22 linked driver files remain in root until their callers and discovery dependencies permit a move. Size later groups along the existing lane and Isolation trait boundaries using the measured compiler peaks.
+Continue with the four ConductorContinuity and eight ConductorSteward files. The 22 retained Driver files and earlier runnable support links still need single-project ownership once their callers and discovery dependencies permit a move. Size later groups along the existing lane and Isolation trait boundaries using the measured compiler peaks.
 
 ### Slice-one dependency witnesses
 

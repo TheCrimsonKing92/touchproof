@@ -11,7 +11,7 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
     [Fact]
     public async Task PersistentCliIntentDefersItsTickThenTrainExcludesSoloWithoutGathering()
     {
-        using var isolated = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolated = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         using var fixture = new GroupingFixture(4);
         await fixture.Submit("solo");
         Assert.Equal(GoalIsolation.None, fixture.Goals[0].Isolation);
@@ -37,7 +37,7 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
     [InlineData(true, true)]
     public async Task SameNormalFixturesGroupOnlyWhenIsolationIsNone(bool train, bool solo)
     {
-        using var isolated = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolated = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         using var fixture = new GroupingFixture(train ? 4 : 2);
         if (solo) { await fixture.Submit("solo"); fixture.Tick(fixture.Goals[0].Id.Value); }
         fixture.Tick();
@@ -58,7 +58,7 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
     [Fact]
     public async Task CriticalSoloKeepsSoloOrderAndNeverBecomesAGroupMember()
     {
-        using var isolated = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolated = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         using var fixture = new GroupingFixture(4);
         fixture.Kernel.SetGoalPriority(fixture.Goals[0].Id, GoalPriority.Critical, "test", "setup");
         await fixture.Submit("solo");
@@ -71,7 +71,7 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
     [Fact]
     public async Task NoneIntentRestoresGroupingOnTheNextAdmittingTick()
     {
-        using var isolated = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolated = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         using var fixture = new GroupingFixture(2);
         await fixture.Submit("solo");
         fixture.Tick(fixture.Goals[0].Id.Value);
@@ -91,7 +91,7 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
     [InlineData(GoalPriority.Normal)]
     public void LandingSeedsNextTickPriorityClearAndCheckpointsTheDependency(GoalPriority priority)
     {
-        using var isolated = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolated = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var root = CreateTempDirectory("isolation-terminal");
         try
         {

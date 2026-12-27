@@ -7,8 +7,8 @@ public sealed class ConductorVerbStartJobTrapTests
     [Fact]
     public void TrappingJobRefusesBeforeLaunch()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
-        var launcher = new ConductorVerbStartTests.RecordingLauncher();
+        using var fixture = new ConductorStartSupport.Fixture();
+        var launcher = new ConductorStartSupport.RecordingLauncher();
         var probe = new FixedJobProbe(new(true, 0x00002000));
         using var output = new StringWriter();
         using var error = new StringWriter();
@@ -17,7 +17,7 @@ public sealed class ConductorVerbStartJobTrapTests
         Assert.False(File.Exists(Path.Combine(fixture.Workspace.OrchestratorDirectory, "conduct-loop.lock")));
 
         var exit = CliConductorCommand.Run(["conductor", "start"], fixture.Workspace,
-            launcher, new ConductorVerbStartTests.FixedProbe(null), output: output, error: error,
+            launcher, new ConductorStartSupport.FixedProbe(null), output: output, error: error,
             storeSetup: _ => { setupCalls++; return []; }, jobProbe: probe);
 
         Assert.Equal(1, exit);
@@ -38,13 +38,13 @@ public sealed class ConductorVerbStartJobTrapTests
     [Fact]
     public void TrappingJobPreservesStopFileEvenWhenClearStopRequested()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         File.WriteAllText(fixture.Workspace.ConductorStopFilePath, "operator stop");
-        var launcher = new ConductorVerbStartTests.RecordingLauncher();
+        var launcher = new ConductorStartSupport.RecordingLauncher();
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(1, CliConductorCommand.Run(["conductor", "start", "--clear-stop"], fixture.Workspace,
-            launcher, new ConductorVerbStartTests.FixedProbe(null), output: output, error: error,
+            launcher, new ConductorStartSupport.FixedProbe(null), output: output, error: error,
             jobProbe: new FixedJobProbe(new(true, 0x00002000))));
         Assert.Equal("operator stop", File.ReadAllText(fixture.Workspace.ConductorStopFilePath));
         Assert.Empty(launcher.Requests);
@@ -52,18 +52,18 @@ public sealed class ConductorVerbStartJobTrapTests
 
     private static void AssertLaunches(ProcessJobReading reading)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var setupCalls = 0;
-        var launcher = new ConductorVerbStartTests.RecordingLauncher(() => Assert.Equal(1, setupCalls));
+        var launcher = new ConductorStartSupport.RecordingLauncher(() => Assert.Equal(1, setupCalls));
         var probe = new FixedJobProbe(reading);
         using var output = new StringWriter();
         using var error = new StringWriter();
         var exit = CliConductorCommand.Run(["conductor", "start"], fixture.Workspace,
-            launcher, new ConductorVerbStartTests.FixedProbe(null), output: output, error: error,
+            launcher, new ConductorStartSupport.FixedProbe(null), output: output, error: error,
             storeSetup: _ => { setupCalls++; return []; }, jobProbe: probe);
         Assert.Equal(0, exit);
         var request = Assert.Single(launcher.Requests);
-        Assert.Equal(OperatingSystem.IsWindows() ? ConductorVerbStartTests.ExpectedHost() : "pwsh", request.FileName);
+        Assert.Equal(OperatingSystem.IsWindows() ? ConductorStartSupport.ExpectedHost() : "pwsh", request.FileName);
         Assert.Equal("Conductor launched: pid 1234; stdout log: stdout.log" + Environment.NewLine +
             "Check status: touchproof.cmd conductor status" + Environment.NewLine, output.ToString());
         Assert.Equal("", error.ToString());

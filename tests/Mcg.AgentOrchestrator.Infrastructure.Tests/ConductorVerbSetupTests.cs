@@ -11,16 +11,16 @@ public sealed class ConductorVerbSetupTests
     [InlineData(4321)]
     public void Setup_WithOrWithoutOwner_PrintsRecordedVersionAndIsRepeatable(int? owner)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
-        var launcher = new ConductorVerbStartTests.RecordingLauncher();
+        var launcher = new ConductorStartSupport.RecordingLauncher();
         using var output = new StringWriter();
         using var error = new StringWriter();
         for (var run = 0; run < 2; run++)
         {
             output.GetStringBuilder().Clear();
             Assert.Equal(0, CliConductorCommand.Run(["conductor", "setup"], workspace,
-                launcher, new ConductorVerbStartTests.FixedProbe(owner), output: output, error: error));
+                launcher, new ConductorStartSupport.FixedProbe(owner), output: output, error: error));
             var expectedOutput = string.Concat(StoreSchemaRegistry.Inventory
                 .Where(entry => entry.CurrentVersion.HasValue)
                 .Select(entry => $"{entry.StoreName}: version {entry.CurrentVersion} " +
@@ -51,7 +51,7 @@ public sealed class ConductorVerbSetupTests
     [Fact]
     public void Setup_LivenessProbeFails_DoesNotConsultProbe()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "setup"], fixture.Workspace,
@@ -63,12 +63,12 @@ public sealed class ConductorVerbSetupTests
     [Fact]
     public void Start_DefaultSetup_PortfolioIsReadableWhenLauncherIsCalled()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var launcher = new InspectingLauncher(fixture.Workspace);
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "start"], fixture.Workspace,
-            launcher, new ConductorVerbStartTests.FixedProbe(null), output: output, error: error,
+            launcher, new ConductorStartSupport.FixedProbe(null), output: output, error: error,
             home: OrchestratorHome.Resolve(fixture.Workspace.RootDirectory, _ => null)));
         Assert.Equal(1, launcher.Calls);
         Assert.Equal("", error.ToString());
@@ -82,13 +82,13 @@ public sealed class ConductorVerbSetupTests
     [InlineData("start", true)]
     public void SetupFailure_BothVerbs_ReturnErrorWithoutLaunching(string verb, bool sqlite)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
-        var launcher = new ConductorVerbStartTests.RecordingLauncher();
+        using var fixture = new ConductorStartSupport.Fixture();
+        var launcher = new ConductorStartSupport.RecordingLauncher();
         using var output = new StringWriter();
         using var error = new StringWriter();
         var calls = 0;
         Assert.Equal(1, CliConductorCommand.Run(["conductor", verb], fixture.Workspace,
-            launcher, new ConductorVerbStartTests.FixedProbe(null), output: output, error: error,
+            launcher, new ConductorStartSupport.FixedProbe(null), output: output, error: error,
             home: OrchestratorHome.Resolve(fixture.Workspace.RootDirectory, _ => null), storeSetup: directory =>
             {
                 calls++;

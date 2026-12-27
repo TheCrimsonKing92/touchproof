@@ -555,7 +555,7 @@ public sealed class MainVerificationShardPlanFeedTests
             typeof(ConductorLoopHandoffWindowsStdoutInheritanceTests).FullName!,
             typeof(ConductorLoopHandoffWindowsSuppressionFailureTests).FullName!,
         ];
-        private readonly ConductorVerbStartTests.Fixture _root = new();
+        private readonly ConductorStartSupport.Fixture _root = new();
         private readonly List<(string Path, Guid Id)> _launches = [];
         private readonly SpawnProcessIdentity _owner;
         internal OrchestratorWorkspace Workspace => _root.Workspace with { IntegrationBranch = "main" };

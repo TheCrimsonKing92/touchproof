@@ -1,3 +1,4 @@
+using static SoloRepairReplaySupport;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -730,45 +731,4 @@ public sealed class SoloRepairReplayTests
 
     private static ConductorAdvanceResult? Advance(SoloBaselineRepairCoordinator coordinator, Goal goal) =>
         coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
-
-    internal static SoloRepairFinding Finding()
-    {
-        const string first = SoloAttributedFailureRouteFixture.First;
-        var baseline = new string('a', 40);
-        return new(new string('b', 40), baseline, baseline, "solo tests", first + "(value: 1)",
-            SoloAttributedFailureRouteFixture.Project, $"Sample.Tests FullyQualifiedName~{first}",
-            $"reviewer focused evidence: Sample.Tests FullyQualifiedName~{first}", true, "attempt",
-            new("proof.json", "proof-digest"), [new("candidate.trx", "candidate-digest")],
-            [new("baseline.trx", "baseline-digest")], null) { LaneEnvironmentVerified = true };
-    }
-
-    internal static long Count(string path, string table)
-    {
-        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            Mode = SqliteOpenMode.ReadOnly,
-            Pooling = false
-        }.ToString());
-        db.Open();
-        using var command = db.CreateCommand();
-        // Workflow assertions count outstanding and escalated links. Withdrawn rows are audit records.
-        command.CommandText = table == "solo_repair_dependency"
-            ? "SELECT COUNT(*) FROM solo_repair_dependency WHERE state IS NOT 'Withdrawn'"
-            : $"SELECT COUNT(*) FROM {table}";
-        return Assert.IsType<long>(command.ExecuteScalar());
-    }
-
-    internal static void ExecuteSql(string path, string sql)
-    {
-        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            Pooling = false
-        }.ToString());
-        db.Open();
-        using var command = db.CreateCommand();
-        command.CommandText = sql;
-        command.ExecuteNonQuery();
-    }
 }

@@ -18,7 +18,7 @@ public sealed class ConductorBatchLoopTestsJudgePanelIncrementalLedger(ITestOutp
             watchInterval: TimeSpan.FromMilliseconds(1), sleepFunc: _ => false, keepAliveWhenIdle: true,
             persistGoalTick: (_, _) => { }, onTick: tick =>
             {
-                phases.Add(ConductorBatchLoopTestsStepLedger.Phase(tick, "prewalk"));
+                phases.Add(ConductorLoopStepFixture.Phase(tick, "prewalk"));
                 Assert.Single(h.Fixture.Panel.Store.Cases());
                 Assert.Equal(phases.Count == 1 ? 1 : 0, reads.EventLines);
                 Assert.Equal(phases.Count == 1 ? 1 : 0, reads.ParsedLines);

@@ -12,16 +12,16 @@ public sealed class ConductorBatchLoopTestsUntilGoalLessons : ConductorBatchLoop
         using var fixture = new OperatorLessonHarness();
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("Fix landing");
-        OperatorLessonUntilGoalRetirementTests.Add(fixture, "conditional", goal.Id.Value);
+        OperatorLessonRetirementSupport.Add(fixture, "conditional", goal.Id.Value);
         var swept = false;
         var phases = new List<string>();
-        var coordinator = OperatorLessonUntilGoalRecordTests.WithProductionLandedCheck(fixture);
+        var coordinator = OperatorLessonGoalSupport.WithProductionLandedCheck(fixture);
         var loop = new ConductorBatchLoop(operatorIntents: coordinator, utcNow: () => fixture.Now,
             janitorialPhaseProbe: phases.Add,
             sweep: current =>
             {
                 Assert.Null(Assert.Single(fixture.LessonStore.List()).RetiredAt);
-                current.ReplaceWithSnapshot(OperatorLessonUntilGoalRecordTests.Complete(current, goal.Id)
+                current.ReplaceWithSnapshot(OperatorLessonGoalSupport.Complete(current, goal.Id)
                     .ExportSnapshot());
                 GoalOperationJournal.Completed(fixture.Root, goal, "conductor:land", "Fix landed");
                 swept = true;

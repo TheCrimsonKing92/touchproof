@@ -551,7 +551,7 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
                 dataRootDirectory: Path.Combine(_attemptRoot, "data"));
             Directory.CreateDirectory(workspace.OrchestratorDirectory);
             var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
-            var finding = SoloRepairReplayTests.Finding() with
+            var finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = RepairBranch(goal), Main = RepairMain, Baseline = RepairMain, Inherited = false,
                 Proof = null, Reason = "Unresolved verifier evidence"

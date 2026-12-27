@@ -79,7 +79,7 @@ public sealed class AttributionGoalLevelEscalationTests
             _main = _route.Git("rev-parse", "main");
 
             var findings = new[] { SoloAttributedFailureRouteFixture.First, SoloAttributedFailureRouteFixture.Long,
-                SoloAttributedFailureRouteFixture.Unknown }.Select(identity => SoloRepairReplayTests.Finding() with
+                SoloAttributedFailureRouteFixture.Unknown }.Select(identity => SoloRepairReplaySupport.Finding() with
             {
                 Candidate = _candidate, Main = _main, Baseline = _main,
                 Identity = identity, Request = $"Sample.Tests FullyQualifiedName~{identity}",

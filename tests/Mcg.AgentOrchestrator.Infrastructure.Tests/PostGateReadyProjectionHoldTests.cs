@@ -206,7 +206,7 @@ public sealed class PostGateReadyProjectionHoldTests : AcceptanceCohortWorkflowT
     private static string RetainValidatedRepair(OrchestratorWorkspace workspace, GoalId goal, string branch, string main)
     {
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
-        var finding = SoloRepairReplayTests.Finding() with { Candidate = branch, Main = main, Baseline = main };
+        var finding = SoloRepairReplaySupport.Finding() with { Candidate = branch, Main = main, Baseline = main };
         var key = SoloBaselineRepairStore.AttributionKey(goal.Value, finding, branch, main);
         var root = store.ResultDirectory(key);
         SoloAcceptanceArtifact Artifact(string path) => new(path, SoloBaselineRepairStore.Digest(File.ReadAllBytes(path)));

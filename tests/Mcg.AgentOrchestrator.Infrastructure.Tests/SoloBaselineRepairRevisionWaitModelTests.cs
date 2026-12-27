@@ -93,7 +93,7 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
         var driver = new ConductorDriver(fixture.Kernel, workspace, verifier, AgentCatalog.Default().Agents,
             WorkerProfileCatalog.Default(), runAcceptanceAttemptsInCurrentProcess: true);
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
-        var finding = SoloRepairReplayTests.Finding() with { Candidate = candidate, Main = fixture.Context.MainSha };
+        var finding = SoloRepairReplaySupport.Finding() with { Candidate = candidate, Main = fixture.Context.MainSha };
         store.Retain(goal.Id.Value, [finding]);
 
         for (var pass = 1; pass <= 10; pass++)
@@ -130,7 +130,7 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
         var workspace = SoloRepairWorkflowTests.Workspace(fixture);
         var goal = fixture.Goal;
         var prefix = goal.Id.Value[..8];
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
         store.Retain(goal.Id.Value, [finding]);
         for (var i = 1; i <= 9; i++)

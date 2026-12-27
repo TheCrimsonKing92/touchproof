@@ -8,12 +8,12 @@ public sealed class ConductorBoardFillDraftStoreTests
     public void CachedHistoryExclusionMatchesFullGrouping()
     {
         using var h = new BoardFillTestHarness();
-        var draft = BoardFillReadyItemSelectorTests.Item('a');
-        var edited = BoardFillReadyItemSelectorTests.Item('b');
-        var equalClock = BoardFillReadyItemSelectorTests.Item('c');
-        var mismatchedHead = BoardFillReadyItemSelectorTests.Item('d');
-        var blankHead = BoardFillReadyItemSelectorTests.Item('e');
-        var noRounds = BoardFillReadyItemSelectorTests.Item('f');
+        var draft = BoardFillReadyItems.Item('a');
+        var edited = BoardFillReadyItems.Item('b');
+        var equalClock = BoardFillReadyItems.Item('c');
+        var mismatchedHead = BoardFillReadyItems.Item('d');
+        var blankHead = BoardFillReadyItems.Item('e');
+        var noRounds = BoardFillReadyItems.Item('f');
         var outcome = h.Draft();
         var now = h.Clock.UtcNow;
         var first = h.Store.Begin(draft, now);

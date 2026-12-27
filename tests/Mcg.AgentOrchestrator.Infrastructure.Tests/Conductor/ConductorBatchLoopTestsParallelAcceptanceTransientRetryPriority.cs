@@ -135,8 +135,8 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
     private sealed class AdmissionFixture : IDisposable
     {
         private const string MainRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        private readonly ConductorBatchLoopTestsParallelAcceptance.EnvVarScope _isolatedRoot =
-            ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        private readonly ParallelAcceptanceSupport.EnvVarScope _isolatedRoot =
+            ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         private readonly string _attemptRoot = CreateTempDirectory("mcg-transient-retry-priority");
         private readonly Dictionary<GoalId, IReadOnlyList<string>> _paths = new();
         private readonly Action _waitForAttempts;
@@ -157,7 +157,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
             ConductorParallelAcceptanceAttemptCoordinator coordinator;
             if (live)
             {
-                coordinator = ConductorBatchLoopTestsParallelAcceptance.ThreadedAcceptanceAttemptCoordinator(
+                coordinator = ParallelAcceptanceSupport.ThreadedAcceptanceAttemptCoordinator(
                     _attemptRoot, out var waitForAttempts);
                 _waitForAttempts = waitForAttempts;
             }

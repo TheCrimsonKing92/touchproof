@@ -9,7 +9,7 @@ public sealed class ConductorStatusMainFullVerificationTests
     [Fact]
     public void LatestCompletedAttemptShowsCommitTimeDurationAndResultOnBothSurfaces()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
         var store = new MainFullVerificationStore(path);
@@ -39,7 +39,7 @@ public sealed class ConductorStatusMainFullVerificationTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"],
-            workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(null), mainCommit: () => null,
+            workspace, lockProbe: new ConductorStartSupport.FixedProbe(null), mainCommit: () => null,
             output: output, error: error));
         Assert.Equal("", error.ToString());
         return output.ToString();

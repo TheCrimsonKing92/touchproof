@@ -16,7 +16,7 @@ public sealed class ConductorBatchLoopTestsBoardFillLoadCounters(ITestOutputHelp
             BoardFillTargetActiveGoals = 10,
             BoardFillMaxDraftsPerDay = 5
         };
-        var items = Enumerable.Range(0, 12).Select(index => BoardFillReadyItemSelectorTests.Item((char)('a' + index))).ToArray();
+        var items = Enumerable.Range(0, 12).Select(index => BoardFillReadyItems.Item((char)('a' + index))).ToArray();
         items[0] = items[0] with { Status = BacklogItemStatus.Done };
         items[1] = items[1] with { Status = BacklogItemStatus.Superseded };
         items[2] = items[2] with { Tags = "owner-gated" };
@@ -41,7 +41,7 @@ public sealed class ConductorBatchLoopTestsBoardFillLoadCounters(ITestOutputHelp
         }
         finally { harness.Release(); }
 
-        var sweep = ConductorBatchLoopTestsStepLedger.Phase(Assert.IsType<BatchTickSummary>(captured), "sweep");
+        var sweep = ConductorLoopStepFixture.Phase(Assert.IsType<BatchTickSummary>(captured), "sweep");
         Assert.Contains("load_counters=goals_hydrated=0,metadata_rows=0,terminal_journal_stats=0,backlog_rows_read=12,readiness_evaluations=6", sweep);
         Assert.Contains($"readiness_evaluations={expected}", sweep);
         Assert.Equal(1, harness.Calls);

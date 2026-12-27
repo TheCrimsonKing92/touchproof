@@ -11,7 +11,7 @@ public sealed class SoloRepairInheritedFocusedPassTests
     public void CandidatePassWithRedBaseline_IsInheritedWithBothArmsArtifacts()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
 
         var (receipt, baselineDigest, candidateDigest) = ReadAttribution(fixture.Root, finding,
             baselinePassed: false, allowCandidatePass: true);
@@ -29,7 +29,7 @@ public sealed class SoloRepairInheritedFocusedPassTests
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
 
-        var (receipt, baselineDigest, candidateDigest) = ReadAttribution(fixture.Root, SoloRepairReplayTests.Finding(),
+        var (receipt, baselineDigest, candidateDigest) = ReadAttribution(fixture.Root, SoloRepairReplaySupport.Finding(),
             baselinePassed: true, allowCandidatePass: true);
 
         Assert.Equal("passed", receipt.Outcome);
@@ -42,7 +42,7 @@ public sealed class SoloRepairInheritedFocusedPassTests
     public void CandidatePassWithBaselineAbsentAtBaseline_IsNotReproduced()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var selector = AcceptanceFailureAttributionPlanner.NormalizeIdentity(finding.Identity);
 
         var (receipt, candidateDigest) = ReadAttribution(fixture.Root, finding, AbsentBaseline(finding));
@@ -70,7 +70,7 @@ public sealed class SoloRepairInheritedFocusedPassTests
     public void CandidatePassWithUnusableAbsenceEvidence_StaysUnresolved(string defect, string reason)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var baseline = AbsentBaseline(finding);
         var check = Assert.Single(baseline.Checks);
         var otherRevision = new string('b', 40);
@@ -112,7 +112,7 @@ public sealed class SoloRepairInheritedFocusedPassTests
     public void CandidatePassWithoutAllowance_IsClassifiedByBaseline(bool baselinePassed, string expected)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
 
         var (receipt, baselineDigest, candidateDigest) = ReadAttribution(fixture.Root, finding,
             baselinePassed, allowCandidatePass: false);
@@ -154,7 +154,7 @@ public sealed class SoloRepairInheritedFocusedPassTests
         Assert.Equal(finding.Identity, retained.Identity);
         Assert.Equal(finding.BaselineCheck, retained.BaselineCheck);
         Assert.Equal(receipt.Proof, retained.Proof);
-        Assert.Equal(1, SoloRepairReplayTests.Count(storePath, "solo_repair_dependency"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(storePath, "solo_repair_dependency"));
     }
 
     [Fact]
