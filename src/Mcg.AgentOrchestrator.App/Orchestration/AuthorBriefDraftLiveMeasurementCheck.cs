@@ -106,9 +106,9 @@ internal static class AuthorBriefDraftLiveMeasurementCheck
         var terms = Regex.Matches(sentence, @"\b[a-z]{3,}\b", Options)
             .Select(match => match.Value).Where(IsMeasurementTerm).ToArray();
         var subjects = terms.Where(term => !Regex.IsMatch(term, "^" + Unit, Options)).ToArray();
-        // Shared descriptors such as "time" cannot distinguish CPU time from queue time.
+        // Prefer the resource over shared descriptors (CPU usage vs disk usage).
         var specific = subjects.Where(term => term.ToLowerInvariant() is not
-            ("time" or "count" or "rate" or "duration" or "total")).ToArray();
+            ("time" or "count" or "rate" or "duration" or "total" or "usage" or "utilization")).ToArray();
         var barTerms = specific.Length > 0 ? specific : subjects.Length > 0 ? subjects : terms;
         var commandTerms = barTerms.Where(term => !term.Equals("unknown", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (commandTerms.Length == 0)
