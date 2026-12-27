@@ -353,9 +353,9 @@ internal sealed partial class ConductorDriver
             var attributed = MergeTrainRedAttribution.TryAttribute(receipt, workspace.Path, members, out var subjects);
             var attributionSource = "ownership";
             if (MergeTrainRedAttribution.IsGenuineTrainRed(receipt))
-            {
                 attributed = MergeTrainFallbackAttribution.TryAttribute(receipt.GateTestResultPaths, workspace.Path, members, attempt, out subjects, out attributionSource, receipt, attributed, subjects, _cohortWorkspace.ProjectHomeDirectoryOrNull);
-            }
+            attributed = MergeTrainPriorFailureReattribution.Apply(receipt, attributed, members, _mergeTrainAcceptanceStore.ReadReceiptsSince,
+                id => GetCurrentGoal(goalsById[id]).LatestAcceptanceFailure, ref subjects, ref attributionSource);
             var messageSubjectFailure = MergeTrainRedAttribution.ReadFatalFailures(receipt.GateTestResultPaths)
                 .Any(MergeTrainRedAttribution.IsMessageSubjectGuard);
             var bisection = attributed is null && !messageSubjectFailure && MergeTrainRedAttribution.IsGenuineTrainRed(receipt)
