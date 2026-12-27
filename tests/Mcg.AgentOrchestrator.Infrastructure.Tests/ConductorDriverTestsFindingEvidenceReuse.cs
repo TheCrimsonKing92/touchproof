@@ -261,9 +261,86 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
     [Xunit.Fact]
     public void PartialMultiClassRedReceiptDoesNotSuppressMissingExecution()
     {
-        const string candidateSha = "abc1234";
-        const string failingTest =
-            "ConductorDriverTestsFindingEvidenceReuse.PartialMultiClassRedReceiptDoesNotSuppressMissingExecution";
+        var (driver, goal, tester, developer, receipt, runs, retries) = ReopenPartialRed();
+        var round = FindingRoundBatchCoordinator.Identity(driver, goal, tester)!;
+        driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+
+        Assert.Single(runs);
+        var retry = Assert.Single(retries);
+        Assert.Equal(developer.Id, retry.Target);
+        Assert.Contains("ACTIONABLE_CANDIDATE_RED", retry.Message, StringComparison.Ordinal);
+        Assert.Contains($"failing_tests={PartialFailure}", retry.Message, StringComparison.Ordinal);
+        Assert.Contains(FindingRoundBatchAccounting.Read(goal, round), entry =>
+            entry.Kind == "superseded" && entry.ReceiptId == receipt.ReceiptId && entry.FindingIds.Contains("partial-red-coverage"));
+        var pending = Assert.Single(tester.LastVerification!.MergedReviewFindings!, item => item.StableId == "partial-red-coverage");
+        Assert.Equal(ReviewFindingState.Open, pending.State);
+        var outcome = Assert.IsType<FindingEvidenceOutcome>(pending.EvidenceOutcome);
+        Assert.Equal(receipt.ReceiptId, outcome.ReceiptId);
+        Assert.False(FindingEvidenceExecutionClassifier.IsPermanentRefusal(outcome));
+        Assert.Contains(pending.EvidenceRequest!.Selections, selection => selection.TestClass == "GoalAcceptanceVerifierTests");
+    }
+
+    [Xunit.Fact]
+    public void CandidateRedRecordedInEarlierRoundRoutesDeveloperBeforeFocusedLaunch()
+    {
+        var (driver, goal, tester, developer, receipt, runs, _) = ReopenPartialRed();
+        runs.Clear();
+        Assert.True(driver.TryBuildFindingEvidenceRequest(goal, tester, ConductorAutonomyPolicy.Permissive, out var decision));
+        Assert.Equal(FailedGoalFindingObservationKind.FindingActionableRed, decision.Kind);
+        Assert.Equal(developer.Id, decision.TargetTaskId);
+        Assert.Contains($"receipt_id={receipt.ReceiptId};", decision.Evidence, StringComparison.Ordinal);
+        Assert.Empty(runs);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(FindingCategory.OperatorOwned)]
+    [Xunit.InlineData(FindingCategory.SpecDefect)]
+    [Xunit.InlineData(FindingCategory.AcceptanceOwned)]
+    public void CandidateRedOnNonDeveloperCategoryKeepsFocusedLaunch(FindingCategory category) =>
+        AssertFocusedLaunch(category, "abc1234");
+
+    [Xunit.Fact]
+    public void CandidateRedAtDifferentCandidateShaKeepsFocusedLaunch() =>
+        AssertFocusedLaunch(FindingCategory.TestEvidence, "def5678");
+
+    private void AssertFocusedLaunch(FindingCategory category, string sha)
+    {
+        var (driver, goal, _, _, receipt, runs, retries) = ReopenPartialRed(category, sha);
+        driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+        Assert.Equal(2, runs.Count);
+        Assert.Contains("GoalAcceptanceVerifierTests", runs[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(retries, retry => retry.Message.Contains(receipt.ReceiptId, StringComparison.Ordinal));
+    }
+
+    [Xunit.Fact]
+    public void CandidateRedPrecedenceRouteCreatesNoLaunchPendingHoldOrCapture()
+    {
+        var (driver, goal, _, developer, receipt, runs, retries) = ReopenPartialRed();
+        var coordinator = driver.FocusedEvidenceAttemptCoordinator;
+        var latest = coordinator.TryReadLatest(goal.Id.Value)?.AttemptId;
+        var before = coordinator.GetUnreconciledAttempts([goal.Id.Value]).Select(item => item.AttemptId).ToArray();
+        var start = goal.Timeline.Count;
+
+        var tick = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+
+        Assert.False(tick.IsHeld);
+        Assert.DoesNotContain(goal.Timeline.Skip(start), item => item.Message.Contains("FOCUSED_EVIDENCE_LAUNCH_PENDING", StringComparison.Ordinal));
+        Assert.Equal(latest, coordinator.TryReadLatest(goal.Id.Value)?.AttemptId);
+        Assert.Equal(before, coordinator.GetUnreconciledAttempts([goal.Id.Value]).Select(item => item.AttemptId).ToArray());
+        Assert.Single(runs);
+        var retry = Assert.Single(retries);
+        Assert.Equal(developer.Id, retry.Target);
+        Assert.Contains(receipt.ReceiptId, retry.Message, StringComparison.Ordinal);
+    }
+
+    private const string PartialFailure =
+        "ConductorDriverTestsFindingEvidenceReuse.PartialMultiClassRedReceiptDoesNotSuppressMissingExecution";
+
+    private (ConductorDriver Driver, Goal Goal, TaskSpec Tester, TaskSpec Developer,
+        FindingEvidenceReceipt Receipt, List<string> Runs, List<(TaskId Target, string Message)> Retries)
+        ReopenPartialRed(FindingCategory category = FindingCategory.TestEvidence, string nextSha = "abc1234")
+    {
+        var candidateSha = "abc1234";
         var (kernel, goal) = SoftwareGoal();
         var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
         var tester = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
@@ -272,22 +349,30 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
             "The retained red receipt executed only one of two requested classes.",
             id: "partial-red-coverage",
             category: FindingCategory.TestEvidence,
-            classes: ["ConductorDriverTestsFindingEvidenceReuse", "GoalAcceptanceVerifierTests"]);
-        var focusedRuns = 0;
+            classes: ["ConductorDriverTestsFindingEvidenceReuse", "GoalAcceptanceVerifierTests"]) with
+        {
+            Location = new ReviewFindingLocation(
+                "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorDriverTestsFindingEvidenceReuse.cs", "partial coverage")
+        };
+        var runs = new List<string>();
+        var retries = new List<(TaskId, string)>();
         var driver = MakeDriver(
             getPreReviewEvidenceContext: _ => NoPreReviewContext(candidateSha),
             runFocusedEvidence: (_, request) =>
             {
-                focusedRuns++;
+                runs.Add(request);
                 return CandidateOnlyRedWithExecutedClasses(
                     _artifactRoot,
                     request,
                     candidateSha,
-                    failingTest,
+                    PartialFailure,
                     ["ConductorDriverTestsFindingEvidenceReuse"]);
             },
             retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
-                kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind),
+            {
+                retries.Add((taskId, message));
+                return kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind);
+            },
             recordFindingEvidenceRequest: (goalId, taskId, message) =>
                 kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
             recordFindingEvidenceOutcome: (goalId, taskId, stableId, outcome, receipt) =>
@@ -299,12 +384,18 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
         RecordTesterEvidenceOnlyFinding(kernel, goal, tester, finding);
         driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
         PassVerification(kernel, goal, developer, hasCommittedChanges: false);
+        var receipt = Assert.Single(tester.VerificationHistory.SelectMany(record => record.FindingEvidenceReceipts ?? [])
+            .DistinctBy(item => item.ReceiptId));
+        Assert.True(FindingEvidenceCandidateAttribution.IsCandidateOnlyRed(candidateSha, receipt.Arms!, out _));
+        Assert.Single(runs);
+        retries.Clear();
+        candidateSha = nextSha;
         kernel.RetryTask(goal.Id, tester.Id, "Replay the same request with incomplete retained coverage.");
-        RecordTesterEvidenceOnlyFinding(kernel, goal, tester, finding);
-
-        driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
-
-        Assert.Equal(2, focusedRuns);
+        RecordTesterEvidenceOnlyFinding(kernel, goal, tester, finding with { Category = category });
+        var round = FindingRoundBatchCoordinator.Identity(driver, goal, tester)!;
+        Assert.Equal(nextSha, round.CandidateSha);
+        Assert.NotEqual(receipt.FindingRoundFingerprint, round.RoundFingerprint);
+        return (driver, goal, tester, developer, receipt, runs, retries);
     }
 
     [Xunit.Fact]
