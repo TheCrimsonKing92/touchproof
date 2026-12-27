@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using static Mcg.AgentOrchestrator.Infrastructure.MergeTrainReceiptTransitions;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -9,10 +10,38 @@ internal static class PassedMergeTrainReceiptSelector
     {
         UnresolvedMain, TooFewMembers, EarlierSelectionKept, StaleMain, StaleMember,
         SuppressedPair, IdentityCheckFailed, MemberNotReady, RefusedCarryHold,
-        MemberDecidedThisTick, SeniorityBlock, DrainAdmissionOnly
+        MemberDecidedThisTick, SeniorityBlock, DrainAdmissionOnly,
+        Landed, LandingNotCompleted, NotSelected, MissingMember
     }
 
-    internal sealed record Decline(DeclineReason Reason, string Facts);
+    internal sealed record Decline(DeclineReason Reason, string Facts)
+    {
+        internal PassDecision ForPass(Guid pass)
+        {
+            var (kind, owner, wake) = Classify(Reason);
+            var reason = $"{Reason} {Facts}";
+            return new(pass, kind, reason[..Math.Min(512, reason.Length)], owner, wake);
+        }
+    }
+
+    private static (DecisionKind Kind, string Owner, string Wake) Classify(DeclineReason reason) => reason switch
+    {
+        DeclineReason.Landed => (DecisionKind.LandNow, "receipt-admission", "none"),
+        DeclineReason.UnresolvedMain => (DecisionKind.Defer, "integration-branch", "main-resolves"),
+        DeclineReason.EarlierSelectionKept => (DecisionKind.Defer, "receipt-admission", "kept-selection-resolves"),
+        DeclineReason.SuppressedPair => (DecisionKind.Defer, "pair-suppression-guard", "pair-guard-retires"),
+        DeclineReason.MemberNotReady => (DecisionKind.Defer, "member-readiness", "member-ready-or-hold-release"),
+        DeclineReason.RefusedCarryHold => (DecisionKind.Defer, "refused-carry-hold", "hold-release"),
+        DeclineReason.MemberDecidedThisTick => (DecisionKind.Defer, "receipt-admission", "next-pass"),
+        DeclineReason.SeniorityBlock => (DecisionKind.Defer, "bypass-seniority", "senior-resolves"),
+        DeclineReason.NotSelected => (DecisionKind.Defer, "receipt-admission", "next-eligible-selection"),
+        DeclineReason.LandingNotCompleted => (DecisionKind.Defer, "merge-train-landing", "next-pass"),
+        DeclineReason.TooFewMembers or DeclineReason.StaleMain or DeclineReason.StaleMember or
+            DeclineReason.IdentityCheckFailed => (DecisionKind.Retire, "merge-train-gate", "replacement-receipt"),
+        DeclineReason.MissingMember => (DecisionKind.Retire, "membership-reconciliation", "membership-reconciled"),
+        DeclineReason.DrainAdmissionOnly => (DecisionKind.Suppressed, "drain", "drain-exit"),
+        _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "Unknown receipt disposition.")
+    };
 
     internal enum OmissionReason
     {

@@ -15,7 +15,11 @@ internal static class MergeTrainReceiptTransitions
     internal enum Result { Applied, Replay, Rejected }
     internal sealed record Generation(string ReceiptId, DateTimeOffset CompletedAt);
     internal sealed record Intent(string Commit, string? Prior, DateTimeOffset PreparedAt);
-    internal sealed record Wait(DateTimeOffset? FirstHeldAt = null, IReadOnlyList<Guid>? CountedPasses = null);
+    [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<DecisionKind>))]
+    internal enum DecisionKind { LandNow, Defer, Retire, Escalate, Suppressed }
+    internal sealed record PassDecision(Guid Pass, DecisionKind Kind, string Reason, string Owner, string Wake);
+    internal sealed record Wait(DateTimeOffset? FirstHeldAt = null, IReadOnlyList<Guid>? CountedPasses = null,
+        PassDecision? LastDecision = null, IReadOnlyList<Guid>? DecidedPasses = null);
     internal sealed record State(Stage Stage, Generation? Generation = null, Intent? Intent = null,
         Wait? Wait = null, int HeldTicks = 0, bool Observed = false, bool StaleReported = false,
         DateTimeOffset? GuardSince = null);
@@ -37,6 +41,7 @@ internal static class MergeTrainReceiptTransitions
     internal sealed record ReportStale : Event;
     internal sealed record Restart : Event;
     internal sealed record WaitTick(Guid Pass, bool ActiveHold) : Event;
+    internal sealed record PassDecided(PassDecision Decision, bool ActiveHold, bool InitializeOnly = false) : Event;
     internal sealed record MemberHoldStarted : Event;
     internal sealed record GuardAdded : Event;
     internal sealed record GuardRead(bool BindingChanged = false) : Event;
@@ -49,6 +54,31 @@ internal static class MergeTrainReceiptTransitions
         Decision InvalidateWith(MergeTrainInvalidationReason reason, string detail) =>
             new(Result.Applied, state with { Stage = Stage.Invalidated, HeldTicks = 0 }, detail, Invalidation: reason);
         var wait = state.Wait ?? new();
+        var admissionRecorded = false;
+
+        if (change is PassDecided admission)
+        {
+            if (state.Stage == Stage.Absent) return Reject("Admission requires a receipt.");
+            var decision = admission.Decision;
+            if (wait.LastDecision?.Pass == decision.Pass || wait.DecidedPasses?.Contains(decision.Pass) == true ||
+                wait.CountedPasses?.Contains(decision.Pass) == true)
+                return Replay("Receipt pass already recorded.");
+
+            // Legacy initialization has no historical pass identity. Only owning passes enter the replay ledger.
+            var last = admission.InitializeOnly && wait.LastDecision is not null ? wait.LastDecision : decision;
+            wait = wait with
+            {
+                LastDecision = last,
+                DecidedPasses = admission.InitializeOnly ? wait.DecidedPasses : [.. wait.DecidedPasses ?? [], decision.Pass]
+            };
+            state = state with { Wait = wait };
+            admissionRecorded = true;
+            if (state.Stage is not (Stage.Passed or Stage.MemberHeld))
+                return Applied(state, "Receipt disposition recorded.");
+
+            // Reuse both deadlines, including the member deadline while admission is suppressed.
+            change = new WaitTick(decision.Pass, admission.ActiveHold || decision.Kind == DecisionKind.Suppressed);
+        }
 
         // Check elapsed member time before preparation or another wait observation can use the binding.
         if ((change is WaitTick or MemberHoldStarted || change is Prepare { Authoritative: true } prepareEvent &&
@@ -147,9 +177,16 @@ internal static class MergeTrainReceiptTransitions
             case WaitTick tick when state.Stage is Stage.Passed or Stage.MemberHeld:
                 var passes = wait.CountedPasses ?? [];
                 if (tick.ActiveHold || passes.Contains(tick.Pass))
-                    return Replay("Receipt held or pass already counted.");
+                    return admissionRecorded
+                        ? Applied(state, "Receipt disposition recorded.")
+                        : Replay("Receipt held or pass already counted.");
                 if (passes.Count + 1 >= UnusedPassedTickLimit)
-                    return InvalidateWith(MergeTrainInvalidationReason.UnusedPassedExpired, "Unused passed receipt tick limit reached.");
+                {
+                    var detail = "Unused passed receipt tick limit reached.";
+                    if (wait.LastDecision is { } latest)
+                        detail += $" lastDecision={latest.Kind} reason={latest.Reason} owner={latest.Owner} wake={latest.Wake}";
+                    return InvalidateWith(MergeTrainInvalidationReason.UnusedPassedExpired, detail);
+                }
                 return Applied(state with { Wait = wait with { CountedPasses = [.. passes, tick.Pass] } },
                     "Unused passed receipt tick counted.");
             case GuardAdded:

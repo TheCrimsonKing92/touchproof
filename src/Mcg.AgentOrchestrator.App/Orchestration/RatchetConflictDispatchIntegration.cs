@@ -138,13 +138,24 @@ internal sealed class RatchetConflictDispatchIntegration(
         string? projectHomeDirectory, Func<OrchestratorBuildCheckRequest, OrchestratorBuildCheckResult> dotnetBuild,
         Func<string[], string, TimeSpan, GoalAcceptanceVerifier.CommandResult> commandRunner)
     {
-        var diff = GitCli.Run(worktree, "diff", "--name-only", "-z", oldHead, newHead);
-        if (!diff.Succeeded) return new(false, -1, "Could not determine build scope: " + diff.Error);
-        var projects = WorkerBuildEvidenceRequirement.FindRequiredProjects(worktree, AgentRole.Developer,
-            diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries), []);
+        var (paths, error, _) = ReadBuildScopePaths(worktree, oldHead, newHead);
+        if (paths is null) return new(false, -1, "Could not determine build scope: " + error);
+        var projects = WorkerBuildEvidenceRequirement.FindRequiredProjects(worktree, AgentRole.Developer, paths, []);
         return projects.Count == 0
             ? ManifestCommandBuildCheck.Run(worktree, projectHomeDirectory, TimeSpan.FromMinutes(7), commandRunner)
             : dotnetBuild(new(worktree, projects, TimeSpan.FromMinutes(7)));
+    }
+
+    internal static (string[]? Paths, string? Error, CommitPairDecline? Decline) ReadBuildScopePaths(
+        string worktree, string oldHead, string newHead)
+    {
+        var result = CommitPairChangedPathsReader.ReadOrLaunch(worktree, oldHead, newHead,
+            CommitPairRenameHandling.Default, CommitPairListingFormat.Nul,
+            () => GitCli.Run(worktree, "diff", "--name-only", "-z", oldHead, newHead));
+        if (result.Paths is { } paths) return (paths, null, null);
+        var diff = result.Git!.Value;
+        if (!diff.Succeeded) return (null, diff.Error, result.Decline);
+        return (diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries), null, result.Decline);
     }
 
     internal static bool TryRestore(string worktree, GoalId goalId, string oldHead, string newHead)

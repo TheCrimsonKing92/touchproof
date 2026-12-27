@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -75,7 +76,8 @@ internal static class AuthorScopeGrantEligibility
         MissingNotPermitted,
         MissingCitation,
         NewFileUncited,
-        RepositoryUnavailable
+        RepositoryUnavailable,
+        UnnamedReversedExpectation
     }
 
     internal sealed record Reason(ReasonCode Code, string Path, string Detail)
@@ -155,7 +157,10 @@ internal static class AuthorScopeGrantEligibility
             var symbols = amendment ? RequestSymbols(purposeLine,
                 questionLines.FirstOrDefault(line => line.StartsWith("Evidence:", StringComparison.Ordinal)),
                 request.Amendment?.ProposedText) : null;
-            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, symbols);
+            var omittedSymbols = rewrite is { } change
+                ? RequestSymbols(change.Current).Where(symbol => !NamesSymbol(change.Proposed, symbol)).ToArray()
+                : Array.Empty<string>();
+            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, symbols, omittedSymbols);
             if (checkedPaths.Length == 0)
                 return new(AmendmentFork, "", [], "not-scope-only");
             var mixed = !amendment && checkedPaths.Select(path => path.CanonicalPath).Distinct(PathComparer).Skip(1).Any();
@@ -262,7 +267,7 @@ internal static class AuthorScopeGrantEligibility
         EvaluatePaths(checkout, brief, [path], question)[0];
 
     private static Result[] EvaluatePaths(string checkout, string brief, string[] paths, string question,
-        (string Path, bool Bare)[]? rewritePaths = null, string[]? supplySymbols = null)
+        (string Path, bool Bare)[]? rewritePaths = null, string[]? supplySymbols = null, string[]? omittedSymbols = null)
     {
         try
         {
@@ -296,7 +301,8 @@ internal static class AuthorScopeGrantEligibility
                     .Select(token => PlannerBriefAmendmentBriefEditor.NormalizeScopePath(token.Path))
                     .Distinct(PathComparer).ToArray();
             }
-            return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path, supplySymbols)).ToArray();
+            return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path,
+                supplySymbols, omittedSymbols)).ToArray();
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
@@ -307,7 +313,7 @@ internal static class AuthorScopeGrantEligibility
 
     private static Result CheckPath(string root, string revision, string[] metadata,
         LandingExecutor.LoadedLandingDenylist denylist, string[] scope, (CanonicalPath Path, int Line)[] citations,
-        string requested, string[]? supplySymbols)
+        string requested, string[]? supplySymbols, string[]? omittedSymbols)
     {
         var path = ReadCanonicalPath(root, requested);
         var canonical = path.Relative ?? path.Lexical ?? requested;
@@ -341,13 +347,15 @@ internal static class AuthorScopeGrantEligibility
         var lines = citations.Where(citation => citation.Path.Error is null &&
             PathComparer.Equals(citation.Path.Relative, canonical)).Select(citation => citation.Line).ToArray();
         string? citation = null;
+        string? content = null;
         var supplied = false;
         var searchDetail = "";
         if (exists && lines.Length == 0 && supplySymbols is not null && reasons.Count == 0)
         {
             if (supplySymbols.Length > 0)
             {
-                using var reader = new StringReader(ReadGit(root, "cat-file", "blob", $"{revision}:{canonical}"));
+                content = ReadGit(root, "cat-file", "blob", $"{revision}:{canonical}");
+                using var reader = new StringReader(content);
                 for (var number = 1; reader.ReadLine() is { } line; number++)
                 {
                     if (!supplySymbols.Any(symbol => NamesSymbol(line, symbol)))
@@ -363,7 +371,7 @@ internal static class AuthorScopeGrantEligibility
         }
         else if (exists && lines.Length > 0)
         {
-            var content = ReadGit(root, "cat-file", "blob", $"{revision}:{canonical}");
+            content = ReadGit(root, "cat-file", "blob", $"{revision}:{canonical}");
             var lineCount = content.Count(character => character == '\n');
             if (content.Length > 0 && content[^1] != '\n')
                 lineCount++;
@@ -374,7 +382,33 @@ internal static class AuthorScopeGrantEligibility
         if (citation is null)
             Reject(newTest ? ReasonCode.NewFileUncited : ReasonCode.MissingCitation,
                 exists ? $"Request must cite a line in this file at {revision}{searchDetail}" : $"No file to cite at {revision}");
+        else if (reasons.Count == 0 && exists && IsUnder("tests", canonical) &&
+            omittedSymbols is { Length: > 0 } && content is not null)
+        {
+            var reversed = omittedSymbols.Where(symbol => NamesSymbol(content, symbol)).ToArray();
+            if (reversed.Length > 0 && !NamesDeclaration(content, supplySymbols ?? []))
+                Reject(ReasonCode.UnnamedReversedExpectation,
+                    $"condition (3): reversed a committed test expectation without naming a type or method declared " +
+                    $"in this test file at {revision}. Omitted symbols: {System.Text.Json.JsonSerializer.Serialize(reversed)}");
+        }
         return new(requested, canonical, revision, exists, citation, denylist.Source, reasons) { CitationSupplied = supplied };
+    }
+
+    private static bool NamesDeclaration(string content, string[] symbols)
+    {
+        foreach (var node in SyntaxFactory.ParseCompilationUnit(content).DescendantNodes())
+        {
+            var name = node switch
+            {
+                BaseTypeDeclarationSyntax type => type.Identifier.ValueText,
+                DelegateDeclarationSyntax declaration => declaration.Identifier.ValueText,
+                MethodDeclarationSyntax method => method.Identifier.ValueText,
+                _ => null
+            };
+            if (!string.IsNullOrEmpty(name) && symbols.Any(symbol => NamesSymbol(symbol, name)))
+                return true;
+        }
+        return false;
     }
 
     private static string[] ExtractWorkerFileRequestPaths(MatchCollection requests, string brief)
