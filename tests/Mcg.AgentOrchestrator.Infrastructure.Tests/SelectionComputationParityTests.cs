@@ -6,6 +6,7 @@ using Fixture = PreTesterCoupledClassSelectionsFixture;
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 // Parallel-safe: each replay owns its checkout and scopes both source-analysis stores.
+[LiveTreeStructural]
 public sealed class SelectionComputationParityTests
 {
     [Fact]
