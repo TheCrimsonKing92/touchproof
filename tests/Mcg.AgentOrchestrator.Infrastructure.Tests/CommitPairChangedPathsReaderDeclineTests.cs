@@ -6,6 +6,37 @@ using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 public sealed class CommitPairChangedPathsReaderDeclineTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddedOnlyDeclineReturnsGitAnswerOnce(bool gitlink)
+    {
+        using var repo = new Repository();
+        var from = repo.Run("rev-parse", "HEAD").Trim();
+        if (gitlink)
+            repo.Run("update-index", "--add", "--cacheinfo", $"160000,{from},sub");
+        else
+            repo.Run("mv", "seed.txt", "moved.txt");
+        var to = CandidateMergeBaseResolverParityTests.WriteCommit(repo, repo.Run("write-tree").Trim(), 1, "change", from);
+        string[] args = ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", from, to];
+        var expected = repo.Run(args);
+        Assert.Equal(gitlink ? "sub\0" : "moved.txt\0", expected);
+
+        using var census = GitLaunchWindowCensus.Install();
+        using var window = census.OpenWindow("tick");
+        var result = CommitPairChangedPathsReader.ReadOrLaunch(repo.Root, from, to, CommitPairRenameHandling.Default,
+            CommitPairListingFormat.Nul, () => InfrastructureTestSupport.RunFixtureGit(repo.Root, args), CommitPairPathFilter.Added);
+        var totals = window.Close();
+
+        Assert.Null(result.Paths);
+        Assert.Equal(gitlink ? CommitPairDecline.Gitlink : CommitPairDecline.RenameDetectionRequired, result.Decline);
+        var git = result.Git!.Value;
+        Assert.True(git.Succeeded, git.Error);
+        Assert.Equal(expected, git.Output);
+        Assert.Equal(1, totals.TreeContentFallbacks);
+        Assert.Equal(1, totals.Subcommands["diff"].Launches);
+    }
+
+    [Theory]
     [InlineData("blob", "RevisionNotCommit")]
     [InlineData("gitlink", "Gitlink")]
     [InlineData("link", "Symlink")]
