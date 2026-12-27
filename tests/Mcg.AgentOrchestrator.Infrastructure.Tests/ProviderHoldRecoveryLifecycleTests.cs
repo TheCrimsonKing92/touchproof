@@ -11,7 +11,7 @@ public sealed class ProviderHoldRecoveryLifecycleTests
     [Fact]
     public async Task ProvenCredentialAndModelScopesSurviveTogether()
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var clock = new ProviderHoldScenarioClock();
         var kernel = new AgentOrchestratorKernel(clock);
         const string first = @"C:\profiles\first";
@@ -221,7 +221,7 @@ public sealed class ProviderHoldRecoveryLifecycleTests
     [Fact]
     public void FailedCheckSurvivesRestartAndAvailableCheckUnblocksOneRetry()
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var clock = new ProviderHoldScenarioClock();
         var kernel = new AgentOrchestratorKernel(clock);
         const string credential = @"C:\private\login";

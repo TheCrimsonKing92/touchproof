@@ -16,7 +16,7 @@ public sealed class ConductorStatusLateFleetAdoptionTests
     [InlineData(-60, false)]
     public void LateLineRequiresStrictlyMoreThanFifteenMinutes(int ageSeconds, bool expected)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Adopted(Now.AddSeconds(-ageSeconds)));
 
         var snapshot = Read(fixture.Workspace);
@@ -41,7 +41,7 @@ public sealed class ConductorStatusLateFleetAdoptionTests
     [InlineData(true, false)]
     public void SummaryMatchesFullCommitAndMustFollowAdoption(bool follows, bool matches)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var adoption = Adopted(Now.AddMinutes(-20));
         // Deliberately misleading timestamps: append order owns correlation.
         var summary = Event(Now.AddHours(-1), "FLEET_BUILD_ADOPTED commit=" +
@@ -65,7 +65,7 @@ public sealed class ConductorStatusLateFleetAdoptionTests
     [Fact]
     public void OnlyNewestAdoptionIsEvaluated()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Adopted(Now.AddHours(-1)), Adopted(Now.AddMinutes(-1)));
 
         Assert.Null(Read(fixture.Workspace).LateFleetAdoption);
@@ -81,7 +81,7 @@ public sealed class ConductorStatusLateFleetAdoptionTests
     [InlineData("ACTIVATION_SUPPRESSED currentCommit=previous")]
     public void LaterLoopDecisionAndSupervisorDoNotHideMissingSummary(string decision)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Adopted(Now.AddMinutes(-20)), Event(Now.AddMinutes(-10), decision),
             JsonSerializer.Serialize(new { timestamp = Now, eventKind = "supervisor-build",
                 detail = "SUPERVISOR_BUILD {\"commitSha\":\"previous\"}" }));
@@ -95,7 +95,7 @@ public sealed class ConductorStatusLateFleetAdoptionTests
     [Fact]
     public void FollowerWorkspaceDoesNotExpectFleetSummary()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Adopted(Now.AddMinutes(-20)));
 
         Assert.Null(Read(fixture.Workspace, fleetSummaryExpected: false).LateFleetAdoption);
@@ -105,7 +105,7 @@ public sealed class ConductorStatusLateFleetAdoptionTests
     [Fact]
     public void RotatedAdoptionCanBeSatisfiedByLiveSummary()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace);
         File.WriteAllLines(Path.Combine(fixture.Workspace.LogDirectory, "conduct-events-20261105070000.log"),
             [Adopted(Now.AddMinutes(-20))]);
@@ -121,7 +121,7 @@ public sealed class ConductorStatusLateFleetAdoptionTests
     [InlineData("ACTIVATION_ADOPTED adoptedCommit=none")]
     public void MissingNewestCommitDoesNotReuseOlderAdoption(string detail)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Adopted(Now.AddHours(-1)), Event(Now.AddMinutes(-20), detail));
 
         Assert.Null(Read(fixture.Workspace).LateFleetAdoption);

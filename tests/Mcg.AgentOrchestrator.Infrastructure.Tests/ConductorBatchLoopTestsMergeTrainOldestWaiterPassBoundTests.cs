@@ -356,7 +356,7 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
         internal string Main = new('a', 40);
         internal int SlotReads;
         private readonly string _root = CreateTempDirectory("train-head-admission");
-        private readonly IDisposable _isolated = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        private readonly IDisposable _isolated = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         private readonly IDisposable _census;
         private SoloBaselineRepairStore? _repairStore;
 
@@ -408,7 +408,7 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
                 _repairStore = new SoloBaselineRepairStore(Path.Combine(_root, SoloBaselineRepairStore.FileName));
                 Loop = new() { PassedPairReservation = new((_, subject) => ReadPassedPair(subject)) };
             }
-            var finding = SoloRepairReplayTests.Finding() with { Candidate = Branch(goal.Id), Main = Main, Baseline = Main };
+            var finding = SoloRepairReplaySupport.Finding() with { Candidate = Branch(goal.Id), Main = Main, Baseline = Main };
             _repairStore.Retain(goal.Id.Value, [finding]);
             _repairStore.ReserveGroup(finding.GroupKey, "{}");
             _repairStore.AcknowledgeRepair(finding.GroupKey, GoalId.New().Value);

@@ -422,7 +422,7 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
                 clock: _time);
 
             var previousMain = new string('b', 40);
-            var finding = SoloRepairReplayTests.Finding() with
+            var finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = Branch(Oldest.Id), Main = previousMain, Baseline = previousMain
             };

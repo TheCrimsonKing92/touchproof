@@ -93,7 +93,7 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
         var driver = new ConductorDriver(fixture.Kernel, workspace, verifier, AgentCatalog.Default().Agents,
             WorkerProfileCatalog.Default(), runAcceptanceAttemptsInCurrentProcess: true);
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
-        var finding = SoloRepairReplayTests.Finding() with { Candidate = candidate, Main = fixture.Context.MainSha };
+        var finding = SoloRepairReplaySupport.Finding() with { Candidate = candidate, Main = fixture.Context.MainSha };
         store.Retain(goal.Id.Value, [finding]);
 
         for (var pass = 1; pass <= 10; pass++)
@@ -130,7 +130,7 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
         var workspace = SoloRepairWorkflowTests.Workspace(fixture);
         var goal = fixture.Goal;
         var prefix = goal.Id.Value[..8];
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
         store.Retain(goal.Id.Value, [finding]);
         for (var i = 1; i <= 9; i++)
@@ -194,7 +194,7 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
         var goals = Enumerable.Range(1, 11).Select(i => fixture.Kernel.CreateGoal($"Waiting sibling {i}")).ToArray();
         foreach (var goal in goals)
         {
-            store.Retain(goal.Id.Value, [SoloRepairReplayTests.Finding()]);
+            store.Retain(goal.Id.Value, [SoloRepairReplaySupport.Finding()]);
             Observe(store, Guid.NewGuid(), Missing.Integration, goal.Id.Value);
         }
         driver.BeginTick(fixture.Kernel, 1);
@@ -212,7 +212,7 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
         using var fixture = new SoloAttributedFailureRouteFixture();
         var (driver, store) = OpenDriver(fixture);
         var id = fixture.Goal.Id.Value;
-        var finding = SoloRepairReplayTests.Finding() with
+        var finding = SoloRepairReplaySupport.Finding() with
         {
             Inherited = false,
             Reason = focused ? "capture unavailable" : null
@@ -242,7 +242,7 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
             var directory = Directory.CreateDirectory(Path.Combine(attempts, goal.Id.Value));
             File.WriteAllText(Path.Combine(directory.FullName, "corrupt.attempt.json"), "{");
         }
-        store.Retain(goal.Id.Value, [SoloRepairReplayTests.Finding()]);
+        store.Retain(goal.Id.Value, [SoloRepairReplaySupport.Finding()]);
         Observe(store, Guid.NewGuid(), Missing.Integration, goal.Id.Value);
         for (var tick = 2; tick <= 9; tick++)
         {

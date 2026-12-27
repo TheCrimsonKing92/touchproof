@@ -8,7 +8,7 @@ public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) :
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task DrainWithInFlightGate_WaitsForReceiptThenEmitsLoopDrained()
     {
-        using var paths = new ConductorVerbStartTests.Fixture();
+        using var paths = new ConductorStartSupport.Fixture();
         var stopPath = paths.Workspace.ConductorStopFilePath;
         var drainPath = ConductorDrainSignal.PathFor(stopPath);
         var eventPath = Path.Combine(paths.Workspace.ExecutionDirectory, "conduct-events.log");
@@ -62,7 +62,7 @@ public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) :
     [Xunit.Fact]
     public void DrainWithNothingInFlight_EmitsLoopDrainedWithZero()
     {
-        using var paths = new ConductorVerbStartTests.Fixture();
+        using var paths = new ConductorStartSupport.Fixture();
         var stopPath = paths.Workspace.ConductorStopFilePath;
         ConductorDrainSignal.Write(ConductorDrainSignal.PathFor(stopPath), 1800);
         BatchLoopSummary? summary = null;
@@ -81,7 +81,7 @@ public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) :
     [Xunit.Trait("Category", "CrossTick")]
     public async Task DrainObserved_ReadyGoals_CreateNoDispatchGateOrLease()
     {
-        using var paths = new ConductorVerbStartTests.Fixture();
+        using var paths = new ConductorStartSupport.Fixture();
         var stopPath = paths.Workspace.ConductorStopFilePath;
         var drainPath = ConductorDrainSignal.PathFor(stopPath);
         await using var fixture = new HoldingAcceptanceAttemptsAcrossTicksFixture(NewUtcClock());
@@ -145,7 +145,7 @@ public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) :
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task DrainTimeoutWithInFlightGate_TakesDetachPathNamingStillRunning()
     {
-        using var paths = new ConductorVerbStartTests.Fixture();
+        using var paths = new ConductorStartSupport.Fixture();
         var stopPath = paths.Workspace.ConductorStopFilePath;
         var drainPath = ConductorDrainSignal.PathFor(stopPath);
         var clock = new DrainClock();

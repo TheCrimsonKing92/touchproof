@@ -221,7 +221,7 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
                     return Fixture.BackgroundHold;
                 });
             var loop = new ConductorBatchLoop(utcNow: () => now, operatorIntents: new OperatorIntentCoordinator(store));
-            Assert.Equal(3, ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver).Held);
+            Assert.Equal(3, ConductorLoopStepFixture.OneTick(loop, kernel, driver).Held);
             Assert.Equal(new[] { first.Id, middle.Id, target.Id }, advances);
             var targetFingerprint = GoalProjectionCache.BuildFingerprint(target);
 
@@ -229,7 +229,7 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
             targetAdvanceFingerprint = null;
             middle.RestoreAcceptanceRetryCounts(1, 0);
             enqueueDuringWalk = true;
-            var second = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
+            var second = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
 
             Assert.Equal(3, second.Held);
             Assert.Matches($@"{first.Id.Value[..8]}:\d+ms:held-reused\b", WalkPhase(second));
@@ -287,11 +287,11 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
             var loop = new ConductorBatchLoop(utcNow: () => now);
 
             var running = $"result=running attempt={attempt.Attempt.AttemptId}";
-            var first = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
+            var first = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
             Assert.Contains(first.ProgressLines!, line => line.Contains(running, StringComparison.Ordinal));
             AssertFullHold(first);
             var decisions = PolicyDecisions(goal);
-            var second = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
+            var second = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
 
             Assert.Contains(second.ProgressLines!, line => line.Contains(running, StringComparison.Ordinal));
             AssertFullHold(second);
@@ -530,7 +530,7 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
         internal BatchTickSummary Tick()
         {
             Steps.Clear();
-            return ConductorBatchLoopTestsStepLedger.OneTick(_loop, _kernel, _driver);
+            return ConductorLoopStepFixture.OneTick(_loop, _kernel, _driver);
         }
 
         internal async Task CompleteCapture()
@@ -612,7 +612,7 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
         Assert.Contains(":Held ", WalkPhase(tick), StringComparison.Ordinal);
     }
 
-    private static string WalkPhase(BatchTickSummary tick) => ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+    private static string WalkPhase(BatchTickSummary tick) => ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
 
     private static int PolicyDecisions(Goal goal) => goal.Timeline.Count(item => item.Kind == ProgressKind.GoalPolicyDecision);
 
@@ -656,7 +656,7 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
 
         internal BatchTickSummary Tick(ConductorAutonomyPolicy? policy = null)
         {
-            if (policy is null) return ConductorBatchLoopTestsStepLedger.OneTick(Loop, Kernel, Driver);
+            if (policy is null) return ConductorLoopStepFixture.OneTick(Loop, Kernel, Driver);
 
             BatchTickSummary? captured = null;
             Loop.Run(Kernel, Driver, policy, NoStopPath(), maxIterations: 1, onTick: tick => captured = tick);

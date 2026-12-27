@@ -92,7 +92,7 @@ public sealed class BoardFillEpicMissingHostTests
         var reads = 0;
         var host = new ConductorBoardFillHost(f.Drafts.Store, (_, _) =>
             { calls++; return f.Drafts.Draft(); },
-            () => [f.Drafts.Item, BoardFillReadyItemSelectorTests.Item('b')],
+            () => [f.Drafts.Item, BoardFillReadyItems.Item('b')],
             (_, _) => BoardFillAssessmentTestFixture.Ready,
             () => f.Policy with { BoardFillMaxDraftsPerDay = 10 }, new(f.Drafts.EventPath),
             _ => { reads++; throw new IOException("membership unreadable"); },
@@ -139,7 +139,7 @@ public sealed class BoardFillEpicMissingHostTests
     {
         using var f = new BoardFillFilingTestFixture();
         var draft = f.Assessed();
-        var items = new[] { f.Drafts.Item, BoardFillReadyItemSelectorTests.Item('b') };
+        var items = new[] { f.Drafts.Item, BoardFillReadyItems.Item('b') };
         var reads = 0;
         var host = new ConductorBoardFillHost(f.Drafts.Store,
             (_, _) => throw new InvalidOperationException("No draft expected while admission is pending"),

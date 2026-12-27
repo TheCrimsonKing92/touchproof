@@ -255,7 +255,7 @@ public sealed class MainFullVerificationAttemptCoordinatorTests
 
     private sealed class Scenario : IDisposable
     {
-        private readonly ConductorVerbStartTests.Fixture _fixture = new();
+        private readonly ConductorStartSupport.Fixture _fixture = new();
         private readonly ICollaborationItemStore _items;
         private ProcessInspectionRecord? _child;
 

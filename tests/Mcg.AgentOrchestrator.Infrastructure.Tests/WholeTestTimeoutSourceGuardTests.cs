@@ -245,13 +245,14 @@ public sealed class WholeTestTimeoutSourceGuardTests
     [Fact]
     public void ExternalOwnedStartUsesSharedChildHangFailsafe()
     {
-        var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "tests",
-            "Mcg.AgentOrchestrator.Infrastructure.Tests", "ConductorBatchLoopTestsParallelAcceptance.cs");
+        var project = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "tests",
+            "Mcg.AgentOrchestrator.Infrastructure.Tests");
+        var path = Path.Combine(project, "Conductor", "ConductorBatchLoopTestsParallelAcceptance.cs");
         Assert.True(File.Exists(path), $"External-child test source missing: {path}");
         var body = FindMethodBody(File.ReadAllText(path), "RunExternalOwnedStartScenario");
         Assert.False(string.IsNullOrWhiteSpace(body), $"RunExternalOwnedStartScenario declaration not found in {path}");
         Assert.Contains("OwnedAttemptExitWait.WaitForExit(externalProcess, initialAttempt)", body, StringComparison.Ordinal);
-        var helperPath = Path.Combine(Path.GetDirectoryName(path)!, "OwnedAttemptExitWait.cs");
+        var helperPath = Path.Combine(project, "OwnedAttemptExitWait.cs");
         Assert.True(File.Exists(helperPath), $"External-child wait helper source missing: {helperPath}");
         var helperBody = CSharpSyntaxTree.ParseText(File.ReadAllText(helperPath)).GetRoot().DescendantNodes()
             .OfType<MethodDeclarationSyntax>().Single(method => method.Identifier.ValueText == "WaitForExit"

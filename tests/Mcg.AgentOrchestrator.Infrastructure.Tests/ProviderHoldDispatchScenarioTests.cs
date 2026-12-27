@@ -14,7 +14,7 @@ public sealed class ProviderHoldDispatchScenarioTests
     [InlineData("", "ERROR: 401 invalid credentials", ProviderFailureKind.AuthenticationRequired, "unknown", @"C:\private\account-a")]
     public void PreflightStatusFleetAndWatchAgree(string stdout, string stderr, ProviderFailureKind kind, string reset, string? credential)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var clock = new ProviderHoldScenarioClock();
         var kernel = new AgentOrchestratorKernel(clock);
         Record(kernel, clock, stdout, stderr, credential);

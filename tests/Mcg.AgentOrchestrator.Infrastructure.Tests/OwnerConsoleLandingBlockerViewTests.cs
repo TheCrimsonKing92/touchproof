@@ -56,7 +56,7 @@ public sealed class OwnerConsoleLandingBlockerViewTests
     [Fact]
     public async Task Compose_ReadOnlyDatabase_ShowsPersistedBlocker()
     {
-        using var database = new ConductorVerbStartTests.Fixture();
+        using var database = new ConductorStartSupport.Fixture();
         var harness = Fixture(GoalStatus.Verified, Typed);
         await InfrastructureTestSupport.CreateMigratedStateRepository(database.Workspace.SqliteStatePath)
             .SaveAsync(harness.Kernel);

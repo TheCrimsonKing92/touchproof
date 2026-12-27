@@ -32,7 +32,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
             using var error = new StringWriter();
             var opened = false;
             var code = CliConductorCommand.Run(["conductor", "apply-intents", "--workspace"], workspace,
-                lockProbe: new ConductorVerbStartTests.FixedProbe(null), error: error,
+                lockProbe: new ConductorStartSupport.FixedProbe(null), error: error,
                 stateRepository: _ => { opened = true; return repository; });
             Assert.Equal(1, code);
             Assert.Contains("conduct-loop.lock", error.ToString());

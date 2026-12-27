@@ -96,16 +96,146 @@ Of 119 direct driver files, 97 moved byte-for-byte. Root still compiles 22, incl
 
 | Project | Files | Peak private bytes | Wall seconds |
 | --- | ---: | ---: | ---: |
-| Infrastructure.Conductor.Tests | 154 | Pending | Pending |
-| Infrastructure.Tests | 4330 | Pending | Pending |
+| Infrastructure.Conductor.Tests | 154 | 1,340,375,040 | 30.99 |
+| Infrastructure.Tests | 4330 | 6,561,263,616 | 217.71 |
 
-Linked runnable classes such as LandingExecutorTests, GoalWorktreeTestsAcceptanceRetry and PreReviewEvidenceRelaunchProvenanceLaunchPathTests run in both projects. Root retains 147 Batch, four Continuity and eight Steward files.
+Linked runnable classes such as LandingExecutorTests, GoalWorktreeTestsAcceptanceRetry and PreReviewEvidenceRelaunchProvenanceLaunchPathTests run in both projects. Before the Batch move, root retained 147 Batch, four Continuity and eight Steward files.
 
-Acceptance supplies the two cold runs from the reproduction block above for comparison with the historical 4.0 GB and 13–14 minute baseline.
+The file counts describe the Driver slice. The peak and wall columns use the post-Batch runs at `4aa7e7355` below. A concurrent merge-train acceptance gate inflated wall times.
+
+## Batch slice
+
+Discovery base `722d4da633dc6aea0fcc9029b0bcdf0fa5f01a98` had 147 direct `ConductorBatch*.cs` files.
+131 moved into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
+whose four callers moved. Edits to moved sources redirect shared helper references.
+Of the 16 Batch files in root, only the two pre-existing test-free base files are linked.
+The other 14 compile solely in Infrastructure.Tests. In particular, the live-tree guard
+`ConductorBatchLoopTestsStepLedger` has a single project owner. Its callers use
+`ConductorLoopStepFixture` directly. `ConductorBatchLoopTestsReapFault.cs` now compiles
+directly in Conductor and loses its root occurrence.
+
+| Project | Direct .cs files after Batch | Peak private bytes | Wall seconds |
+| --- | ---: | ---: | ---: |
+| Infrastructure.Conductor.Tests | 289 | 1,340,375,040 | 30.99 |
+| Infrastructure.Tests | 4230 | 6,561,263,616 | 217.71 |
+
+The operator ran the cold-build reproduction block at `4aa7e7355` while a merge-train acceptance gate was running on the host, inflating wall times. Each project passed attribution with one compiler PID and one output invocation. The supplied summary omitted PID values and sample counts.
+
+At `390733a4e`, before the final moves, the same procedure measured Infrastructure.Conductor.Tests at 1,291,898,880 private bytes in 14.91 seconds and Infrastructure.Tests at 6,559,727,616 private bytes in 151.38 seconds. Host load for that run was unreported.
+
+Across the two runs, the root compiler peaked at 6.56 GB, above the historical 4.0 GB baseline. Root builds took about 2.5 to 3.6 minutes against the historical 13–14 minutes. Conductor peaked at 1.29 to 1.34 GB and built in 14.91 to 30.99 seconds.
+
+Direct counts exclude links and subdirectories. The root count includes 22 new helper files.
+Conductor gained the serial collection definition for `IsolatedDotnetRoot`. The Batch slice adds
+43 links for shared support. Each group below supplies the named fixture or dependency to
+Conductor and root callers. The existing Driver links are counted separately.
+
+| Shared support files (without .cs) | Use |
+| --- | --- |
+| AcceptanceCohortWorkflowTestsMainSuspect, MainSuspectReleaseSupport | Main-suspect release scenarios, tip reader and probe |
+| AcceptanceHolderExitFixture, GroupedGateHolderSupport, GroupedGateScenarioSupport, GroupedGateSupport | Grouped gate ownership, landing, handoff and drain |
+| AcceptanceManifestTestDefaults, RecordingTimeProvider | Manifest engine defaults and simulated time for parallel acceptance and permit queues |
+| AcceptanceStableSlotTestSupport, OwnedAttemptExitWait, ParallelAcceptanceSupport | Isolated build roots, stable slot leases, child exit waits and threaded attempts |
+| AdmissionFactsTestData, MergeTrainAdmissionTestContext, ContinuityProbeSupport | Admission inputs and activation probe loop |
+| BackgroundGateStartHarness, HeldGoalRecoveryFixture, HeldGoalWorkerFixture | Gate launch and held-worker recovery |
+| BoardFillReadyItems, BoardFillTestHarness, PanelTestHarness, PanelIncrementalTestFixture, PanelTriggerTestFixture | Ready items, board fill and incremental panel decisions |
+| CancelDispatchSupport, DispatchExitSupport, CountingLogReadStream | Running tasks, cancel intents, exited tasks and worker output |
+| CompletionBuildEvidenceFixture, WorkerBuildApplicabilityFixture, FailedRoundCheckpointFixture, FailedRoundCheckpointRepositoryTemplate | Checkpoint repository setup and worker build evidence |
+| ConductorDecisionPersistenceLoopFixture, ConductorLoopStepFixture, TickPhaseSupport | Persisted decisions, tick steps and phase clock |
+| ConductorStartSupport | Workspace, launcher and lock probe for start and stop scenarios |
+| FakeCollaborationItemStore | In-memory collaboration state for gate fault isolation |
+| OperatorLessonHarness, OperatorLessonGoalSupport, OperatorLessonRetirementSupport | Lesson stores, landed-goal checks and retirement |
+| PromptRolloutSupport, PromptRolloutTestRepository | Landing clock, events and rollout repository |
+| SoloRepairCheckTestDatabase, SoloRepairReplaySupport, SoloRepairSample | Repair checks, shared sample identity and SQLite rows |
+| StewardCaseFHarness | Steward trigger and retry feedback |
+
+The three ParallelAcceptance partials moved together after extraction of
+`ParallelAcceptanceSupport.cs`. The two permit queue scenarios moved with them.
+The timeout guard reads the moved test and the root helper separately because
+`OwnedAttemptExitWaitTests.cs:14` still calls the helper in root.
+
+### Batch files retained in root
+
+Names below omit the common `ConductorBatchLoopTests` prefix and `.cs` extension except
+where the full file name appears.
+
+| Root file | Dependency |
+| --- | --- |
+| `ConductorBatchLoopTests.cs` | `AdmissionFactsMainAdvanceTests.cs:6` inherits this linked base. |
+| `Shared` | `ConductorBatchLoopTests.cs:10` inherits this linked class. `ConductorLoopStepFixture.cs:9` calls its driver factory. |
+| `StepLedger` | `GuardShapedTestClassificationArchitectureTests.cs:16` lists this live-tree guard for root discovery and lines 211–222 assert its owning project. |
+| `StewardCaseDClose` | `ConductEventOperatorClassifierTests.cs:519` calls `ReplyClose`. |
+| `CompletedGoalWaitAnswerApplied` | `WholeTestTimeoutSourceGuardTests.cs:51` uses `nameof` on this type and line 63 resolves its root source. |
+| `CompletedGoalWaitAnswerRejected` | `WholeTestTimeoutSourceGuardTests.cs:52` uses `nameof` on this type and line 63 resolves its root source. |
+| `DrainStop` | `WholeTestTimeoutSourceGuardTests.cs:53` uses `nameof` on this type and line 63 resolves its root source. |
+| `ExplicitParkReconciliation` | `WholeTestTimeoutSourceGuardTests.cs:54` uses `nameof` on this type and line 63 resolves its root source. |
+| `MergeTrainOldestWaiterPassBoundTests` | `WholeTestTimeoutSourceGuardTests.cs:55` uses `nameof` on this type and line 63 resolves its root source. |
+| `OperatorIntentBoundary` | `WholeTestTimeoutSourceGuardTests.cs:56` uses `nameof` on this type and line 63 resolves its root source. |
+| `ReapingDetach` | `FocusedEvidenceOverflowPackingTests.cs:17` requires this class in root discovery. |
+| `WatchProgress` | `FocusedEvidenceOverflowPackingTests.cs:18` requires this class in root discovery. |
+| `ConductorBatchLoopVerificationReconcileTests.cs` | `FocusedEvidenceOverflowPackingTests.cs:19` selects this class from Infrastructure.Tests. |
+| `SelfHandoffDrainCap` | `AcceptanceExecutedLaneCoverageTests.cs:96` requires a Balanced lane in the root census. |
+| `SlowGoalVisitRecord` | `AcceptanceExecutedLaneCoverageTests.cs:122` requires a Balanced lane in the root census. |
+| `WakeSweepDecisionPersistence` | `AcceptanceExecutedLaneCoverageTests.cs:125` requires a Balanced lane in the root census. |
+
+### Earlier runnable links
+
+The following base links still compile tests in both projects. Follow-up goal
+`becb93c6` will resolve their shared dependencies and remove duplicate discovery.
+Paths are relative to Infrastructure.Tests.
+
+- `ConductorDriverTests.cs`
+- `ConductorDriverTestsActionableRedFailureDetail.cs`
+- `ConductorDriverTestsAttributionPending.cs`
+- `ConductorDriverTestsDeveloperCompletionStructuralPreflight.cs`
+- `ConductorDriverTestsDispatchRecovery.cs`
+- `ConductorDriverTestsFindingEvidence.cs`
+- `ConductorDriverTestsFindingEvidenceApparatusFailure.cs`
+- `ConductorDriverTestsFindingEvidenceProjectInventory.cs`
+- `ConductorDriverTestsFindingEvidenceReuse.cs`
+- `ConductorDriverTestsFindingRoundNextPendingRequest.cs`
+- `ConductorDriverTestsGreenTesterFindingDelivery.cs`
+- `ConductorDriverTestsGreenTesterReceiptClosure.cs`
+- `ConductorDriverTestsIncompleteScopeRetryContext.cs`
+- `ConductorDriverTestsLandingCompletionDecision.cs`
+- `ConductorDriverTestsPreTesterAlwaysRunGuards.cs`
+- `ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.cs`
+- `ConductorDriverTestsStaleFindingRouting.cs`
+- `ConductorDriverTestsTesterFindingRetry.cs`
+- `ConductorDriverTestsUnchangedCandidateFindingRoute.cs`
+- `FindingEvidence/ConductorDriverTestsFindingEvidence.cs`
+- `GateFailureLandingAttributorTests.cs`
+- `GoalWorktreeTests.cs`
+- `LandingExecutorTests.cs`
+- `MergeTrainFocusedRecheckTests.cs`
+- `PreReviewEvidenceRelaunchProvenanceLaunchPathTests.cs`
+- `PreTesterCoupledClassSelectionsTests.cs`
+- `PreTesterDiffTestClassesTests.cs`
+- `PreTesterResolverObservationTests.cs`
+- `ReusedFindingEvidenceRequestReceiptTests.cs`
+- `SliceBatchExecutionTests.cs`
+
+### Discovery and measurement
+
+The operator ran `dotnet <test dll> --list-tests` for both Debug net10.0 projects at
+`722d4da63` (second parent of `b90760324`) and `4aa7e7355` with `chcp 65001`.
+Split on LF only, trim indented lines before the discovery summary, combine both
+projects and sort ordinally. The [four UTF-8 lists](conductor-test-project-batch-slice-test-names/)
+use LF endings and preserve each occurrence.
+
+| Revision | Infrastructure.Tests | Infrastructure.Conductor.Tests | Total |
+| --- | ---: | ---: | ---: |
+| `base.txt` (`722d4da63`) | 45,823 | 1,757 | 47,580 |
+| `head.txt` (`4aa7e7355`) | 44,769 | 2,809 | 47,578 |
+
+The new links are helper-only, so `added.txt` is empty. Both names in `removed.txt`
+come from the previously linked `ConductorBatchLoopTestsReapFault.cs` (lines 13 and 55).
+Each occurs twice at base and once at head. Comparing all occurrences confirmed that
+head equals base plus added minus removed and every distinct base name survives.
 
 ## Next slice
 
-Start with the 147 direct ConductorBatch files, then the four ConductorContinuity and eight ConductorSteward files. The 22 linked driver files remain in root until their callers and discovery dependencies permit a move. Size later groups along the existing lane and Isolation trait boundaries using the measured compiler peaks.
+Continue with the four ConductorContinuity and eight ConductorSteward files. The 22 retained Driver files and earlier runnable support links still need single-project ownership once their callers and discovery dependencies permit a move. Size later groups along the existing lane and Isolation trait boundaries using the measured compiler peaks.
 
 ### Slice-one dependency witnesses
 

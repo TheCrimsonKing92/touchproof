@@ -10,7 +10,7 @@ public sealed class CliOwnerDigestCommandLessonsTests
     [InlineData(true)]
     public void EmptyOrAbsentLessons_PreserveDigestOutputWithoutCreatingOrWriting(bool setup)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.OperatorLessonsStorePath;
         Assert.False(File.Exists(path));
         if (setup) SqliteOperatorLessonStore.Setup(path);

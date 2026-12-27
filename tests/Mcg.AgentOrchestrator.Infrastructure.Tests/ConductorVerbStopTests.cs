@@ -6,16 +6,16 @@ public sealed class ConductorVerbStopTests
     [Fact]
     public void StopCreatesRequestOnlyForRunningOwnerAndLeavesGoalAliasesDistinct()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = Path.Combine(fixture.Workspace.ExecutionDirectory, ".conduct-stop");
         using var output = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "stop"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), output: output));
+            lockProbe: new ConductorStartSupport.FixedProbe(null), output: output));
         Assert.False(File.Exists(path));
         Assert.Contains("No conductor is running", output.ToString());
         output.GetStringBuilder().Clear();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "stop"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(7654), output: output));
+            lockProbe: new ConductorStartSupport.FixedProbe(7654), output: output));
         Assert.True(File.Exists(path));
         Assert.Contains("7654", output.ToString());
         Assert.Contains("detach, not a drain", output.ToString());
@@ -28,14 +28,14 @@ public sealed class ConductorVerbStopTests
     [InlineData("2.5", 2.5)]
     public void StopDrainWritesDrainSignalWithoutStopFile(string? seconds, double expectedSeconds)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var output = new StringWriter();
         string[] args = seconds is null
             ? ["conductor", "stop", "--drain"]
             : ["conductor", "stop", "--drain", "--drain-timeout-seconds", seconds];
 
         Assert.Equal(0, CliConductorCommand.Run(args, fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(7654), output: output));
+            lockProbe: new ConductorStartSupport.FixedProbe(7654), output: output));
         var stopPath = fixture.Workspace.ConductorStopFilePath;
         var drainPath = ConductorDrainSignal.PathFor(stopPath);
         Assert.False(File.Exists(stopPath));
@@ -68,20 +68,20 @@ public sealed class ConductorVerbStopTests
     [Fact]
     public void StopDrainWithoutOwnerWritesNothing()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var output = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "stop", "--drain"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), output: output));
+            lockProbe: new ConductorStartSupport.FixedProbe(null), output: output));
         Assert.Contains("No conductor is running; nothing to stop.", output.ToString());
         AssertNoFiles(fixture.Workspace);
     }
 
     private static void AssertRejected(string[] args)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var error = new StringWriter();
         Assert.Equal(1, CliConductorCommand.Run(args, fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(7654), error: error));
+            lockProbe: new ConductorStartSupport.FixedProbe(7654), error: error));
         Assert.Equal(CliCommandHelp.ConductorUsage + Environment.NewLine, error.ToString());
         AssertNoFiles(fixture.Workspace);
     }

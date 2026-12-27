@@ -21,7 +21,7 @@ public sealed class ConductorStopFileProjectDataRootTests(ITestOutputHelper outp
             using var writer = new StringWriter();
             using var error = new StringWriter();
             Assert.Equal(0, CliConductorCommand.Run(["conductor", "stop"], workspace,
-                lockProbe: new ConductorVerbStartTests.FixedProbe(7654), output: writer, error: error));
+                lockProbe: new ConductorStartSupport.FixedProbe(7654), output: writer, error: error));
             Assert.Equal("", error.ToString());
             Assert.Equal(Path.Combine(workspace.OrchestratorDirectory, ConductorBatchLoop.StopFileName),
                 workspace.ConductorStopFilePath);
@@ -36,9 +36,9 @@ public sealed class ConductorStopFileProjectDataRootTests(ITestOutputHelper outp
                 sleepFunc: _ => throw new InvalidOperationException("Stop file was not observed before sleeping."));
             Assert.Equal("stop-file", summary.StopReason);
 
-            var launcher = new ConductorVerbStartTests.RecordingLauncher();
+            var launcher = new ConductorStartSupport.RecordingLauncher();
             Assert.Equal(1, CliConductorCommand.Run(["conductor", "start"], workspace,
-                launcher, new ConductorVerbStartTests.FixedProbe(null), output: writer, error: error,
+                launcher, new ConductorStartSupport.FixedProbe(null), output: writer, error: error,
                 home: OrchestratorHome.Resolve(root, _ => null)));
             Assert.Empty(launcher.Requests);
             Assert.Contains(workspace.ConductorStopFilePath, error.ToString(), StringComparison.Ordinal);
@@ -52,7 +52,7 @@ public sealed class ConductorStopFileProjectDataRootTests(ITestOutputHelper outp
     [Fact]
     public void DefaultProjectRetainsRepositoryRootStopPath()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Assert.Equal(Path.Combine(fixture.Workspace.ExecutionDirectory, ConductorBatchLoop.StopFileName),
             fixture.Workspace.ConductorStopFilePath);
     }

@@ -35,7 +35,7 @@ public sealed class ConductorBoardFillHostHeldRoundTests
         Assert.Contains("BOARD_FILL_DRAFT", reported.RootElement.GetProperty("detail").GetString());
         Assert.Contains("outcome=draft", reported.RootElement.GetProperty("detail").GetString());
 
-        h.Items = [BoardFillReadyItemSelectorTests.Item('b'), BoardFillReadyItemSelectorTests.Item('c')];
+        h.Items = [BoardFillReadyItems.Item('b'), BoardFillReadyItems.Item('c')];
         h.Host.ServiceTick(h.Kernel);
         Assert.Null(h.Host.CurrentRound);
         Assert.Null(h.Host.CurrentFiling);
@@ -84,8 +84,8 @@ public sealed class ConductorBoardFillHostHeldRoundTests
     {
         using var h = new BoardFillTestHarness();
         h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 3 };
-        h.Items = [BoardFillReadyItemSelectorTests.Item('a'), BoardFillReadyItemSelectorTests.Item('b'),
-            BoardFillReadyItemSelectorTests.Item('c'), BoardFillReadyItemSelectorTests.Item('d')];
+        h.Items = [BoardFillReadyItems.Item('a'), BoardFillReadyItems.Item('b'),
+            BoardFillReadyItems.Item('c'), BoardFillReadyItems.Item('d')];
         h.Reply = () => h.Draft() with { Kind = outcome };
 
         h.Host.ServiceTick(h.Kernel);

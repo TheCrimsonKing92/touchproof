@@ -14,7 +14,7 @@ public sealed class MainFullVerificationSchedulerTests
     [Fact]
     public async Task RequestsFullGateOncePerCommitAndIntervalAcrossRestarts()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace with { IntegrationBranch = "main" };
         Assert.Null(workspace.ProjectHomeDirectoryOrNull);
         Directory.CreateDirectory(workspace.OrchestratorDirectory);
@@ -65,7 +65,7 @@ public sealed class MainFullVerificationSchedulerTests
     [Fact]
     public async Task WaitingGoalAndUnavailableCapacityDeferWithoutConsumingCommit()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var home = fixture.Workspace.OrchestratorDirectory;
         var path = fixture.Workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
@@ -93,7 +93,7 @@ public sealed class MainFullVerificationSchedulerTests
     [Fact]
     public async Task OverdueRunPastGraceHoldsGoalAdmissionAndAdmitsDespiteWaitingGoals()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
         var store = new MainFullVerificationStore(path);
@@ -141,7 +141,7 @@ public sealed class MainFullVerificationSchedulerTests
     [Fact]
     public async Task RunExceptionRetriesFromCompletionAcrossRestartAndStopsAtThree()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.RunEventStorePath;
         var events = new SqliteRunEventStore(path);
         var store = new MainFullVerificationStore(path);
@@ -210,7 +210,7 @@ public sealed class MainFullVerificationSchedulerTests
     [InlineData("failed", true)]
     public async Task ReturnedOutcomeKeepsNormalInterval(string outcome, bool afterException)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
         var store = new MainFullVerificationStore(path);
@@ -255,7 +255,7 @@ public sealed class MainFullVerificationSchedulerTests
     [Fact]
     public async Task LegacyIncompleteIsAttemptOneAndDoesNotRetry()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.RunEventStorePath;
         var events = new SqliteRunEventStore(path);
         var admitted = $$"""{"Commit":"{{First}}","AdmittedAt":"{{Start:O}}","IntervalSeconds":21600}""";
@@ -279,7 +279,7 @@ public sealed class MainFullVerificationSchedulerTests
     [Fact]
     public void StaleReservationCannotReuseAnAttemptNumber()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
         var first = new MainFullVerificationStore(path);
@@ -292,7 +292,7 @@ public sealed class MainFullVerificationSchedulerTests
     [Fact]
     public void StartRecoversInterruptedRetryDespiteEarlierCompletion()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
         var store = new MainFullVerificationStore(path);
@@ -327,7 +327,7 @@ public sealed class MainFullVerificationSchedulerTests
     [InlineData("{\"mainFullVerificationIntervalSeconds\":1.5}", 21600, true)]
     public void PolicyIntervalRequiresPositiveWholeSeconds(string json, int expected, bool warns)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = Path.Combine(fixture.Workspace.ExecutionDirectory, "conductor-policy.json");
         var lines = new List<string>();
         File.WriteAllText(path, json);

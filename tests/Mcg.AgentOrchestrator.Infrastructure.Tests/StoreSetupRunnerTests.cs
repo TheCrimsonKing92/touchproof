@@ -9,7 +9,7 @@ public sealed class StoreSetupRunnerTests
     [Fact]
     public void RehearsalBinding_ResolvesScratchRootToBackupStateDirectory()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var backupParent = Path.Combine(fixture.Workspace.OrchestratorDirectory, "backups");
         var backup = Directory.CreateDirectory(Path.Combine(backupParent, "pre-upgrade-fixture")).FullName;
 
@@ -29,7 +29,7 @@ public sealed class StoreSetupRunnerTests
     [Fact]
     public void RehearsalBinding_AllocatesDistinctFixedLengthTempOutsideBackup()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var shortBackup = Path.Combine(fixture.Workspace.RootDirectory, "short");
         var longBackup = Path.Combine(fixture.Workspace.RootDirectory, new string('b', 120));
 
@@ -72,7 +72,7 @@ public sealed class StoreSetupRunnerTests
     {
         const int windowsPathLimit = 260;
         var glanceStore = StoreSchemaRegistry.ProgressiveReviewGlanceCircuit;
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var backup = Path.Combine(fixture.Workspace.RootDirectory, "backup");
         var legacyLength = StagedJournalPath(Path.Combine(backup, "rehearsal", "temp")).Length;
         backup += new string('b', Math.Max(0, windowsPathLimit - legacyLength));
@@ -107,7 +107,7 @@ public sealed class StoreSetupRunnerTests
     [InlineData(null, true, 1)]
     public void RehearsalRun_RemovesTempDirectoryOnEveryExit(string? failingStage, bool cancel, int expectedCalls)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var cancellation = new CancellationTokenSource();
         var backup = Path.Combine(fixture.Workspace.RootDirectory, "backup");
         string? temp = null;
@@ -212,7 +212,7 @@ public sealed class StoreSetupRunnerTests
     [InlineData(17, false, "unknown")]
     public void Plan_ClassifiesOnlyPendingDeclaredStateSteps(int recorded, bool wal, string compatibility)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var directory = workspace.OrchestratorDirectory;
         Directory.CreateDirectory(directory);
@@ -262,7 +262,7 @@ public sealed class StoreSetupRunnerTests
     [Fact]
     public async Task Run_EmptyDirectory_CreatesOnlyVersionedStoresAndAllowsReadOnly()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         Assert.False(File.Exists(workspace.PortfolioStorePath));
         Assert.Contains("run setup", Assert.Throws<InvalidOperationException>(
@@ -365,7 +365,7 @@ public sealed class StoreSetupRunnerTests
     [Fact]
     public void Run_SecondRun_PreservesRecordedVersionAndAppliedAt()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var first = StoreSetupRunner.Run(workspace.OrchestratorDirectory);
         using (var connection = Open(workspace.PortfolioStorePath, SqliteOpenMode.ReadWrite))
@@ -399,7 +399,7 @@ public sealed class StoreSetupRunnerTests
     [InlineData(99)]
     public void Run_NewerVersion_RefusesWithoutDowngrade(int version)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         StoreSetupRunner.Run(workspace.OrchestratorDirectory);
         using (var connection = Open(workspace.PortfolioStorePath, SqliteOpenMode.ReadWrite))
@@ -421,7 +421,7 @@ public sealed class StoreSetupRunnerTests
     [InlineData(true)]
     public async Task Run_UnversionedFile_RequiresSetupThenAllowsReadOnly(bool versionTable)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         Directory.CreateDirectory(workspace.OrchestratorDirectory);
         using (var connection = Open(workspace.PortfolioStorePath, SqliteOpenMode.ReadWriteCreate))

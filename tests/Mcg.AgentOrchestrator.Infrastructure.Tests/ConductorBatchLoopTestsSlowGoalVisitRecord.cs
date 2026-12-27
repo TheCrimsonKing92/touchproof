@@ -128,7 +128,7 @@ public sealed class ConductorBatchLoopTestsSlowGoalVisitRecord
                 "steps=walk-outcome-capacity:1100:9,walk-held-goal:100:2 ", second, StringComparison.Ordinal));
     }
 
-    private static string Record(BatchTickSummary tick) => ConductorBatchLoopTestsStepLedger.Phase(tick, "slow-goal-visit");
+    private static string Record(BatchTickSummary tick) => ConductorLoopStepFixture.Phase(tick, "slow-goal-visit");
 
     private sealed class HeldVisit : TimeProvider, IDisposable
     {
@@ -195,7 +195,7 @@ public sealed class ConductorBatchLoopTestsSlowGoalVisitRecord
             _timings = timings;
             _visitIndex = -1;
             _candidate = candidate;
-            return ConductorBatchLoopTestsStepLedger.OneTick(_loop, _fixture.Kernel, _fixture.Driver);
+            return ConductorLoopStepFixture.OneTick(_loop, _fixture.Kernel, _fixture.Driver);
         }
 
         private void ObserveStep(string step)

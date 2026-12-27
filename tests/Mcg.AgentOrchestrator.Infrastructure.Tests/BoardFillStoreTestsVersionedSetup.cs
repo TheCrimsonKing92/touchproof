@@ -78,7 +78,7 @@ public sealed class BoardFillStoreTestsVersionedSetup : IDisposable
         Assert.False(File.Exists(Db));
         Assert.False(Directory.Exists(root));
 
-        var round = store.Begin(BoardFillReadyItemSelectorTests.Item(), Now);
+        var round = store.Begin(BoardFillReadyItems.Item(), Now);
 
         using var connection = Open(Db);
         Assert.Equal(1, StoreSchemaVersions.Read(connection, "board-fill"));

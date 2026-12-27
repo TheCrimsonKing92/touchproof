@@ -16,7 +16,7 @@ public sealed class ConductorBoardFillHostTrackedEditsHoldTests
         var workspace = OrchestratorWorkspace.ForDirectory(repo.Root);
         var backlog = new BacklogStore(workspace.BacklogStorePath);
         var item = await backlog.AddAsync("Ready item", "Build the receipt");
-        var clock = new PanelTestHarness.Clock { UtcNow = BoardFillReadyItemSelectorTests.Now };
+        var clock = new PanelTestHarness.Clock { UtcNow = BoardFillReadyItems.Now };
         var kernel = new AgentOrchestratorKernel(clock);
         var store = new ConductorBoardFillDraftStore(ConductorBoardFillDraftStore.DefaultPath(workspace));
         var modelCalls = 0;

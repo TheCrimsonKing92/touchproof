@@ -25,17 +25,17 @@ public sealed class GoalLeanReloadReuseCountsTests
                 support.Repository, executionDirectory: root, reloadMemory: memory));
             return null;
         }, processCpuTime: () => TimeSpan.Zero);
-        var driver = ConductorBatchLoopTestsStepLedger.FixtureDriver();
+        var driver = ConductorLoopStepFixture.FixtureDriver();
 
-        var initial = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        Assert.Contains("goals_reloaded=3,goals_reused=0", ConductorBatchLoopTestsStepLedger.Phase(initial, "sweep"));
+        var initial = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        Assert.Contains("goals_reloaded=3,goals_reused=0", ConductorLoopStepFixture.Phase(initial, "sweep"));
         var before = memory.Entries;
         var appended = new ProgressEventSnapshot(seed.Id, null, ProgressKind.TaskNote,
             "Changed between ticks", GoalTimelineTestSupport.At.AddHours(1));
         await support.Repository.SaveGoalSnapshotsAsync([seed with { Timeline = [.. seed.Timeline, appended] }]);
 
-        var mixed = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        Assert.Contains("goals_reloaded=1,goals_reused=2", ConductorBatchLoopTestsStepLedger.Phase(mixed, "sweep"));
+        var mixed = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        Assert.Contains("goals_reloaded=1,goals_reused=2", ConductorLoopStepFixture.Phase(mixed, "sweep"));
         Assert.Equal(before[seed.Id].Version + 1, memory.Entries[seed.Id].Version);
         foreach (var goal in kernel.Goals)
             Assert.Same(before[goal.Id.Value].Snapshot, memory.Entries[goal.Id.Value].Snapshot);

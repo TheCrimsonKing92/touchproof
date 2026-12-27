@@ -11,7 +11,7 @@ public sealed class ConductorGenerationStatusTests
     [Fact]
     public void CaseInsensitiveEqualMainReportsCurrent()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteEvents(fixture.Workspace, $" {BuildCommit} ");
         var main = BuildCommit.ToUpperInvariant();
         var calls = 0;
@@ -25,7 +25,7 @@ public sealed class ConductorGenerationStatusTests
     [Fact]
     public void DifferentMainReportsDiffers()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteEvents(fixture.Workspace, $" {BuildCommit} ");
         const string main = "123456789abcdef0123456789abcdef0123456789";
 
@@ -40,7 +40,7 @@ public sealed class ConductorGenerationStatusTests
     [InlineData(" \r\n")]
     public void UnavailableMainReportsMainUnavailable(string? main)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteEvents(fixture.Workspace, BuildCommit);
 
         var text = ReadStatus(fixture.Workspace, () => main);
@@ -54,7 +54,7 @@ public sealed class ConductorGenerationStatusTests
     [InlineData(" ")]
     public void UnavailableSupervisorBuildDoesNotResolveMain(string? build)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteEvents(fixture.Workspace, build);
         var calls = 0;
 
@@ -68,7 +68,7 @@ public sealed class ConductorGenerationStatusTests
     [Fact]
     public async Task RunEventStoreBuild_TickingGenerationWithoutLogBuild_ShowsSupervisorAndLoopBuild()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteEvents(fixture.Workspace, build: null);
         var store = new SqliteRunEventStore(fixture.Workspace.RunEventStorePath);
         await WriteStoreBuild(store, BuildCommit, StartedAt.AddMinutes(-1));
@@ -90,7 +90,7 @@ public sealed class ConductorGenerationStatusTests
     [Fact]
     public async Task NoBuildInLogOrRunEventStore_ReportsUnavailable()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteEvents(fixture.Workspace, build: null);
         var store = new SqliteRunEventStore(fixture.Workspace.RunEventStorePath);
         await store.AppendAsync(new(RunEventTypes.ConductorTick, null, "tick", "complete",
@@ -106,7 +106,7 @@ public sealed class ConductorGenerationStatusTests
     [Fact]
     public async Task LogBuildWinsOverRunEventStoreBuild()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteEvents(fixture.Workspace, BuildCommit);
         const string storeBuild = "123456789abcdef0123456789abcdef0123456789";
         var store = new SqliteRunEventStore(fixture.Workspace.RunEventStorePath);
@@ -132,7 +132,7 @@ public sealed class ConductorGenerationStatusTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         var exit = CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(owner), bootTime: () => StartedAt.AddDays(-1),
+            lockProbe: new ConductorStartSupport.FixedProbe(owner), bootTime: () => StartedAt.AddDays(-1),
             mainCommit: mainCommit, output: output, error: error);
         Assert.Equal(0, exit);
         Assert.Equal("", error.ToString());

@@ -18,9 +18,9 @@ internal sealed class BoardFillAssessmentTestFixture : IDisposable
         `src/Feature/File.cs`
         """;
     internal string Root { get; } = Path.Combine(Path.GetTempPath(), "board-fill-assessment-" + Guid.NewGuid().ToString("N"));
-    internal PanelTestHarness.Clock Clock { get; } = new() { UtcNow = BoardFillReadyItemSelectorTests.Now };
+    internal PanelTestHarness.Clock Clock { get; } = new() { UtcNow = BoardFillReadyItems.Now };
     internal AgentOrchestratorKernel Kernel { get; }
-    internal BacklogItem Item { get; set; } = BoardFillReadyItemSelectorTests.Item();
+    internal BacklogItem Item { get; set; } = BoardFillReadyItems.Item();
     internal ConductorBoardFillDraftStore Store { get; }
     internal string DraftPath => Path.Combine(Root, "draft.md");
     internal string EventPath => Path.Combine(Root, "events.log");

@@ -1,5 +1,5 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
-using static AcceptanceEngineMainSuspectReleaseTests;
+using static MainSuspectReleaseSupport;
 
 // Parallel-safe: the shared fixture owns a GUID-scoped SQLite store and emergency identity.
 public sealed class AcceptanceEngineMainSuspectReleaseSameTipTests

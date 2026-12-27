@@ -173,19 +173,19 @@ public sealed class ConductorGitResolutionTests(ITestOutputHelper output) : Cond
     public void Start_RawGit_RefusesBeforeAnyLaunchArtifacts(bool clearStop, bool existingStop)
     {
         using var layout = ContrastLayout();
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var rawPath = layout.Executable("mingw64/bin");
         var resolution = ConductorGitResolution.Classify(rawPath);
         if (existingStop) File.WriteAllText(fixture.Workspace.ConductorStopFilePath, "operator stop");
         var before = Directory.GetFiles(fixture.Workspace.RootDirectory, "*", SearchOption.AllDirectories);
-        var launcher = new ConductorVerbStartTests.RecordingLauncher();
+        var launcher = new ConductorStartSupport.RecordingLauncher();
         var setupCalls = 0;
         using var standardOutput = new StringWriter();
         using var error = new StringWriter();
 
         var exit = CliConductorCommand.Run(clearStop ? ["conductor", "start", "--clear-stop"] :
             ["conductor", "start"], fixture.Workspace, launcher,
-            new ConductorVerbStartTests.FixedProbe(null), output: standardOutput, error: error,
+            new ConductorStartSupport.FixedProbe(null), output: standardOutput, error: error,
             storeSetup: _ => { setupCalls++; return []; }, gitResolution: resolution);
 
         Assert.Equal(1, exit);
@@ -206,12 +206,12 @@ public sealed class ConductorGitResolutionTests(ITestOutputHelper output) : Cond
     public void Start_TrappingShellAndRawGit_PreservesShellRefusalPrecedence()
     {
         using var layout = ContrastLayout();
-        using var fixture = new ConductorVerbStartTests.Fixture();
-        var launcher = new ConductorVerbStartTests.RecordingLauncher();
+        using var fixture = new ConductorStartSupport.Fixture();
+        var launcher = new ConductorStartSupport.RecordingLauncher();
         using var error = new StringWriter();
         using var standardOutput = new StringWriter();
         var exit = CliConductorCommand.Run(["conductor", "start"], fixture.Workspace,
-            launcher, new ConductorVerbStartTests.FixedProbe(null), output: standardOutput, error: error,
+            launcher, new ConductorStartSupport.FixedProbe(null), output: standardOutput, error: error,
             jobProbe: new TrappingJobProbe(),
             gitResolution: ConductorGitResolution.Classify(layout.Executable("mingw64/bin")));
         Assert.Equal(1, exit);
@@ -224,7 +224,7 @@ public sealed class ConductorGitResolutionTests(ITestOutputHelper output) : Cond
     public void Start_DefaultResolution_UsesSameObservationAsLoopStart()
     {
         using var layout = ContrastLayout();
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var calls = 0;
         var path = layout.Executable("mingw64/bin");
         var resolution = ConductorGitResolution.Resolve(true, _ => { calls++; return path; });
@@ -234,7 +234,7 @@ public sealed class ConductorGitResolutionTests(ITestOutputHelper output) : Cond
         var setupCalls = 0;
         // A reported owner prevents a real launch even if the new refusal is removed.
         var exit = CliConductorCommand.Run(["conductor", "start"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(4242), output: standardOutput, error: error,
+            lockProbe: new ConductorStartSupport.FixedProbe(4242), output: standardOutput, error: error,
             storeSetup: _ => { setupCalls++; return []; }, jobProbe: ProcessJobTrapProbe.UnknownProbe);
         var log = AsyncLocalConsoleRouter.Capture(() => new ConductorBatchLoop().Run(
             new AgentOrchestratorKernel(), MakeDriver(), ConductorAutonomyPolicy.Conservative,
@@ -258,7 +258,7 @@ public sealed class ConductorGitResolutionTests(ITestOutputHelper output) : Cond
     public void Start_PermittedGit_LaunchesNormally(string kind)
     {
         using var layout = ContrastLayout();
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var resolution = kind switch
         {
             "missing" => ConductorGitResolution.Resolve(true, _ => "git"),
@@ -266,15 +266,15 @@ public sealed class ConductorGitResolutionTests(ITestOutputHelper output) : Cond
             _ => ConductorGitResolution.Classify(layout.Executable(kind))
         };
         var setupCalls = 0;
-        var launcher = new ConductorVerbStartTests.RecordingLauncher(() => Assert.Equal(1, setupCalls));
+        var launcher = new ConductorStartSupport.RecordingLauncher(() => Assert.Equal(1, setupCalls));
         using var standardOutput = new StringWriter();
         using var error = new StringWriter();
         var exit = CliConductorCommand.Run(["conductor", "start"], fixture.Workspace,
-            launcher, new ConductorVerbStartTests.FixedProbe(null), output: standardOutput, error: error,
+            launcher, new ConductorStartSupport.FixedProbe(null), output: standardOutput, error: error,
             storeSetup: _ => { setupCalls++; return []; }, gitResolution: resolution);
         Assert.Equal(0, exit);
         var request = Assert.Single(launcher.Requests);
-        Assert.Equal(OperatingSystem.IsWindows() ? ConductorVerbStartTests.ExpectedHost() : "pwsh", request.FileName);
+        Assert.Equal(OperatingSystem.IsWindows() ? ConductorStartSupport.ExpectedHost() : "pwsh", request.FileName);
         Assert.Equal("Conductor launched: pid 1234; stdout log: stdout.log" + Environment.NewLine +
             "Check status: touchproof.cmd conductor status" + Environment.NewLine, standardOutput.ToString());
         Assert.Equal("", error.ToString());

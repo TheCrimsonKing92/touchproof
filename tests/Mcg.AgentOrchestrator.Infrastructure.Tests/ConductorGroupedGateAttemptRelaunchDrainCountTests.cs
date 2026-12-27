@@ -1,3 +1,4 @@
+using static GroupedGateHolderSupport;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -11,7 +12,7 @@ public sealed class ConductorGroupedGateAttemptRelaunchDrainCountTests : Conduct
     [InlineData(false)]
     public void ConductorDrainCount_SkipsLeasedV1AndCountsLegacyOwner(bool useHomeBuildAdoption)
     {
-        using var scenario = new RelaunchDrainV1GroupedGateScenarioTests.Scenario();
+        using var scenario = new GroupedGateScenarioSupport.Scenario();
         using var homeFixture = new HomeBuildAdoptionFixture();
         using var durable = new DurableHolderFixture(scenario.AttemptRoot, "cohort");
         var detector = useHomeBuildAdoption ? homeFixture.Detector() : null;
@@ -24,7 +25,7 @@ public sealed class ConductorGroupedGateAttemptRelaunchDrainCountTests : Conduct
         var legacyRoot = scenario.AttemptRoot + "-legacy";
         var legacyCoordinator = new ConductorGroupedGateAttemptCoordinator(legacyRoot,
             generationId: 111, isProcessAlive: pid => pid == 222);
-        var legacy = ConductorLiveGroupedGateCountTests.SaveAttempt(legacyCoordinator, scenario.Repo, "cohort");
+        var legacy = GroupedGateSupport.SaveAttempt(legacyCoordinator, scenario.Repo, "cohort");
         Assert.Equal(0, legacy.HolderContractVersion);
         var legacyDriver = scenario.Driver(legacyCoordinator);
         var legacyBindings = ConductorGroupedGateAttemptRelaunchDrainCount.ForConductor(legacyDriver, detector);
@@ -96,7 +97,7 @@ public sealed class ConductorGroupedGateAttemptRelaunchDrainCountTests : Conduct
         {
             var coordinator = new ConductorGroupedGateAttemptCoordinator(root,
                 generationId: 111, isProcessAlive: pid => pid == 222);
-            var attempt = ConductorLiveGroupedGateCountTests.SaveAttempt(coordinator, root, kind);
+            var attempt = GroupedGateSupport.SaveAttempt(coordinator, root, kind);
             Assert.Equal(0, attempt.HolderContractVersion);
             Assert.Equal(1, ConductorGroupedGateAttemptRelaunchDrainCount.Count(coordinator));
         }
@@ -113,7 +114,7 @@ public sealed class ConductorGroupedGateAttemptRelaunchDrainCountTests : Conduct
                 generationId: 111, isProcessAlive: pid => pid == 222,
                 classifyHolder: _ => SpawnTrackedProcessStatus.LiveMatch,
                 holderLease: new AcceptanceHolderLease());
-            var attempt = ConductorLiveGroupedGateCountTests.SaveAttempt(coordinator, root, "cohort");
+            var attempt = GroupedGateSupport.SaveAttempt(coordinator, root, "cohort");
             Assert.Equal(1, attempt.HolderContractVersion);
             Assert.False(File.Exists(AcceptanceHolderBinding.For(attempt).LeasePath));
             Assert.Equal(1, ConductorGroupedGateAttemptRelaunchDrainCount.Count(coordinator));
@@ -128,7 +129,7 @@ public sealed class ConductorGroupedGateAttemptRelaunchDrainCountTests : Conduct
         try
         {
             using var fixture = new DurableHolderFixture(root, "cohort");
-            var legacy = ConductorLiveGroupedGateCountTests.SaveAttempt(fixture.Coordinator, root, "train")
+            var legacy = GroupedGateSupport.SaveAttempt(fixture.Coordinator, root, "train")
                 with { HolderContractVersion = 0 };
             ConductorGroupedGateAttemptCoordinator.Save(legacy);
             Assert.Equal(2, fixture.Coordinator.ReadAll().Count());
@@ -150,7 +151,7 @@ public sealed class ConductorGroupedGateAttemptRelaunchDrainCountTests : Conduct
             var coordinator = new ConductorGroupedGateAttemptCoordinator(root,
                 generationId: 111, isProcessAlive: pid => condition != "owner-dead" && pid == 222,
                 classifyHolder: condition == "published" ? exits.Classify : null);
-            var attempt = ConductorLiveGroupedGateCountTests.SaveAttempt(coordinator, root, "cohort");
+            var attempt = GroupedGateSupport.SaveAttempt(coordinator, root, "cohort");
             Assert.Equal(0, attempt.HolderContractVersion);
             if (condition == "reconciled")
                 ConductorGroupedGateAttemptCoordinator.Save(attempt with { ReconciledAt = DateTimeOffset.UnixEpoch });
@@ -168,46 +169,4 @@ public sealed class ConductorGroupedGateAttemptRelaunchDrainCountTests : Conduct
     [Fact]
     public void NullCoordinator_CountsZero() =>
         Assert.Equal(0, ConductorGroupedGateAttemptRelaunchDrainCount.Count(null));
-
-    internal sealed class DurableHolderFixture : IDisposable
-    {
-        private readonly IDisposable _claim;
-        internal List<string> Events { get; } = [];
-        internal AcceptanceHolderLease Lease { get; }
-        internal ConductorGroupedGateAttemptCoordinator Coordinator { get; }
-        internal ConductorGroupedGateAttempt Attempt { get; }
-        internal AcceptanceHolderBinding Binding => AcceptanceHolderBinding.For(Attempt);
-
-        internal DurableHolderFixture(string root, string kind)
-        {
-            var holder = new SpawnProcessIdentity(222, DateTimeOffset.UnixEpoch, "C:\\dotnet.exe");
-            var generation = new SpawnProcessIdentity(111, DateTimeOffset.UnixEpoch, "C:\\dotnet.exe");
-            Lease = new AcceptanceHolderLease(utcNow: () => DateTimeOffset.UnixEpoch,
-                classify: _ => SpawnTrackedProcessStatus.LiveMatch,
-                attach: _ => new EmptyContainment(),
-                job: (_, identity, status, _) =>
-                {
-                    Assert.Equal(holder, identity);
-                    return new(status == SpawnTrackedProcessStatus.LiveMatch,
-                        status == SpawnTrackedProcessStatus.DeadOrRecycled, "test-holder");
-                }, eventSink: Events.Add);
-            Coordinator = new ConductorGroupedGateAttemptCoordinator(root,
-                generationId: 111, isProcessAlive: pid => pid == 222,
-                classifyHolder: _ => SpawnTrackedProcessStatus.LiveMatch,
-                holderLease: Lease, generationIdentity: generation, eventSink: Events.Add,
-                utcNow: () => DateTimeOffset.UnixEpoch);
-            Attempt = ConductorLiveGroupedGateCountTests.SaveAttempt(Coordinator, root, kind);
-            Assert.Equal(1, Attempt.HolderContractVersion);
-            Lease.Reserve(Binding, generation);
-            _claim = Lease.Claim(Binding, holder);
-            Assert.Equal(holder, Lease.Read(Binding).Holder);
-        }
-
-        public void Dispose() => _claim.Dispose();
-    }
-
-    private sealed class EmptyContainment : IDisposable
-    {
-        public void Dispose() { }
-    }
 }

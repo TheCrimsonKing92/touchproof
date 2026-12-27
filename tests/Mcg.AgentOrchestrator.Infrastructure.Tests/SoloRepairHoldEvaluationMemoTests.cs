@@ -154,7 +154,7 @@ public sealed class SoloRepairHoldEvaluationMemoTests
     {
         using var fixture = new MemoFixture();
         var goal = GoalId.New().Value;
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         fixture.Store.Retain(goal, [finding]);
         bool Current() => fixture.Store.IsEvidenceCurrent(goal, [finding], finding.Candidate, finding.Main);
 
@@ -175,7 +175,7 @@ public sealed class SoloRepairHoldEvaluationMemoTests
     {
         using var fixture = new MemoFixture();
         var goal = GoalId.New().Value;
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var store = fixture.Store;
         store.Retain(goal, [finding]);
         SoloBaselineRepairTransitions.Apply(store, new SoloRepairBindingEvent.Reserve(finding.GroupKey, "{}", null), fixture.Clock);
@@ -207,7 +207,7 @@ public sealed class SoloRepairHoldEvaluationMemoTests
     {
         using var fixture = new MemoFixture();
         var goal = GoalId.New().Value;
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var store = fixture.Store;
         store.Retain(goal, [finding]);
         var receipt = SoloRepairWorkflowTests.RecordPassedValidation(store, finding, finding.Main);
@@ -420,7 +420,7 @@ public sealed class SoloRepairHoldEvaluationMemoTests
 
         internal SoloRepairFinding RetainFocused(GoalId goal, string? identity = null)
         {
-            var finding = SoloRepairReplayTests.Finding() with { Inherited = false, Reason = "capture unavailable" };
+            var finding = SoloRepairReplaySupport.Finding() with { Inherited = false, Reason = "capture unavailable" };
             if (identity is not null) finding = finding with { Identity = identity };
             Store.Retain(goal.Value, [finding]);
             Assert.True(Store.Retire(goal.Value, finding, "focused-pass", focusedCheck: true));

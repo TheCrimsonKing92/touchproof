@@ -64,7 +64,7 @@ public sealed class SoloBaselineRepairAttributionRejectionTests
     public void Timeout_or_unmoved_pass_retains_finding_and_grants_no_landing_evidence(bool unmovedPass)
     {
         using var model = new SoloRepairCheckTestDatabase();
-        var finding = SoloRepairReplayTests.Finding() with { Inherited = false, Reason = "Waiting for focused attribution" };
+        var finding = SoloRepairReplaySupport.Finding() with { Inherited = false, Reason = "Waiting for focused attribution" };
         var pair = new SoloRepairAttributionPair(Pair.Goal, SoloBaselineRepairStore.AttributionFindingKey(finding),
             finding.Candidate, finding.Main);
         var key = SoloBaselineRepairStore.AttributionKey(pair.Goal, finding, pair.Candidate, pair.Main);

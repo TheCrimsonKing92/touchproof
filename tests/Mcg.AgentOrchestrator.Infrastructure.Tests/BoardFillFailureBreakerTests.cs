@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 // Pure histories and a fixed clock; no shared state or external processes.
 public sealed class BoardFillFailureBreakerTests
 {
-    private static readonly DateTimeOffset Now = BoardFillReadyItemSelectorTests.Now;
+    private static readonly DateTimeOffset Now = BoardFillReadyItems.Now;
 
     [Theory]
     [InlineData(2, 0)]

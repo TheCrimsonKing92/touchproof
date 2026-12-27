@@ -125,8 +125,8 @@ public sealed class BoardFillDailyAllowanceTests
     {
         using var h = new BoardFillTestHarness();
         h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 1 };
-        var first = BoardFillReadyItemSelectorTests.Item('a');
-        var second = BoardFillReadyItemSelectorTests.Item('b');
+        var first = BoardFillReadyItems.Item('a');
+        var second = BoardFillReadyItems.Item('b');
         h.Items = [first, second];
         var round = h.Store.Begin(first, h.Clock.UtcNow);
         h.Store.Finish(round, hasDraft ? h.Draft() : h.Draft() with { Kind = "failed" }, h.Clock.UtcNow);
@@ -158,7 +158,7 @@ public sealed class BoardFillDailyAllowanceTests
     private static async Task<BoardFillDraftRound> ReachDailyLimit(BoardFillTestHarness h)
     {
         h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 1 };
-        h.Items = [BoardFillReadyItemSelectorTests.Item('a'), BoardFillReadyItemSelectorTests.Item('b')];
+        h.Items = [BoardFillReadyItems.Item('a'), BoardFillReadyItems.Item('b')];
         h.Host.ServiceTick(h.Kernel);
         await PanelTestHarness.Signal(h.Host.CurrentRound!, "daily allowance draft finished");
         h.Host.ServiceTick(h.Kernel);

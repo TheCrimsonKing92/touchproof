@@ -20,7 +20,7 @@ public sealed class SqliteOperatorLessonUntilGoalTests
         Assert.Equal(modified, File.GetLastWriteTimeUtc(path));
         Assert.False(HasUntilColumn(fixture.Workspace.OperatorLessonsStorePath));
         var goalId = Guid.NewGuid().ToString("N");
-        OperatorLessonUntilGoalRetirementTests.Add(fixture, "new", goalId);
+        OperatorLessonRetirementSupport.Add(fixture, "new", goalId);
         Assert.True(HasUntilColumn(fixture.Workspace.OperatorLessonsStorePath));
         var old = Assert.Single(fixture.LessonStore.List(), lesson => lesson.Id == "legacy");
         Assert.Null(old.UntilGoalId);

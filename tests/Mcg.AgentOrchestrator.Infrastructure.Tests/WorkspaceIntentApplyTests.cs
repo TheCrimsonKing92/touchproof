@@ -13,7 +13,7 @@ public sealed class WorkspaceIntentApplyTests(ITestOutputHelper output) : Conduc
     [Fact]
     public async Task OfflineWorkspaceApply_AppliesDriverUsageRegistrationAndCollection()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = CreateSetUpWorkspace(fixture.Workspace.RootDirectory);
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         var inbox = OpenInbox(workspace);
@@ -38,7 +38,7 @@ public sealed class WorkspaceIntentApplyTests(ITestOutputHelper output) : Conduc
     [Fact]
     public async Task OfflineWorkspaceApply_AppliesGoalCreationAndOtherVerbsAndKeepsDeferredExitCode()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = CreateRefinedWorkspace(fixture.Workspace.RootDirectory);
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         var inbox = OpenInbox(workspace);
@@ -73,7 +73,7 @@ public sealed class WorkspaceIntentApplyTests(ITestOutputHelper output) : Conduc
     [Fact]
     public async Task GoallessLoop_AppliesDriverUsageRegistrationOnFirstTick()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = CreateSetUpWorkspace(fixture.Workspace.RootDirectory);
         var inbox = OpenInbox(workspace);
         var registration = await QueueDriverRegistration(workspace, inbox, TranscriptTime);
