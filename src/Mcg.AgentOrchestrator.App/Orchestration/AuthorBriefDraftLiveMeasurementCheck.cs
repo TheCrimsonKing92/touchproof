@@ -107,7 +107,10 @@ internal static class AuthorBriefDraftLiveMeasurementCheck
             .Select(match => match.Value).Where(IsMeasurementTerm).ToArray();
         var subjects = terms.Where(term => !Regex.IsMatch(term, "^" + Unit, Options)).ToArray();
         // Prefer the resource over shared descriptors (CPU usage vs disk usage).
-        var specific = subjects.Where(term => term.ToLowerInvariant() is not
+        // In "CPU usage ... on Windows", only CPU identifies the measured resource.
+        var resources = Regex.Matches(sentence, @"\b([a-z]{3,})\s+(?:usage|utilization)\b", Options)
+            .Select(match => match.Groups[1].Value).Where(term => subjects.Contains(term)).ToArray();
+        var specific = resources.Length > 0 ? resources : subjects.Where(term => term.ToLowerInvariant() is not
             ("time" or "count" or "rate" or "duration" or "total" or "usage" or "utilization")).ToArray();
         var barTerms = specific.Length > 0 ? specific : subjects.Length > 0 ? subjects : terms;
         var commandTerms = barTerms.Where(term => !term.Equals("unknown", StringComparison.OrdinalIgnoreCase)).ToArray();
