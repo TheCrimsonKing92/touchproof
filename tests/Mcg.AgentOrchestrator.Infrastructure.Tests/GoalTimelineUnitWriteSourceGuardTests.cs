@@ -11,6 +11,9 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
     [InlineData("GoalEventsJournal.AddProgressFields(entry, obj);")]
     [InlineData("var forged = new { progressKind = entry.Kind };")]
     [InlineData("GoalEventsJournal.Deliver(directory, entry, id);")]
+    [InlineData("GoalEventsJournal.Append(path, line);")]
+    [InlineData("var other = new GoalTimelineStore(options); other.WriteAsync(db, goal, token);")]
+    [InlineData("QueueTimelineAsync(db, batch, acknowledge, token);")]
     [InlineData("new GoalTimelineStore(options).WriteAsync(db, goal, token);")]
     [InlineData("command.CommandText = \"INSERT INTO goal_timeline VALUES (...)\";")]
     [InlineData("obj[\"progressKind\"] = entry.Kind.ToString();")]
@@ -53,10 +56,19 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
             var body = method.ToString();
             if (!Candidate.IsMatch(body)) continue;
             var isSave = path == persistence + "SqliteOrchestratorStateRepository.cs" && name == "UpsertGoalRowAsync";
+            var stores = method.DescendantNodes().OfType<VariableDeclarationSyntax>()
+                .Where(declaration => declaration.Type.GetLastToken().ValueText == "GoalTimelineStore" ||
+                    declaration.Variables.Any(variable => variable.Initializer?.Value is ObjectCreationExpressionSyntax creation &&
+                        creation.Type.GetLastToken().ValueText == "GoalTimelineStore"))
+                .SelectMany(declaration => declaration.Variables.Select(variable => variable.Identifier.ValueText))
+                .ToHashSet(StringComparer.Ordinal);
             foreach (var call in method.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 var target = call.Expression.GetLastToken().ValueText;
+                var receiver = (call.Expression as MemberAccessExpressionSyntax)?.Expression;
                 if (target == "AppendTimelineEvent" ||
+                    target == "Append" && receiver?.GetLastToken().ValueText == "GoalEventsJournal" &&
+                        !(path == "Mcg.AgentOrchestrator.Infrastructure/GoalLifecycleEventWriter.cs" && name == "Append") ||
                     target == "AddProgressFields" &&
                         !(path == persistence + "GoalEventsJournal.cs" && name == "Deliver") &&
                         !(path == "Mcg.AgentOrchestrator.Infrastructure/GoalLifecycleEventWriter.cs" && name == "AppendTimelineEvent") ||
@@ -64,7 +76,8 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
                         !(path == persistence + "SqliteOrchestratorStateRepository.Timeline.cs" && name == "DrainTimeline") ||
                     target is "QueueTimelineAsync" && !isSave ||
                     target is "WriteAsync" && !isSave &&
-                        Regex.IsMatch(call.Expression.ToString(), "GoalTimelineStore|timelineStore", RegexOptions.IgnoreCase) ||
+                        (stores.Contains(receiver?.GetLastToken().ValueText ?? "") ||
+                         Regex.IsMatch(call.Expression.ToString(), "GoalTimelineStore|timelineStore", RegexOptions.IgnoreCase)) ||
                     target is "AppendAllText" or "WriteAllText" or "AppendAllLines" &&
                         call.ToString().Contains("goal-events", StringComparison.OrdinalIgnoreCase))
                     yield return $"{path} {name} {target}";

@@ -21,19 +21,25 @@ public sealed class GoalTimelineUnitWriteSaveFailureTests
         Assert.Equal(2, pending.Length);
         var failing = new SqliteOrchestratorStateRepository(fixture.DatabasePath, null, null,
             beforeOutboxCommit: () => throw new InvalidOperationException("injected timeline rollback"));
+        AgentOrchestratorKernel? attempted = null;
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => failing.TransactWithOutboxAsync<bool>((loaded, _) =>
         {
-            loaded.ReplaceGoalWithSnapshot(kernel.ExportGoalSnapshot(goal.Id));
+            attempted = loaded;
+            var current = loaded.GetGoal(goal.Id);
+            foreach (var entry in goal.PendingTimeline)
+                current.Append(entry);
             return Task.FromResult((true, true, (IReadOnlyList<OrchestratorStateOutboxMessage>)[]));
         }));
         Assert.Equal("injected timeline rollback", error.Message);
         Assert.Equal(before, File.ReadAllLines(writer.EventFilePath(goal.Id)));
         var original = (await fixture.Repository.LoadAsync()).GetGoal(goal.Id);
         Assert.DoesNotContain(original.Timeline, entry => pending.Contains(StateLogEntry.FromProgressEvent(entry)));
-        Assert.Equal(2, goal.PendingTimeline.Count);
-        await fixture.Repository.SaveAsync(kernel);
-        Assert.Empty(goal.PendingTimeline);
-        await fixture.Repository.SaveAsync(kernel);
+        var retry = Assert.IsType<AgentOrchestratorKernel>(attempted);
+        var retriedGoal = retry.GetGoal(goal.Id);
+        Assert.Equal(pending, retriedGoal.PendingTimeline.Select(StateLogEntry.FromProgressEvent));
+        await fixture.Repository.SaveAsync(retry);
+        Assert.Empty(retriedGoal.PendingTimeline);
+        await fixture.Repository.SaveAsync(retry);
         var stored = (await fixture.Repository.LoadAsync()).GetGoal(goal.Id);
         var logged = GoalTimelineUnitWriteSequenceTests.Read(writer, goal.Id);
         foreach (var entry in pending)

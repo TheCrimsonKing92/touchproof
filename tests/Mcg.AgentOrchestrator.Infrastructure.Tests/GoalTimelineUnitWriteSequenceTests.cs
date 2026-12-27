@@ -18,30 +18,23 @@ public sealed class GoalTimelineUnitWriteSequenceTests
     {
         using var fixture = new GoalTaskHistoryTestFixture();
         var repository = fixture.Repository;
-        var kernel = new AgentOrchestratorKernel();
-        var goal = scenario == "revision"
-            ? kernel.CreateGoal("Plan the inventory import", [new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner, "Validate the plan")])
-            : GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, ConductorBatchLoopTestsShared.DefaultAgents(), "Import an inventory");
-        if (scenario == "revision")
-            kernel.ActivateGoal(goal.Id, ConductorBatchLoopTestsShared.DefaultAgents());
+        using var recovery = scenario == "evidence" ? new ReviewerPassingFindingEvidenceFixture() : null;
+        var kernel = recovery?.Kernel ?? new AgentOrchestratorKernel();
+        var goal = recovery?.Goal ?? CreateGoal(kernel, scenario);
         var id = goal.Id;
-        var task = Assert.Single(goal.Tasks);
+        var task = recovery?.Reviewer ?? Assert.Single(goal.Tasks);
         var writer = Writer(fixture);
         kernel.SetEventWriter(writer);
         if (scenario is "background" or "train") ConductorBatchLoopTestsShared.PassVerification(kernel, goal, task);
         if (scenario == "park") kernel.RequestHumanInput(id, task.Id, "Which feed?");
-        if (scenario == "evidence")
-            kernel.EscalateTaskFailure(id, task.Id, "evidence required");
+        recovery?.Report([ReviewerPassingFindingEvidenceFixture.CliFinding()]);
         await repository.SaveAsync(kernel);
         var baseline = kernel.ExportGoalSnapshot(id);
 
         switch (scenario)
         {
             case "background":
-                var now = DateTimeOffset.UtcNow;
-                Assert.True(ConductorBatchLoop.MarkParallelAcceptanceStarted(kernel, goal,
-                    new ConductorParallelAcceptanceAttempt("gate", id.Value, id.Value[..8], 0, null, null, now, now,
-                        Environment.ProcessId, ConductorParallelAcceptanceAttemptOutcome.Running, "", "", "", "", "", ""), 1));
+                StartBackgroundAcceptance(kernel, goal, Path.GetDirectoryName(fixture.DatabasePath)!);
                 Assert.Equal(GoalStatus.Verifying, goal.Status);
                 break;
             case "train":
@@ -73,9 +66,8 @@ public sealed class GoalTimelineUnitWriteSequenceTests
                 break;
             case "evidence":
                 Assert.Equal(GoalStatus.Failed, goal.Status);
-                var closure = new FindingEvidenceBatchClosure(
-                    new FindingEvidenceBatchIdentity(task.Id, new string('a', 40), "round", "basis"), "recovery");
-                Assert.True(FindingEvidenceBatchClosureAdmission.TryApply(goal, closure, () => true, () => true));
+                recovery!.AdvanceToDecision();
+                Assert.Single(recovery.Executions);
                 Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.FindingEvidenceRequestRecorded);
                 break;
         }
@@ -105,6 +97,41 @@ public sealed class GoalTimelineUnitWriteSequenceTests
         }
         var report = StateLogDivergenceComparer.Compare(stored, logged);
         Assert.Equal((0, 0, 0), (report.Lost, report.StoredOnly, report.Repeated));
+    }
+
+    private static Goal CreateGoal(AgentOrchestratorKernel kernel, string scenario)
+    {
+        var agents = ConductorBatchLoopTestsShared.DefaultAgents();
+        if (scenario != "revision")
+            return GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, agents, "Import an inventory");
+
+        var goal = kernel.CreateGoal("Plan the inventory import",
+            [new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner, "Validate the plan")]);
+        kernel.ActivateGoal(goal.Id, agents);
+        return goal;
+    }
+
+    private static void StartBackgroundAcceptance(AgentOrchestratorKernel kernel, Goal goal, string root)
+    {
+        var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+            Path.Combine(root, "attempts"), TrunkBranchName.Default,
+            isProcessAlive: _ => true,
+            launchOwnedProcess: _ => new ConductorParallelAcceptanceOwnedProcessLaunchResult(4242));
+        var driver = new ConductorDriver(
+            _ => GoalLifecycleFacts.None, () => 0, _ => root, _ => DispatchStartOutcome.Started(),
+            null, null, _ => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria,
+            null, null, null, null, null,
+            _ => new GoalWorktreeRebaseResult(GoalWorktreeRebaseStatus.AlreadyFastForwardable,
+                "goal/test", "Already fast-forwardable", [], null),
+            (_, _) => throw new InvalidOperationException("Unexpected landing"),
+            null, _ => { }, _ => new GoalWorktreeRemoveResult("Workspace cleaned up.", null, [], null),
+            (_, _, _) => { }, _ => ChangeRiskTier.DocsOnly,
+            runAcceptanceVerificationWithLease: (_, _, _, _) => throw new InvalidOperationException("Unexpected inline gate"),
+            parallelAcceptanceAttemptCoordinator: coordinator);
+        driver.BeginTick(kernel, 1);
+        var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
+        Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.True(coordinator.HasLiveAttempt(goal.Id.Value));
     }
 
     private static void AttributeRed(AgentOrchestratorKernel kernel, Goal goal, string receiptId)
