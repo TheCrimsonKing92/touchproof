@@ -15,7 +15,7 @@ public sealed class GoalTimelineUnitWriteNegativeControlTests
         kernel.RecordGoalPolicyDecision(goal.Id, "remove logged");
         await fixture.Repository.SaveAsync(kernel);
         var stored = (await fixture.Repository.LoadAsync()).GetGoal(goal.Id).Timeline.Select(StateLogEntry.FromProgressEvent).ToList();
-        var logged = GoalTimelineUnitWriteSequenceTests.Read(GoalTimelineUnitWriteSequenceTests.Writer(fixture), goal.Id).ToList();
+        var logged = GoalTimelineUnitWriteTestSupport.Read(GoalTimelineUnitWriteTestSupport.Writer(fixture), goal.Id).ToList();
         Assert.Empty(StateLogDivergenceComparer.Compare(stored, logged).Items);
         var first = Assert.Single(logged, line => line.Entry.Message == "remove stored");
         var second = Assert.Single(logged, line => line.Entry.Message == "remove logged");

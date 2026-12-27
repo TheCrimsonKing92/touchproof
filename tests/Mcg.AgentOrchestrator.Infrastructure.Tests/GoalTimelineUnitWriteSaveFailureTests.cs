@@ -12,7 +12,7 @@ public sealed class GoalTimelineUnitWriteSaveFailureTests
         using var fixture = new GoalTaskHistoryTestFixture();
         var (kernel, goal) = ConductorBatchLoopTestsShared.SimpleGoal();
         await fixture.Repository.SaveAsync(kernel);
-        var writer = GoalTimelineUnitWriteSequenceTests.Writer(fixture);
+        var writer = GoalTimelineUnitWriteTestSupport.Writer(fixture);
         kernel.SetEventWriter(writer);
         var before = File.ReadAllLines(writer.EventFilePath(goal.Id));
         kernel.RecordGoalPolicyDecision(goal.Id, "pending one");
@@ -41,7 +41,7 @@ public sealed class GoalTimelineUnitWriteSaveFailureTests
         Assert.Empty(retriedGoal.PendingTimeline);
         await fixture.Repository.SaveAsync(retry);
         var stored = (await fixture.Repository.LoadAsync()).GetGoal(goal.Id);
-        var logged = GoalTimelineUnitWriteSequenceTests.Read(writer, goal.Id);
+        var logged = GoalTimelineUnitWriteTestSupport.Read(writer, goal.Id);
         foreach (var entry in pending)
         {
             Assert.Single(stored.Timeline, value => StateLogEntry.FromProgressEvent(value) == entry);

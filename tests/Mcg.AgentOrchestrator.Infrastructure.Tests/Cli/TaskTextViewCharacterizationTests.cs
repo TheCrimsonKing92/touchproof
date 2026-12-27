@@ -522,7 +522,8 @@ public sealed class TaskTextViewCharacterizationTests
 
             var beforeStatus = Task.Status;
             var output = CaptureLines(() => Answer(request));
-            InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath)
+            StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+            new SqliteOrchestratorStateRepository(workspace.SqliteStatePath)
                 .SaveAsync(Kernel).GetAwaiter().GetResult();
             var goalLines = CaptureLines(() => GoalTextView.PrintGoal(Goal));
             if (request.TaskId is null)

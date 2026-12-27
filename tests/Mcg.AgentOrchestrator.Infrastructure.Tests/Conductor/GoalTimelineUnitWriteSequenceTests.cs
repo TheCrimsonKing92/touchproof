@@ -23,7 +23,7 @@ public sealed class GoalTimelineUnitWriteSequenceTests
         var goal = recovery?.Goal ?? CreateGoal(kernel, scenario);
         var id = goal.Id;
         var task = recovery is null ? Assert.Single(goal.Tasks) : goal.Tasks.Single(item => item.Id == recovery.ReviewerId);
-        var writer = Writer(fixture);
+        var writer = GoalTimelineUnitWriteTestSupport.Writer(fixture);
         kernel.SetEventWriter(writer);
         if (scenario is "background" or "train") ConductorBatchLoopTestsShared.PassVerification(kernel, goal, task);
         if (scenario == "park") kernel.RequestHumanInput(id, task.Id, "Which feed?");
@@ -82,7 +82,7 @@ public sealed class GoalTimelineUnitWriteSequenceTests
 
         var expected = goal.PendingTimeline.Select(StateLogEntry.FromProgressEvent).ToArray();
         Assert.NotEmpty(expected);
-        var before = Read(writer, id);
+        var before = GoalTimelineUnitWriteTestSupport.Read(writer, id);
         Assert.DoesNotContain(before, line => expected.Contains(line.Entry));
         var changed = new HashSet<GoalId>();
         GoalKernelChange.IncludePendingTimeline(kernel, changed);
@@ -97,7 +97,7 @@ public sealed class GoalTimelineUnitWriteSequenceTests
         CliPersistentStateRunner.RebaseCheckpointAfterDurableSave(kernel, result.SaveResult!);
         Assert.Empty(kernel.GetGoal(id).PendingTimeline);
         var stored = (await repository.LoadAsync()).GetGoal(id).Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
-        var logged = Read(writer, id);
+        var logged = GoalTimelineUnitWriteTestSupport.Read(writer, id);
         foreach (var entry in operatorEntries.Concat(expected))
         {
             Assert.Contains(entry, stored);
@@ -154,10 +154,4 @@ public sealed class GoalTimelineUnitWriteSequenceTests
                 kernel.RecordAcceptanceFailure(candidate.Id, checks, branch, main, attribution, attestation),
             (target, reason) => kernel.RouteRecordedAcceptanceFailure(target, reason), [new AcceptanceTrxFailure("Inventory.Import.Tests.Apply", "Failed", "red", null)]);
     }
-
-    internal static GoalLifecycleEventWriter Writer(GoalTaskHistoryTestFixture fixture) =>
-        new(Path.Combine(Path.GetDirectoryName(fixture.DatabasePath)!, "goal-events"));
-
-    internal static StateLogLine[] Read(GoalLifecycleEventWriter writer, GoalId id) =>
-        File.ReadLines(writer.EventFilePath(id)).Select(StateLogDivergenceComparer.ParseLine).OfType<StateLogLine>().ToArray();
 }
