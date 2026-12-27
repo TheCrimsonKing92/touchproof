@@ -30,6 +30,7 @@ public abstract class CliGoalParkTestSupport : CliGoalUnparkTestSupport
         }
 
         await repository.SaveAsync(kernel);
+        File.Delete(EventPath(workspace, goal.Id));
         return new ParkSeed(workspace, repository, goal.Id, tasks.Select(task => task.Id).ToArray());
     }
 

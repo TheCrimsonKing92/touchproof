@@ -53,6 +53,8 @@ public sealed class GoalLifecycleEventWriterTests
             var goal = kernel.CreateGoal(
                 "Event stream goal",
                 [new TaskSpec(TaskId.New(), "Implement event stream", AgentRole.Developer)]);
+            var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
             kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
             var task = goal.Tasks[0];
             kernel.RecordTaskDispatch(
@@ -71,12 +73,14 @@ public sealed class GoalLifecycleEventWriterTests
                     DateTimeOffset.UtcNow,
                     WorkerResultPresent: true));
             kernel.CompleteGoal(goal.Id, "verified");
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
             writer.AppendGoalLanded(goal.Id, LandingExecutor.IntegrationBranchName, GoalWorktrees.BranchName(goal.Id));
             kernel.RequestHumanInput(
                 goal.Id,
                 task.Id,
                 "Record prospective acceptance evidence.",
                 kind: HumanWaitKind.ProspectiveAcceptanceEvidence);
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
 
             var path = Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{goal.Id.Value}.jsonl");
             var lines = File.ReadAllLines(path);
@@ -206,7 +210,7 @@ public sealed class GoalLifecycleEventWriterTests
         {
             InitializeRepository(root);
             var workspace = OrchestratorWorkspace.ForDirectory(root);
-            _ = CreateMigratedStateRepository(workspace.SqliteStatePath);
+            var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
             var kernel = new AgentOrchestratorKernel();
             kernel.SetEventWriter(writer);
@@ -271,6 +275,7 @@ public sealed class GoalLifecycleEventWriterTests
                 WorkerProfileCatalog.Default());
 
             var escalation = driver.AdvanceOnce(escalatedGoal, ConductorAutonomyPolicy.Manual);
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
 
             Xunit.Assert.IsType<ConductorAdvanceOutcome.Escalated>(escalation.Outcome);
             Xunit.Assert.Contains("GoalEscalated", EventTypes(workspace, escalatedGoal.Id));

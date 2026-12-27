@@ -507,9 +507,10 @@ public sealed class TaskTextViewCharacterizationTests
 
         internal void AssertPredictionThenAnswer(HumanInputRequest request, HumanInputAnswerEffect effect, WorkTaskStatus status)
         {
-            Kernel.SetEventWriter(new GoalLifecycleEventWriter(_root.FullName, Clock,
+            var workspace = OrchestratorWorkspace.ForDirectory(_root.FullName);
+            Kernel.SetEventWriter(new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, Clock,
                 sessionRetentionOptions: DispatchProviderSessionRetentionOptions.Default));
-            var eventFile = Path.Combine(_root.FullName, $"{_goalId.Value}.jsonl");
+            var eventFile = Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{_goalId.Value}.jsonl");
             var before = JsonSerializer.Serialize(Kernel.ExportSnapshot());
             var timelineBefore = Goal.Timeline.ToArray();
             var predicted = Kernel.PredictHumanInputAnswerOutcome(request.Id);
@@ -521,6 +522,8 @@ public sealed class TaskTextViewCharacterizationTests
 
             var beforeStatus = Task.Status;
             var output = CaptureLines(() => Answer(request));
+            InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath)
+                .SaveAsync(Kernel).GetAwaiter().GetResult();
             var goalLines = CaptureLines(() => GoalTextView.PrintGoal(Goal));
             if (request.TaskId is null)
                 Assert.Equal(goalLines, output);

@@ -243,6 +243,8 @@ public sealed class StateLogDivergenceCheckRunnerTests
                 _ = StateDbMigrations.EnsureUpToDate(fixture.Workspace.SqliteStatePath);
                 var kernel = new AgentOrchestratorKernel(new FixtureClock(fixture));
                 kernel.SetEventWriter(fixture.Writer);
+                var repository = new SqliteOrchestratorStateRepository(fixture.Workspace.SqliteStatePath);
+                var seedLog = Path.Combine(fixture.Root, "seed.jsonl");
                 fixture.CleanGoal = kernel.CreateGoal("Clean fixture");
                 if (!cleanOnly)
                 {
@@ -251,9 +253,13 @@ public sealed class StateLogDivergenceCheckRunnerTests
                     fixture.Writer.AppendTimelineEvent(new(fixture.LostGoal.Id, null, ProgressKind.TaskRetried,
                         "finding evidence-on-demand", fixture.Now));
                     kernel.SetEventWriter(NullGoalLifecycleEventWriter.Instance);
+                    await repository.SaveAsync(kernel);
+                    File.Move(fixture.LogPath(fixture.StoredGoal), seedLog);
                     kernel.RecordGoalPolicyDecision(fixture.StoredGoal.Id, "stored-only decision");
                 }
-                await new SqliteOrchestratorStateRepository(fixture.Workspace.SqliteStatePath).SaveAsync(kernel);
+                await repository.SaveAsync(kernel);
+                if (!cleanOnly)
+                    File.Move(seedLog, fixture.LogPath(fixture.StoredGoal), overwrite: true);
                 // End the fixture's WAL activity before byte-equality probes. The connection is
                 // private and unpooled; never clear pools owned by other parallel tests.
                 await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
