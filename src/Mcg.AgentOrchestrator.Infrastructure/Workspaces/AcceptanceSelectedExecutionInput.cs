@@ -8,5 +8,4 @@ internal sealed record AcceptanceSelectedExecutionInput(ReverseDependencyTestSel
     Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>>? ProjectClasses = null,
     IReadOnlyList<AssemblyScanningGuardTestClasses.SelectionReason>? AssemblyScanReasons = null,
     IReadOnlyList<ImpactReplayChangedSupportFileSummary>? SupportSelections = null,
-    IReadOnlyDictionary<string, IReadOnlyList<string>>? SupportProjectClasses = null,
-    UnprovenCoverageWideningEvidence? UnprovenCoverageWidening = null);
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? SupportProjectClasses = null);

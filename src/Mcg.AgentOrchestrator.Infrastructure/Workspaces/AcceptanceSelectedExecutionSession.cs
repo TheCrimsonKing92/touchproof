@@ -242,7 +242,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
                         .Select(lane => lane.Name).ToArray(), input.GuardClasses,
                     obligationSelectors ?? input.ObligationSelectors, Inventories, projectReachAvailable, SelectableInventories,
                     wholeChangedTestProjects, input.AssemblyScanReasons, input.SupportSelections, input.SupportProjectClasses,
-                    costInputs, input.UnprovenCoverageWidening);
+                    costInputs);
                 IReadOnlyList<AcceptanceTestClassDescriptor> ReadProject(string project)
                 {
                     try { return input.ProjectClasses?.Invoke(project) ?? []; }
@@ -645,7 +645,6 @@ internal sealed class AcceptanceSelectedExecutionSession(
             SelectedLanePredictions = _plan?.SelectedLanePredictions is { Count: > 0 } predictions ? predictions : null,
             WholeProjectCoverage = _plan?.WholeProjectCoverage is { Count: > 0 } covered ? covered : null,
             AssemblyScanReasons = _plan?.AssemblyScanReasons is { Count: > 0 } reasons ? reasons : null,
-            UnprovenCoverageWidening = _plan?.UnprovenCoverageWidening,
             SupportSelections = _plan?.SupportSelections is { Count: > 0 } support ? support : null
         };
         return observation with { SelectedExecution = record };
