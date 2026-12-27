@@ -314,6 +314,13 @@ internal sealed partial class ConductorDriver
                 telemetryCandidateSha, redReceipt,
                 new(requestingTask.Id, batchCandidateSha, findingRoundFingerprint, batchBasisIdentity),
                 _recordFindingEvidenceOutcome, _recordFindingEvidenceRequest);
+        if (FindingCandidateRedPrecedence.TryRoute(this, goal, requestingTask, groups, telemetryCandidateSha,
+                findingRoundFingerprint, revisions, SupersedeRemaining) is { } priorRed)
+        {
+            sourceRepairSelected = false;
+            decision = priorRed;
+            return true;
+        }
         var plan = FindingRoundBatchSchedule.PlanRequests(goal, requestingTask, groups, telemetryCandidateSha,
             findingRoundFingerprint, executionBasisIdentity, repositoryTarget is not null);
         FindingRoundBatchCoordinator.RecordSettledPlan(this, goal, requestingTask, batchCandidateSha,
@@ -402,14 +409,8 @@ internal sealed partial class ConductorDriver
             _focusedEvidenceAttemptCoordinator, goal, runnable.Request, candidateSha!, requestContext,
             out var evidence, out var evidenceAttempt);
         if (!restoredBaselineCandidate && !TryReconcileFocusedEvidenceAttempt(
-                goal,
-                policy,
-                runnable.Request,
-                candidateSha!,
-                "finding-requested",
-                requestContext,
-                out evidence,
-                out evidenceAttempt,
+                goal, policy, runnable.Request, candidateSha!, "finding-requested", requestContext,
+                out evidence, out evidenceAttempt,
                 out decision, out var attemptKind, existingAttempt: null, deferRoundReconciliation: true))
         {
             decision = FindingRoundBatchCoordinator.ObserveUnfinishedExecution(this, goal, requestingTask, runnable,
@@ -602,10 +603,7 @@ internal sealed partial class ConductorDriver
     internal static string BuildFindingEvidenceIdentity(FindingEvidenceRequest request) =>
         FindingEvidenceExecutionClassifier.BuildRequestIdentity(request);
 
-    internal static string CreateFindingEvidenceReceiptId(
-        string candidateSha,
-        string findingRoundFingerprint,
-        string identity) =>
+    internal static string CreateFindingEvidenceReceiptId(string candidateSha, string findingRoundFingerprint, string identity) =>
         "finding-evidence-" + Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes($"{candidateSha}:{findingRoundFingerprint}:{identity}")))[..24];
 
