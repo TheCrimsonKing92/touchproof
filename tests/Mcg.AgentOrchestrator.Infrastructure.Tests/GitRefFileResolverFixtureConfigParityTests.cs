@@ -83,7 +83,7 @@ public sealed class GitRefFileResolverFixtureConfigParityTests(
 
         internal string[] Oracle()
         {
-            var result = GitCli.Run(Repo, ["rev-parse", .. Revisions]);
+            var result = GitCli.RunDirect(Repo, ["rev-parse", .. Revisions]);
             Assert.True(result.Succeeded, result.Error);
             var ids = result.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
             Assert.Equal(Revisions.Length, ids.Length);

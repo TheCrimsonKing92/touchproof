@@ -22,7 +22,7 @@ public sealed class LandingExecutorRefFileResolutionTests
 
         foreach (var branch in new[] { "loose", "packed", "missing", "HEAD", "refs/heads/loose" })
         {
-            var expected = GitCli.Run(repo, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}");
+            var expected = GitCli.RunDirect(repo, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}");
             Assert.True(GitRefFileResolver.TryResolve(repo, $"refs/heads/{branch}", out _) ||
                 GitRevisionReader.TryConfirmBranchAbsent(repo, branch));
             using var runner = LandingExecutor.UseGitRunner((_, _) =>
@@ -33,7 +33,7 @@ public sealed class LandingExecutorRefFileResolutionTests
 
         foreach (var reference in new[] { "HEAD", "loose", "refs/heads/loose", "refs/heads/packed" })
         {
-            var expected = GitCli.Run(repo, "rev-parse", reference);
+            var expected = GitCli.RunDirect(repo, "rev-parse", reference);
             Assert.True(expected.Succeeded, expected.Error);
             Assert.True(GitRefFileResolver.TryResolve(repo, reference, out _));
             using var runner = LandingExecutor.UseGitRunner((_, _) =>
@@ -66,7 +66,7 @@ public sealed class LandingExecutorRefFileResolutionTests
             Assert.False(GitRefFileResolver.TryResolve(repo, $"refs/heads/{branch}", out _));
             Assert.False(GitRevisionReader.TryConfirmBranchAbsent(repo, branch));
             string[] arguments = ["rev-parse", "--verify", "--quiet", $"refs/heads/{branch}"];
-            var expected = GitCli.Run(repo, arguments);
+            var expected = GitCli.RunDirect(repo, arguments);
             Assert.True(expected.Succeeded, expected.Error);
             calls.Clear();
             Assert.Equal(expected.Output.Trim(), TryResolveBranch(repo, branch));
@@ -79,7 +79,7 @@ public sealed class LandingExecutorRefFileResolutionTests
         foreach (var reference in new[] { "refs/heads/locked", "fixture-main", "unknown-reference" })
         {
             Assert.False(GitRefFileResolver.TryResolve(repo, reference, out _));
-            var expected = GitCli.Run(repo, "rev-parse", reference);
+            var expected = GitCli.RunDirect(repo, "rev-parse", reference);
             calls.Clear();
             if (expected.Succeeded)
                 Assert.Equal(expected.Output.Trim(), ResolveRef(repo, reference));
