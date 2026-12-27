@@ -272,7 +272,7 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
         Assert.Contains($"failing_tests={PartialFailure}", retry.Message, StringComparison.Ordinal);
         Assert.Contains(FindingRoundBatchAccounting.Read(goal, round), entry =>
             entry.Kind == "superseded" && entry.ReceiptId == receipt.ReceiptId && entry.FindingIds.Contains("partial-red-coverage"));
-        var pending = Assert.Single(tester.LastVerification!.MergedReviewFindings!, item => item.StableId == "partial-red-coverage");
+        var pending = Assert.Single(tester.VerificationHistory.Last().MergedReviewFindings!, item => item.StableId == "partial-red-coverage");
         Assert.Equal(ReviewFindingState.Open, pending.State);
         var outcome = Assert.IsType<FindingEvidenceOutcome>(pending.EvidenceOutcome);
         Assert.Equal(receipt.ReceiptId, outcome.ReceiptId);
