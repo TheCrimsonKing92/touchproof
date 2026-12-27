@@ -303,6 +303,16 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
     public void CandidateRedAtDifferentCandidateShaKeepsFocusedLaunch() =>
         AssertFocusedLaunch(FindingCategory.TestEvidence, "def5678");
 
+    [Xunit.Fact]
+    public void DeveloperPassAfterCandidateRedAtSameShaKeepsFocusedLaunch()
+    {
+        var (driver, goal, _, _, receipt, runs, retries) = ReopenPartialRed(answerRed: true);
+        driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+        Assert.Equal(2, runs.Count);
+        Assert.Contains("GoalAcceptanceVerifierTests", runs[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(retries, retry => retry.Message.Contains(receipt.ReceiptId, StringComparison.Ordinal));
+    }
+
     private void AssertFocusedLaunch(FindingCategory category, string sha)
     {
         var (driver, goal, _, _, receipt, runs, retries) = ReopenPartialRed(category, sha);
@@ -338,7 +348,8 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
 
     private (ConductorDriver Driver, Goal Goal, TaskSpec Tester, TaskSpec Developer,
         FindingEvidenceReceipt Receipt, List<string> Runs, List<(TaskId Target, string Message)> Retries)
-        ReopenPartialRed(FindingCategory category = FindingCategory.TestEvidence, string nextSha = "abc1234")
+        ReopenPartialRed(FindingCategory category = FindingCategory.TestEvidence, string nextSha = "abc1234",
+            bool answerRed = false)
     {
         var candidateSha = "abc1234";
         var (kernel, goal) = SoftwareGoal();
@@ -382,8 +393,17 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
             executionDirectory: InfrastructureTestSupport.FindRepositoryRoot());
 
         RecordTesterEvidenceOnlyFinding(kernel, goal, tester, finding);
-        driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
-        PassVerification(kernel, goal, developer, hasCommittedChanges: false);
+        if (answerRed)
+        {
+            driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+            PassVerification(kernel, goal, developer, hasCommittedChanges: false);
+        }
+        else
+        {
+            // Reopen the Tester before the conductor applies the Developer retry.
+            Assert.True(driver.TryBuildFindingEvidenceRequest(goal, tester, ConductorAutonomyPolicy.Permissive, out var decision));
+            Assert.Equal(FailedGoalFindingObservationKind.FindingActionableRed, decision.Kind);
+        }
         var receipt = Assert.Single(tester.VerificationHistory.SelectMany(record => record.FindingEvidenceReceipts ?? [])
             .DistinctBy(item => item.ReceiptId));
         Assert.True(FindingEvidenceCandidateAttribution.IsCandidateOnlyRed(candidateSha, receipt.Arms!, out _));

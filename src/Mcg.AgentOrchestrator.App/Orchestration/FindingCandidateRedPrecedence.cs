@@ -13,9 +13,15 @@ internal static class FindingCandidateRedPrecedence
         if (!ConductorGitRevisionReader.IsValid(candidateSha)) return null;
 
         // Current-round replay owns its execution accounting and source-repair witness.
-        var receipts = task.VerificationHistory.Reverse()
-            .SelectMany(record => record.FindingEvidenceReceipts ?? [])
-            .DistinctBy(receipt => receipt.ReceiptId);
+        var developer = ConductorDriver.FindUpstreamDeveloperTask(goal, task);
+        var lastPass = developer?.VerificationHistory.LastOrDefault(record => record.Succeeded);
+        // Replaying a receipt in a later verification does not reopen an answered red.
+        var receipts = task.VerificationHistory
+            .SelectMany(record => record.FindingEvidenceReceipts ?? [], (record, receipt) => (record, receipt))
+            .DistinctBy(pair => pair.receipt.ReceiptId)
+            .Where(pair => lastPass is null || lastPass.CompletedAt <= pair.record.CompletedAt)
+            .Select(pair => pair.receipt)
+            .Reverse();
         foreach (var receipt in receipts)
         {
             if (receipt is not { Accepted: true, Passed: false, Arms: { } arms } ||
