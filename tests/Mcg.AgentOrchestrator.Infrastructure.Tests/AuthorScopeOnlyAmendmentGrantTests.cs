@@ -46,6 +46,7 @@ public sealed class AuthorScopeOnlyAmendmentGrantTests
             Assert.Contains(new PolicyDecisionFact("citationSource", "requester"), decision.Facts);
             Assert.Contains(new PolicyDecisionFact("placement", "exists-at-base"), decision.Facts);
             Assert.Contains(new PolicyDecisionFact("metadata", "clear"), decision.Facts);
+            Assert.DoesNotContain(decision.Facts, fact => fact.Name is "criterionIndex" or "criterionBefore" or "criterionAfter");
         }
     }
 
