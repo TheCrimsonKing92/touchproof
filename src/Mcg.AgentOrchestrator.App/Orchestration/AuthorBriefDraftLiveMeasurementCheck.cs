@@ -96,14 +96,26 @@ internal static class AuthorBriefDraftLiveMeasurementCheck
         if (!command.Success)
             return false;
         var prose = Regex.Replace(body, @"`[^`]* [^`]*`|--[\w-]+=\S+", " ");
-        if (!NumericBar.IsMatch(prose))
-            return false;
-
-        // Require a measurement term shared with the counted sentence, including CLI subcommands.
-        return counts.Any(sentence => Regex.Matches(sentence, @"\b[a-z]{3,}\b", Options)
-            .Any(match => IsMeasurementTerm(match.Value) &&
-                Regex.IsMatch(body, $@"\b{match.Value.TrimEnd('s')}s?\b", Options)));
+        var bars = Regex.Split(prose, @"(?<=[.!?;]) +").Where(part => NumericBar.IsMatch(part)).ToArray();
+        return bars.Length > 0 && counts.Any(sentence => AddressesMeasurement(sentence, command.Value, bars));
     }
+
+    private static bool AddressesMeasurement(string sentence, string command, string[] bars)
+    {
+        // A sampling unit in "for the last 30 landings" identifies no measurement.
+        var terms = Regex.Matches(sentence, @"\b[a-z]{3,}\b", Options)
+            .Select(match => match.Value).Where(IsMeasurementTerm).ToArray();
+        var subjects = terms.Where(term => !Regex.IsMatch(term, "^" + Unit, Options)).ToArray();
+        var barTerms = subjects.Length > 0 ? subjects : terms;
+        var commandTerms = barTerms.Where(term => !term.Equals("unknown", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (commandTerms.Length == 0)
+            commandTerms = terms;
+        return commandTerms.Any(term => Mentions(command, term)) &&
+            bars.Any(bar => barTerms.Any(term => Mentions(bar, term)));
+    }
+
+    private static bool Mentions(string text, string term) =>
+        Regex.IsMatch(text, $@"\b{term.TrimEnd('s', 'S')}s?\b", Options);
 
     private static bool IsMeasurementTerm(string word) => word.ToLowerInvariant() is not
         ("the" or "for" or "and" or "any" or "recent" or "per" or "last" or "with" or "about" or

@@ -54,6 +54,9 @@ public sealed class AuthorBriefDraftLiveMeasurementCheckTests
     [InlineData("6. Run `report fixtures`. Unknown count = 0.")]
     [InlineData("6. Run a live check. Unknown count = 0.")]
     [InlineData("6. Run `queue depth --live`. Queue depth = 0.")]
+    [InlineData("6. Run `queue depth --live` for the last 30 landings. Queue depth = 0.")]
+    [InlineData("6. Run `queue depth --live`. Unknown count = 0.")]
+    [InlineData("6. Run `gate-stats landings --live`. Queue depth = 0.")]
     [InlineData("6. Run `gate-stats landings --live --last 30`.\n7. Unknown count = 0.")]
     [InlineData("- Run `gate-stats landings --live`. Unknown count = 0.")]
     public void Run_IncompleteOrUnnumberedInstruction_Fails(string instruction) =>
