@@ -82,7 +82,7 @@ public sealed class CliGoalStopAliasTerminationParityTests : CliGoalStopAliasTes
                     Xunit.Assert.Equal(expected, result.Output);
                     var eventPath = EventPath(seed.Workspace, seed.GoalId);
                     Xunit.Assert.True(File.Exists(eventPath));
-                    var timeline = stored.Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+                    var timeline = (await seed.Repository.LoadAsync()).GetGoal(seed.GoalId).Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
                     var logged = File.ReadLines(eventPath)
                         .Select(StateLogDivergenceComparer.ParseLine).OfType<StateLogLine>().ToArray();
                     Xunit.Assert.Empty(StateLogDivergenceComparer.Compare(timeline, logged).Items);
