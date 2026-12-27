@@ -93,9 +93,9 @@ internal static partial class CliCommandHandlers
         var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(
             parts, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
         var intentId = Guid.NewGuid().ToString("N");
-        var payload = new AnswerOperatorIntentPayload(target.Kind, target.Id, goal!.Id.Value, answer,
-            attribution.ActorKind, AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"),
-            route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping, Verdict: verdict, ScopeGrantAllListed: allListed, SupersedeReason: reason);
+        var payload = new AnswerOperatorIntentPayload(target.Kind, target.Id, goal!.Id.Value, answer, attribution.ActorKind,
+            AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"), route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping,
+            Verdict: verdict, ScopeGrantAllListed: allListed, SupersedeReason: reason, WorkingDirectory: route is null ? null : context.Workspace.RootDirectory);
         var intent = new OperatorIntentRecord(
             intentId, GetFlagValue(parts, "--idempotency-key") ?? intentId,
             OperatorIntentVerbs.Answer, goal.Id.Value, TaskId: null,
