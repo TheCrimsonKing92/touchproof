@@ -23,6 +23,9 @@ internal static class ConductorAuthorPrompt
         or changes what the criterion proves. Never apply the fallback text.
         Quote each difference and the clause (a), (b) or (c) it falls under in the answer text.
         Use the shown citations as evidence. For ask-owner, quote the differences or eligibility reasons that require the owner.
+        To recommend a fallback or withhold approval, quote the offending text from the main proposal (the proposed criterion text) and explain the defect.
+        If you cannot quote a defect, apply the main proposal only if every file is eligible and every difference satisfies (a), (b) or (c) and passes all checks above.
+        When a defined condition fails, put exactly one matching label (`bar-not-kept`, `path-ineligible` or `unnamed-reversed-expectation`) next to the quoted difference in question.
         """;
     internal const string WorkerFileRequestGrant = "Answer normally when the question can be resolved within Scope. To add the file the worker requested, use the eligibility result shown. When it confirms one eligible file, answer with `scope-add: <request purpose>` and use the shown citation as evidence. If adding the requested file requires the owner, return ask-owner and quote the rejection reasons.";
     internal const string PlannerPrerequisiteEvidence = """
@@ -55,9 +58,16 @@ internal static class ConductorAuthorPrompt
         Step 3. If it crosses no boundary or limit and readable evidence supports it, return kind answer applying the recommendation.
         Name the limit it respects in text and cite the supporting source lines or recorded runtime files in evidenceReferences.
         If a requested source is missing, name it and apply only a fallback that meets the same checks. Make no unsupported claims.
+        Before recommending a fallback or withholding approval, quote the offending text from the main proposal and explain the defect.
+        If you cannot quote a defect, apply the main proposal only if it meets the same checks and all question-specific rules.
         Step 4. Otherwise return ask-owner with the proposal from Step 1 in the recommendation field.
         In question, quote the recommendation line that crosses the boundary or limit and name that boundary or limit.
         If evidence is insufficient, quote the unsupported recommendation line and identify the missing support.
+        For a Planner amendment or worker scope request, when one or more of these conditions fail, state exactly one matching label in question and quote the supporting defect.
+        Use `bar-not-kept` when the changed criterion weakens the bar, removes a negative control or assigns evidence to a weaker role.
+        Use `path-ineligible` when an added path is protected or lacks a resolvable citation.
+        Use `unnamed-reversed-expectation` when a committed test expectation is reversed without naming the test and the goal's stated purpose.
+        If none applies, still escalate as required without a label.
         """;
     internal const string CiteStandingRuling = "Follow the applicable standing ruling ahead of conflicting precedent guidance and cite its ruling id in your answer. If the decisions agree after trimming, cite the first ruling.";
     internal const string EscalateConflictingRulings = "If the covering standing rulings disagree after trimming their decision texts, return ask-owner and name the conflicting ruling ids.";
