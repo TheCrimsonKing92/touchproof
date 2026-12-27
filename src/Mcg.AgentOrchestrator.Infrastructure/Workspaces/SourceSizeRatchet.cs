@@ -168,7 +168,7 @@ internal static class SourceSizeRatchet
             // Goal f608f29b: two admission call-site lines; probe/cache/hold logic lives in EnvironmentContractGate.
             // Goal 5a07b0d6 retains three orchestration lines carrying reattached receipt ids to the
             // closure-first route; the reused-green branch owns this delivery handoff, not receipt selection.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.FindingEvidenceRequests.cs", 635),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.FindingEvidenceRequests.cs", 633),
             // Goal bc361051: attach producer-owned failure facts at the existing escalation outcome seam.
             // Goal ed4b8637 checks the inventory execution hold before automated recovery (+3 lines).
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.FailedGoalRecovery.cs", 313),
@@ -599,7 +599,7 @@ internal static class SourceSizeRatchet
             // Goal 2cf85ceb: one property wires the separately owned Planner amendment hold attention.
             // Goal e41dbcbb places the integration lease and the later read-only head check at the admission and attempt boundaries.
             // Goal 92222bb6 adds 41 lines for receipt observation and dispatch hold wiring in existing partials.
-            new SourceClassCeiling("ConductorDriver", 11590, 64),
+            new SourceClassCeiling("ConductorDriver", 11588, 64),
             // Goal b7c2f833: epic-at-creation validation and post-commit inheritance call sites
             // require handler glue; resolution/assignment remain in the separate EpicAtCreation type.
             // Measured 12223 total lines across the existing 30 partial files after integrating main; no extra headroom.
