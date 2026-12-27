@@ -283,6 +283,85 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
         Assert.Equal(CliCommandHelp.GateStatsUsage, Assert.Throws<ArgumentException>(() => Run(IsolatedSources(), flags)).Message);
     }
 
+    [Fact]
+    public void Landings_DerivesGateJobCpuAndProcessesFromGateOwnerSamplesWhenSummaryHasNoJobCounters()
+    {
+        var sources = IsolatedSources();
+        SeedGateWindow(sources, "g", 2, new { });
+        var store = new HostAttributionStore(HostAttributionStore.Beside(sources.HostSamplesPath));
+        AppendGateOwner(store, Filed.AddSeconds(109), 9000, 100);
+        AppendGateOwner(store, Filed.AddSeconds(110), 4000, 3);
+        AppendGateOwner(store, Filed.AddSeconds(120), 2000, 5);
+        AppendGateOwner(store, Filed.AddSeconds(121), 9000, 100);
+
+        using var report = JsonDocument.Parse(Run(sources, ["--json"]));
+        var landing = Assert.Single(report.RootElement.GetProperty("landings").EnumerateArray());
+        AssertJson(Gate(1, 30, 8), landing.GetProperty("gates").GetProperty("passed"));
+        var fleet = report.RootElement.GetProperty("fleet");
+        AssertJson(Stat(30, 30, 30), fleet.GetProperty("gates.passed.jobCpuSeconds"));
+        AssertJson(Stat(8, 8, 8), fleet.GetProperty("gates.passed.processesCreated"));
+    }
+
+    [Fact]
+    public void Landings_PrefersSummaryJobCountersAndReportsUnknownWithoutUsableGateOwnerSamples()
+    {
+        var sources = IsolatedSources();
+        SeedGateWindow(sources, "summary", 2, new
+        {
+            userTimeTicks = Peak(2 * TimeSpan.TicksPerSecond),
+            kernelTimeTicks = Peak(3 * TimeSpan.TicksPerSecond),
+            processesCreated = Peak(4)
+        });
+        SeedGateWindow(sources, "empty", 3, new { });
+        SeedGateWindow(sources, "missing-cpu", 4, new { });
+        SeedGateWindow(sources, "missing-processes", 5, new { });
+        SeedGateWindow(sources, "partial", 6, new { processesCreated = Peak(7) });
+        var store = new HostAttributionStore(HostAttributionStore.Beside(sources.HostSamplesPath));
+        AppendGateOwner(store, Filed.AddMinutes(2), 4000, 30);
+        AppendGateOwner(store, Filed.AddMinutes(4).AddSeconds(-5), 1000, 2);
+        AppendGateOwner(store, Filed.AddMinutes(4), null, 3);
+        AppendGateOwner(store, Filed.AddMinutes(5), 0, null);
+        AppendGateOwner(store, Filed.AddMinutes(6), 4000, 30);
+
+        using var report = JsonDocument.Parse(Run(sources, ["--json"]));
+        var passed = report.RootElement.GetProperty("landings").EnumerateArray()
+            .ToDictionary(row => row.GetProperty("goalId").GetString()!, row => row.GetProperty("gates").GetProperty("passed"));
+        AssertJson(Gate(1, 5, 4), passed["summary"]);
+        AssertJson(Measure(null, 1), passed["empty"].GetProperty("jobCpuSeconds"));
+        AssertJson(Measure(null, 1), passed["empty"].GetProperty("processesCreated"));
+        AssertJson(Measure(null, 1), passed["missing-cpu"].GetProperty("jobCpuSeconds"));
+        AssertJson(Measure(5, 0), passed["missing-cpu"].GetProperty("processesCreated"));
+        AssertJson(Measure(0, 0), passed["missing-processes"].GetProperty("jobCpuSeconds"));
+        AssertJson(Measure(null, 1), passed["missing-processes"].GetProperty("processesCreated"));
+        AssertJson(Measure(null, 1), passed["partial"].GetProperty("jobCpuSeconds"));
+        AssertJson(Measure(7, 0), passed["partial"].GetProperty("processesCreated"));
+    }
+
+    private static void SeedGateWindow(GateLandingsSources sources, string goal, int minute, object resources)
+    {
+        WriteEvents(sources, goal, Event(goal, "GoalCreated", 0, 0), Event(goal, "GoalLanded", minute, 1));
+        WriteSolo(sources, goal, goal, SoloOutcome.Passed, minute - 1);
+        var end = Filed.AddMinutes(minute);
+        Directory.CreateDirectory(Path.GetDirectoryName(sources.HostSamplesPath)!);
+        File.AppendAllLines(sources.HostSamplesPath, new[]
+        {
+            JsonSerializer.Serialize(new { kind = "sample", version = 1, attemptKey = goal, observedAt = end.AddSeconds(-10) }),
+            JsonSerializer.Serialize(new { kind = "sample", version = 1, attemptKey = goal, observedAt = end }),
+            JsonSerializer.Serialize(new
+            {
+                kind = "summary", version = 1, gateAttemptId = goal, attemptKey = goal, outcome = "completed",
+                observedAt = end, sampleCount = 2, launchesPerSecond = 0, resources
+            })
+        });
+    }
+
+    private static void AppendGateOwner(HostAttributionStore store, DateTimeOffset at, ulong? millicores, ulong? processes)
+    {
+        var owners = HostAttributionSample.OwnerNames.ToDictionary(name => name, _ => HostAttributionMeters.Zero);
+        owners[HostAttributionSample.Gate] = new(millicores, 0, processes, 0, 0);
+        store.Append(new(at, 17, true, new(16000, 0, null, 0, 0), owners));
+    }
+
     private static void SeedTwoLandings(GateLandingsSources sources)
     {
         WriteEvents(sources, "a", Event("a", "GoalCreated", 0, 0), Event("a", "GoalCreated", 1, 1),
