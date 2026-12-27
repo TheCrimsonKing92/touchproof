@@ -19,10 +19,9 @@ public sealed class ImpactReplayShippingFollowMeasurementTests
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, gate.Selection.Outcome);
         Assert.Contains(gate.Classes, item => item.FullName == "ConsumerOnlyTests");
         Assert.Contains(gate.Classes, item => item.FullName == "ThirdHopTests");
-        // Goal 21a9a428 extends live selection to ThirdHopTests beyond Core's two-hop limit.
-        Assert.Equal(["ConsumerOnlyTests", "DirectTests", "ShippingConsumerTests", "ThirdHopTests"],
+        Assert.Equal(["ConsumerOnlyTests", "DirectTests", "ShippingConsumerTests"],
             gate.Selection.TestClassNames.Order(StringComparer.Ordinal));
-        Assert.Contains("ThirdHopTests", gate.Selection.TestClassNames);
+        Assert.DoesNotContain("ThirdHopTests", gate.Selection.TestClassNames);
         Assert.DoesNotContain("OtherTests", gate.Selection.TestClassNames);
 
         var disabled = ReverseDependencyTestImpactReader.Read(fixture.Root, [Fixture.Source],
@@ -47,9 +46,8 @@ public sealed class ImpactReplayShippingFollowMeasurementTests
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, gate.Selection.Outcome);
         Assert.True(recheck.Resolved, recheck.Reason);
         Assert.Contains("ConsumerOnlyTests", recheck.TestClasses);
-        // Goal 21a9a428 adds ThirdHopTests only to the gate, so include it when comparing the recheck.
         Assert.Equal(gate.Selection.TestClassNames.Order(StringComparer.Ordinal),
-            recheck.TestClasses.Append("ThirdHopTests").Order(StringComparer.Ordinal));
+            recheck.TestClasses.Order(StringComparer.Ordinal));
     }
 
     [Theory]

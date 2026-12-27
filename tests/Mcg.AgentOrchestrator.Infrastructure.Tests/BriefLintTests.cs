@@ -177,10 +177,55 @@ public sealed class BriefLintTests
         Xunit.Assert.Empty(BriefLint.Lint(""));
     }
 
+    private const string Criteria = "## Acceptance criteria\n1. Create a receipt.\n2. Check the receipt";
+    private const string NestedBrief = Criteria + ".\n  - Verify the name.\n\t* Verify the date.";
+
+    [Xunit.Fact]
+    public void NestedAcceptanceBulletsBlockDispatchPerLine()
+    {
+        var findings = BriefLint.Lint(NestedBrief);
+        Xunit.Assert.Equal(2, findings.Count);
+        Xunit.Assert.All(findings, finding =>
+        {
+            Xunit.Assert.Equal("nested-acceptance-bullet", finding.Kind);
+            Xunit.Assert.Equal(BriefLintSeverity.BlocksDispatch, finding.Severity);
+            Xunit.Assert.Contains("Flatten the sub-bullet into the criterion sentence", finding.Remedy);
+            Xunit.Assert.Contains("without an owner sentence", finding.Remedy);
+        });
+        Xunit.Assert.StartsWith("Matched \"- Verify the name.\"", findings[0].Message);
+        Xunit.Assert.StartsWith("Matched \"* Verify the date.\"", findings[1].Message);
+    }
+
+    [Xunit.Fact]
+    public void FlattenedAcceptanceBulletsDoNotReportNestedFinding()
+    {
+        Xunit.Assert.Empty(BriefLint.Lint(Criteria + " by verifying the name and date."));
+    }
+
+    [Xunit.Fact]
+    public void NestedAcceptanceBulletRuleIgnoresExemptAndOutOfScopeLines()
+    {
+        const string brief = "## Scope\n  - Before\n## Acceptance criteria\n- test-removal: Example.OldFact\n" +
+            "  1. Check the receipt\n    for the date.\n  -item\n  *\titem\n* Top level\n## Verification\n  * After";
+        Xunit.Assert.DoesNotContain(BriefLint.Lint(brief), finding => finding.Kind == "nested-acceptance-bullet");
+
+        var indented = brief.Replace("- test-removal:", "  - test-removal:");
+        var finding = Xunit.Assert.Single(BriefLint.Lint(indented), item => item.Kind == "nested-acceptance-bullet");
+        Xunit.Assert.StartsWith("Matched \"- test-removal: Example.OldFact\"", finding.Message);
+    }
+
+    [Xunit.Fact]
+    public void NestedAcceptanceBulletFindingsMatchUnderCrlf()
+    {
+        var findings = BriefLint.Lint(NestedBrief);
+        Xunit.Assert.Equal(2, findings.Count);
+        Xunit.Assert.Equal(findings, BriefLint.Lint(NestedBrief.Replace("\n", "\r\n")));
+    }
+
     [Xunit.Fact]
     public void RemovalDeclarationSuppressesAdvisory()
     {
-        Xunit.Assert.Empty(BriefLint.Lint("This removes three facts.\n## Acceptance criteria\n  - test-removal: Example.OldFact"));
+        Xunit.Assert.Empty(BriefLint.Lint("This removes three facts.\n## Acceptance criteria\n- test-removal: Example.OldFact"));
         Xunit.Assert.Single(BriefLint.Lint("This drops tests.\nMention test-removal: Example.OldFact in prose."));
     }
 

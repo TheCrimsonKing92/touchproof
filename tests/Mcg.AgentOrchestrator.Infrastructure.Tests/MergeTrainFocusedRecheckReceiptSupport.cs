@@ -4,11 +4,22 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
-public abstract class MergeTrainFocusedRecheckReceiptSupport : AcceptanceCohortWorkflowTests
+using Scenario = MergeTrainFocusedRecheckTests.Scenario;
+
+public abstract class MergeTrainFocusedRecheckReceiptSupport(MergeTrainFocusedRecheckSharedGreenTrain shared)
+    : AcceptanceCohortWorkflowTests, Xunit.IClassFixture<MergeTrainFocusedRecheckSharedGreenTrain>
 {
-    private protected static void AssertIncompleteOrMismatchedProofRefused(string defect)
+    internal Scenario? RowTrain { get; private set; }
+
+    private protected void WithSharedTrain(Action<Scenario> assert)
     {
-        MergeTrainFocusedRecheckTests.WithTrain("green", true, train =>
+        RowTrain = shared.Train;
+        assert(RowTrain);
+    }
+
+    private protected void AssertIncompleteOrMismatchedProofRefused(string defect)
+    {
+        WithSharedTrain(train =>
         {
             var receipt = train.Result.Receipt!;
             var proof = receipt.Recheck!;
@@ -21,7 +32,7 @@ public abstract class MergeTrainFocusedRecheckReceiptSupport : AcceptanceCohortW
                 case "red-reference": proof = proof with { RedReceiptId = "" }; break;
                 case "red-absent":
                 case "red-not-failed":
-                    database = Path.Combine(train.Repo, ".orchestrator", "refusal.db");
+                    database = CreateRefusalDatabasePath(train.Repo);
                     store = new MergeTrainAcceptanceStore(database);
                     if (defect == "red-not-failed")
                         store.SaveGateReceipt(train.Red with { Outcome = MergeTrainGateOutcome.InfrastructureFailure });
@@ -33,7 +44,7 @@ public abstract class MergeTrainFocusedRecheckReceiptSupport : AcceptanceCohortW
                 case "red-check-unexplained":
                 case "red-check-name":
                 case "red-check-identity":
-                    database = Path.Combine(train.Repo, ".orchestrator", "refusal.db");
+                    database = CreateRefusalDatabasePath(train.Repo);
                     store = new MergeTrainAcceptanceStore(database);
                     var recorded = Assert.Single(train.Red.FailedCheckEvidence!);
                     IReadOnlyList<MergeTrainFailedCheckEvidence>? coverage = defect switch
@@ -99,6 +110,13 @@ public abstract class MergeTrainFocusedRecheckReceiptSupport : AcceptanceCohortW
             Assert.All(train.Goals.Take(2), goal => Assert.Equal(GoalStatus.Verified, goal.Status));
             AssertNoPreparedLanding(database);
         });
+    }
+
+    private static string CreateRefusalDatabasePath(string repo)
+    {
+        // Gate evidence is keyed by receipt identity beside the database, so each row needs its own directory.
+        var directory = Directory.CreateDirectory(Path.Combine(repo, ".orchestrator", $"refusal-{Guid.NewGuid():N}"));
+        return Path.Combine(directory.FullName, "store.db");
     }
 
     private protected static string DatabasePath(string repo) => Path.Combine(repo, ".orchestrator", "merge-train-acceptance.db");

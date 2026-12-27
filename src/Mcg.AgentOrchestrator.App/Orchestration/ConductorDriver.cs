@@ -725,8 +725,7 @@ internal sealed partial class ConductorDriver
         _runAdvisorySemanticAcceptance = (_, _) => { };
 
         _integrateMainBeforeDeveloperDispatch = (_conflictIntegration = new ConductorConflictIntegration(kernel, dir, workspace.IntegrationBranch, RetryDeveloperWithAcceptedFeedback, new RatchetConflictDispatchIntegration(kernel, dir, workspace.IntegrationBranch, workspace.ConductEventsLogPath, projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, statePath: workspace.SqliteStatePath).IntegrateMainBeforeDeveloperDispatch, projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, statePath: workspace.SqliteStatePath)).IntegrateMainBeforeDeveloperDispatch;
-        _integrateMainBeforeReadOnlyDispatch = (goal, role) =>
-            IntegrateMainBeforeReadOnlyDispatch(dir, goal, role, workspace.IntegrationBranch);
+        _integrateMainBeforeReadOnlyDispatch = new FailedRoundCheckpointPreDispatch(kernel, dir, workspace.IntegrationBranch).IntegrateMainBeforeReadOnlyDispatch;
         _recordPreDispatchIntegrationReceipt = new PreDispatchIntegrationReceiptRecorder(kernel).Record;
         _rebaseOntoMain = goal => RatchetConflictDispatchIntegration.MergeMainBeforeLanding(kernel, dir, goal, CreateAdditiveConflictMergeOptions(kernel, goal, workspace.ConductEventsLogPath), workspace.IntegrationBranch);
         PreLandingMergeConflictProbe = goal => GoalWorktrees.ProbeAdditiveConflictMerge(dir, goal.Id, CreateAdditiveConflictMergeOptions(kernel, goal, workspace.ConductEventsLogPath).FrozenPaths, workspace.IntegrationBranch);

@@ -5,7 +5,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
 // Parallel-safe: receipt tampering and landing operate only on a scenario-owned repository.
-public sealed class MergeTrainFocusedRecheckAttemptRefusalTests : MergeTrainFocusedRecheckReceiptSupport
+public sealed class MergeTrainFocusedRecheckAttemptRefusalTests(MergeTrainFocusedRecheckSharedGreenTrain shared)
+    : MergeTrainFocusedRecheckReceiptSupport(shared)
 {
     [Theory]
     [InlineData("recheck-reference")]

@@ -8,14 +8,23 @@ internal sealed class FailedRoundCheckpointPreDispatch(
 {
     private readonly DispatchWorktreeCommitter _committer = committer ?? new();
 
-    internal DeveloperBranchIntegrationResult IntegrateMainBeforeDeveloperDispatch(Goal goal)
+    internal DeveloperBranchIntegrationResult IntegrateMainBeforeDeveloperDispatch(Goal goal) =>
+        IntegrateAfterCheckpoint(goal, AgentRole.Developer,
+            () => ConductorDriver.IntegrateMainBeforeDeveloperDispatch(executionDirectory, goal, integrationBranch));
+
+    internal DeveloperBranchIntegrationResult IntegrateMainBeforeReadOnlyDispatch(Goal goal, AgentRole role) =>
+        IntegrateAfterCheckpoint(goal, role,
+            () => ConductorDriver.IntegrateMainBeforeReadOnlyDispatch(executionDirectory, goal, role, integrationBranch));
+
+    private DeveloperBranchIntegrationResult IntegrateAfterCheckpoint(
+        Goal goal, AgentRole role, Func<DeveloperBranchIntegrationResult> integrate)
     {
-        var checkpoint = TryCheckpoint(goal);
+        var checkpoint = TryCheckpoint(goal, role);
         if (checkpoint is CheckpointResult.ScanDeadline deadline)
             return new(DeveloperBranchIntegrationStatus.Failed,
                 $"Could not inspect the failed-round checkpoint worktree ({deadline.Failure.Describe()}).", []);
 
-        var integration = ConductorDriver.IntegrateMainBeforeDeveloperDispatch(executionDirectory, goal, integrationBranch);
+        var integration = integrate();
         if (checkpoint is CheckpointResult.Declined declined &&
             integration.FailureCause is DeveloperBranchIntegrationFailureCause.DirtyWorktree
                 or DeveloperBranchIntegrationFailureCause.WorktreeStatusUnavailable)
@@ -28,19 +37,46 @@ internal sealed class FailedRoundCheckpointPreDispatch(
         return integration;
     }
 
-    private CheckpointResult TryCheckpoint(Goal goal)
+    private CheckpointResult TryCheckpoint(Goal goal, AgentRole role)
     {
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
         if (worktree is null || !GoalWorktreeLayout.IsExclusiveGoalWorktree(worktree, goal.Id))
             return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.NoReceipt);
-        var assigned = goal.Tasks.Where(task => task.RequiredRole == AgentRole.Developer &&
-            task.Status == WorkTaskStatus.Assigned).ToArray();
-        if (assigned.Length != 1 || assigned[0].DispatchHistory.Count == 0)
-            return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.NoReceipt);
-        var task = assigned[0];
+        var developers = goal.Tasks.Where(task => task.RequiredRole == AgentRole.Developer);
+        if (role == AgentRole.Developer)
+        {
+            var assigned = developers.Where(task => task.Status == WorkTaskStatus.Assigned).ToArray();
+            if (assigned.Length != 1)
+                return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.NoReceipt);
+            developers = assigned;
+        }
+
+        TaskSpec? match = null;
+        CheckpointResult refusal = new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.NoReceipt);
+        foreach (var candidate in developers)
+        {
+            if (candidate.DispatchHistory.Count == 0 ||
+                candidate.DispatchHistory[^1].FailedRoundCheckpointReceipt is null)
+                continue;
+            var validation = ValidateReceipt(goal, candidate, worktree);
+            if (validation is CheckpointResult.Declined)
+            {
+                refusal = validation;
+                continue;
+            }
+            if (validation is not CheckpointResult.Valid)
+                return validation;
+            if (match is not null)
+                return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.NoReceipt);
+            match = candidate;
+        }
+        return match is null ? refusal : CommitCheckpoint(goal, match, worktree);
+    }
+
+    private CheckpointResult ValidateReceipt(Goal goal, TaskSpec task, string worktree)
+    {
         var dispatch = task.DispatchHistory[^1];
-        if (dispatch.FailedRoundCheckpointReceipt is not { } receipt)
-            return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.NoReceipt);
+        var receipt = dispatch.FailedRoundCheckpointReceipt!;
         if (receipt.DispatchId != BackgroundDispatchRunner.BuildDispatchId(goal.Id, task.Id, dispatch) ||
             !string.Equals(Path.GetFullPath(dispatch.WorkingDirectory), Path.GetFullPath(worktree), PathComparison))
             return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.ReceiptForOtherDispatchOrDirectory);
@@ -60,6 +96,13 @@ internal sealed class FailedRoundCheckpointPreDispatch(
         if (receipt.DirtyPaths.Any(path => !IsContainedPath(worktree, path)))
             return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.PathOutsideWorktree);
 
+        return new CheckpointResult.Valid();
+    }
+
+    private CheckpointResult CommitCheckpoint(Goal goal, TaskSpec task, string worktree)
+    {
+        var dispatch = task.DispatchHistory[^1];
+        var receipt = dispatch.FailedRoundCheckpointReceipt!;
         // git commit includes the entire index. Refuse unrelated staged artifacts even when
         // the status inspection filtered them out of the commit-worthy path list.
         var staged = GitCli.Run(worktree, "diff", "--cached", "--name-only", "-z");
@@ -110,6 +153,7 @@ internal sealed class FailedRoundCheckpointPreDispatch(
 
     private abstract record CheckpointResult
     {
+        internal sealed record Valid : CheckpointResult;
         internal sealed record Clean : CheckpointResult;
         internal sealed record Committed : CheckpointResult;
         internal sealed record Declined(FailedRoundCheckpointDeclineCause Cause) : CheckpointResult;

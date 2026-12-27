@@ -79,6 +79,21 @@ public sealed class CliAuthorDraftBriefLintTests
     }
 
     [Fact]
+    public void Nested_acceptance_bullet_fails_author_draft_brief_lint_check()
+    {
+        using var fixture = new CliAuthorDraftCommandTests.Fixture();
+        const string criterion = "1. The receipt records the result. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+        var markdown = CliAuthorDraftCommandTests.ValidMarkdown.Replace(criterion, criterion + "\n  - Include the date.");
+
+        Assert.Equal(1, fixture.Run(Draft(markdown)));
+
+        using var receipt = fixture.Receipt();
+        Assert.Contains(receipt.RootElement.GetProperty("checks").EnumerateArray(), check =>
+            check.GetProperty("name").GetString() == "brief-lint:nested-acceptance-bullet" &&
+            !check.GetProperty("passed").GetBoolean());
+    }
+
+    [Fact]
     public void Lint_still_runs_when_deterministic_checks_fail()
     {
         using var fixture = new CliAuthorDraftCommandTests.Fixture();

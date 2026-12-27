@@ -77,6 +77,14 @@ public static partial class BriefLint
                 if (inAcceptanceCriteria)
                     acceptanceCriteriaOffset ??= lineOffset;
             }
+            else if (inAcceptanceCriteria && trimmed.Length < line.Length &&
+                     (trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.StartsWith("* ", StringComparison.Ordinal)))
+            {
+                Add("nested-acceptance-bullet", BriefLintSeverity.BlocksDispatch,
+                    lineOffset + line.Length - trimmed.Length, trimmed.TrimEnd().Length,
+                    "Flatten the sub-bullet into the criterion sentence. Each bullet may be read as a separate criterion without an owner sentence.",
+                    deduplicate: false);
+            }
             else if (inAcceptanceCriteria && NumberedLine().IsMatch(line))
             {
                 var match = PostLandingPhrase().Match(line);
