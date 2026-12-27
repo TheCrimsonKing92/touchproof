@@ -18,6 +18,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
     private static readonly Exemption[] Exemptions =
     [
         new(typeof(AcceptanceCohortWorkflowTestsLongCohortRepeatedRunsSetupBudgetTests), "Bounds construction and warm copying of the repeated-run cohort fixture."),
+        new(typeof(ActivationFailedMainRevertTests), "Bounds Git launches while constructing a repository from a warm activation-revert history template."),
         new(typeof(AdditiveConflictGitFixtureLaunchTests), "Pins the additive-conflict fixture's constructor and rebase probe shapes."),
         new(typeof(AutoRebindPatchEquivalenceFixtureSetupBudgetTests), "Bounds seed and worktree setup for the patch-equivalence fixture."),
         new(typeof(BatchLoopGitRepositoryTemplateTests), "Pins the probe savings from copying the batch-loop fixture repository."),

@@ -333,6 +333,67 @@ public sealed class ActivationFailedMainRevertTests
         repo.AssertCheckoutPreserved(checkout, worktrees);
     }
 
+    public static TheoryData<string> LandingSubjects => new()
+    {
+        Repository.DefaultSubject,
+        "Merge branch 'feature/no-goal'",
+        "Integrate goal/",
+        "Integrate goal/ (missing goal token)"
+    };
+
+    [Theory]
+    [MemberData(nameof(LandingSubjects))]
+    public void WarmTemplateConstructionStaysWithinLaunchBudget(string subject)
+    {
+        using var warmup = new Repository(subject);
+        var (copy, launches) = FixtureGitLaunchBudget.Measure("warm repository", () => new Repository(subject));
+        using (copy)
+            Assert.InRange(launches.Total, 0L, 8L);
+    }
+
+    [Theory]
+    [MemberData(nameof(LandingSubjects))]
+    public void TemplateCopyMatchesLegacyHistoryShape(string subject)
+    {
+        using var repo = new Repository(subject);
+        Assert.Empty(repo.Git("status", "--porcelain"));
+        Assert.Equal("after", File.ReadAllText(Path.Combine(repo.Root, "change.txt")));
+        Assert.Equal("integration", File.ReadAllText(Path.Combine(repo.Root, "integration.txt")));
+        Assert.Equal(repo.Merge, repo.Tip);
+        Assert.Equal($"{repo.Merge} {repo.FirstParent} {repo.GoalCommit}",
+            repo.Git("rev-list", "--parents", "-1", repo.Merge));
+        Assert.Equal(repo.GoalCommit, repo.Git("rev-parse", "refs/heads/goal/91849616"));
+        Assert.Equal(subject, repo.Git("log", "-1", "--format=%s", repo.Merge));
+        var hooks = repo.Git("config", "--get", "core.hooksPath");
+        Assert.Equal(Path.Combine(repo.Sandbox, "hooks"), Path.GetFullPath(hooks));
+        Assert.True(Directory.Exists(hooks));
+    }
+
+    [Fact]
+    public void TemplateCopiesAreIsolatedFromEachOther()
+    {
+        using var survivor = new Repository();
+        string removed;
+        using (var other = new Repository())
+        {
+            removed = other.Sandbox;
+            Assert.NotEqual(other.Root, survivor.Root);
+            Assert.NotEqual(other.Git("config", "core.hooksPath"), survivor.Git("config", "core.hooksPath"));
+            Assert.Equal(survivor.Merge, other.Merge);
+            other.CommitFile("change.txt", "private", "Private change");
+            Assert.NotEqual(other.Merge, other.Tip);
+            Assert.Equal("after", File.ReadAllText(Path.Combine(survivor.Root, "change.txt")));
+            Assert.Equal(survivor.Merge, survivor.Tip);
+            Assert.Empty(survivor.Git("status", "--porcelain"));
+        }
+
+        Assert.False(Directory.Exists(removed));
+        survivor.CommitFile("survivor.txt", "usable", "Independent change");
+        Assert.NotEqual(survivor.Merge, survivor.Tip);
+        using var fresh = new Repository();
+        Assert.Equal(survivor.Merge, fresh.Tip);
+    }
+
     internal sealed class Repository : IDisposable
     {
         internal const string Branch = "integration-activation";
@@ -347,24 +408,11 @@ public sealed class ActivationFailedMainRevertTests
         internal List<string> Lines { get; } = [];
         internal RecordingEvents Events { get; } = new();
 
-        internal Repository(string landingSubject = "Integrate goal/91849616")
+        internal const string DefaultSubject = "Integrate goal/91849616";
+
+        internal Repository(string landingSubject = DefaultSubject)
         {
-            Directory.CreateDirectory(Root);
-            Git("init", $"--initial-branch={Branch}", "--template=");
-            Git("config", "user.name", "Activation Fixture");
-            Git("config", "user.email", "activation@example.test");
-            Git("config", "commit.gpgSign", "false");
-            Git("config", "revert.reference", "false");
-            Git("config", "core.hooksPath", Directory.CreateDirectory(Path.Combine(Sandbox, "hooks")).FullName);
-            CommitFile("change.txt", "before", "Baseline");
-            Git("checkout", "-b", "goal/91849616");
-            CommitFile("change.txt", "after", "Goal change");
-            GoalCommit = Git("rev-parse", "HEAD");
-            Git("checkout", Branch);
-            CommitFile("integration.txt", "integration", "Integration-only change");
-            FirstParent = Tip;
-            Git("merge", "--no-ff", "-m", landingSubject, "goal/91849616");
-            Merge = Tip;
+            (FirstParent, GoalCommit, Merge) = ActivationFailedMainRevertHistoryTemplate.CopyInto(Sandbox, landingSubject);
             Workspace = OrchestratorWorkspace.ForDirectory(Root, Root, OrchestratorWorkspace.DefaultTenantName,
                 new OrchestratorProjectRegistry(Path.Combine(Sandbox, "registry"), Sandbox)) with
             {
@@ -400,9 +448,11 @@ public sealed class ActivationFailedMainRevertTests
             Git("commit", "-m", message);
         }
 
-        internal string Git(params string[] args)
+        internal string Git(params string[] args) => RunGit(Root, args);
+
+        internal static string RunGit(string root, params string[] args)
         {
-            var result = GitCli.Run(Root, args);
+            var result = GitCli.Run(root, args);
             Assert.True(result.Succeeded && !result.DrainTimedOut, $"git {args[0]}: {result.Output} {result.Error}");
             return result.Output.Trim();
         }
