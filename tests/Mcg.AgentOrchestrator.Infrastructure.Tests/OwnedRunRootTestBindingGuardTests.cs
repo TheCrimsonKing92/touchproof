@@ -38,7 +38,7 @@ public sealed class OwnedRunRootTestBindingGuardTests
         var repository = VerifiedRepositoryRoot.Find();
         var project = Path.Combine(repository, ProjectPath);
         var snapshot = RepositorySourceSnapshotCache.Get(repository);
-        var initializer = Path.Combine(project, nameof(AssemblyDotnetBuildStorageRootIsolation) + ".cs");
+        var initializer = Path.GetFullPath(Path.Combine(project, nameof(AssemblyDotnetBuildStorageRootIsolation) + ".cs"));
         bool LinksInitializer(string relativePath)
         {
             var file = Path.Combine(project, relativePath);
