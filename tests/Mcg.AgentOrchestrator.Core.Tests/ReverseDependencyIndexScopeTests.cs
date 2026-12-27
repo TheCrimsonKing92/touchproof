@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
@@ -96,18 +95,7 @@ public sealed class ReverseDependencyIndexScopeTests
                 repository.GetPath("artifacts/project")));
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)) return verifiedRoot;
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln")))
-                return directory.FullName;
-            directory = directory.Parent;
-        }
-        throw new DirectoryNotFoundException("Repository root for Directory.Build.props was not found.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     internal sealed class Repository : IDisposable
     {

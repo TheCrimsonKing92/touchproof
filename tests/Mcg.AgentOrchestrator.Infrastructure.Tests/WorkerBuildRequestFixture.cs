@@ -366,11 +366,7 @@ internal sealed class WorkerBuildRequestFixture : IDisposable
         return result.Output;
     }
 
-    internal static string FindRepository([CallerFilePath] string source = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verified)) return verified;
-        return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", ".."));
-    }
+    internal static string FindRepository() => VerifiedRepositoryRoot.Find();
 
     public void Dispose()
     {

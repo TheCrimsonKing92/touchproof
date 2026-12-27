@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -236,15 +235,5 @@ public sealed class CliHostExclusionsCommandTests
         }
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFile = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root)) return root;
-        for (var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFile)!);
-            directory is not null; directory = directory.Parent)
-            if ((File.Exists(Path.Combine(directory.FullName, ".git")) ||
-                 Directory.Exists(Path.Combine(directory.FullName, ".git"))) &&
-                File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln")))
-                return directory.FullName;
-        throw new DirectoryNotFoundException("Repository root not found.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

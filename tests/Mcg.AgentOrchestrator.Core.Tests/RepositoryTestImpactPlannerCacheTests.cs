@@ -98,27 +98,10 @@ public sealed class RepositoryTestImpactPlannerCacheTests
     }
 
     internal static bool TryFindRepositoryRoot(
-        out string root,
-        [CallerFilePath] string sourceFilePath = "")
+        out string root)
     {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out root))
-            return true;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")))
-            {
-                root = directory.FullName;
-                return true;
-            }
-
-            directory = directory.Parent;
-        }
-
-        root = string.Empty;
-        return false;
+        root = VerifiedRepositoryRoot.Find();
+        return true;
     }
 
     internal sealed class ReverseDependencyRepository : IDisposable

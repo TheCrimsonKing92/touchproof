@@ -24,8 +24,11 @@ internal static class CliGateStatsBuildsCommand
         foreach (var row in report.Origins)
             output.WriteLine(FormattableString.Invariant($"origin={row.Origin}\tbuilds={row.Builds}\tcpu_ms={row.CpuMs}\twall_ms={row.WallMs}\tcache_hits={row.CacheHits}\tcpu_unavailable={row.CpuUnavailable}"));
         output.WriteLine(FormattableString.Invariant($"repeated_trees={report.Repeats.Count}\trepeat_builds={report.Repeats.Sum(row => row.Compiles - 1)}\trepeat_cpu_ms={report.Repeats.Sum(row => row.RepeatCpuMs)}"));
+        output.WriteLine(FormattableString.Invariant($"repeat_basis_cpu_ms={report.RepeatBasisCpuMs}\texcluded_origins=managed-rebuild"));
         foreach (var row in report.Repeats)
             output.WriteLine(FormattableString.Invariant($"tree={row.Tree}\tcompiles={row.Compiles}\torigins={string.Join(',', row.Origins)}\trepeat_cpu_ms={row.RepeatCpuMs}"));
+        foreach (var row in report.Refusals)
+            output.WriteLine(FormattableString.Invariant($"refusal origin={row.Origin}\treason={row.Reason}\tcount={row.Count}"));
         output.WriteLine(FormattableString.Invariant($"lines={report.Lines}\tskipped={report.Skipped}"));
     }
 }

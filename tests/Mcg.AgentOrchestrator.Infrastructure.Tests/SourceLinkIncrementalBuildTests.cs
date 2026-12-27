@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Infrastructure;
 
+[LiveTreeStructural]
 public sealed class SourceLinkIncrementalBuildTests(ITestOutputHelper output) : IDisposable
 {
     private const string CompileSkipped = "Skipping target \"CoreCompile\" because all output files are up-to-date";
@@ -162,8 +163,7 @@ public sealed class SourceLinkIncrementalBuildTests(ITestOutputHelper output) : 
 
     private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
 
-    private static string RepositoryRoot([CallerFilePath] string source = "") =>
-        VerifiedRepositoryRoot.Resolve(source, Environment.GetEnvironmentVariable);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     public void Dispose()
     {

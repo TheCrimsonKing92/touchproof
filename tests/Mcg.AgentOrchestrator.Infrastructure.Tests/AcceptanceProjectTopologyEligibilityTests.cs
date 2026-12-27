@@ -1,9 +1,9 @@
-using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
 // Parallel-safe: immutable graph inputs and no process/global state.
+[LiveTreeStructural]
 public sealed class AcceptanceProjectTopologyEligibilityTests
 {
     [Fact]
@@ -83,15 +83,5 @@ public sealed class AcceptanceProjectTopologyEligibilityTests
         Assert.Contains(ExecutionTestsProject, CacheEligibleProjects([project], PolicyShardPlan.NotApplicable("test")));
     }
 
-    private static string RepositoryRoot([CallerFilePath] string source = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root)) return root;
-        var directory = new DirectoryInfo(Path.GetDirectoryName(source)!);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln"))) return directory.FullName;
-            directory = directory.Parent;
-        }
-        throw new DirectoryNotFoundException("Topology verification repository is missing.");
-    }
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

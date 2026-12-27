@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -10,6 +9,7 @@ using Spec = Mcg.AgentOrchestrator.Core.PlannerBriefAmendmentWaitSpec;
 using State = Mcg.AgentOrchestrator.Core.PlannerBriefAmendmentWaitState;
 using Fixture = PlannerBriefAmendmentAnswerRoutingTests.Fixture;
 
+[LiveTreeStructural]
 public sealed class PlannerBriefAmendmentWaitModelTests
 {
     private static readonly DateTimeOffset Since = new(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
@@ -304,6 +304,5 @@ public sealed class PlannerBriefAmendmentWaitModelTests
             new InMemoryModelProviderRegistry([]), ref profiles, ref currentGoal));
     }
 
-    private static string RepositoryRoot([CallerFilePath] string sourcePath = "") =>
-        VerifiedRepositoryRoot.Resolve(sourcePath, Environment.GetEnvironmentVariable);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

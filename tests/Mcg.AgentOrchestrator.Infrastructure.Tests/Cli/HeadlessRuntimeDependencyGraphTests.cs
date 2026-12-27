@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Cli;
 using Xunit;
@@ -77,23 +76,5 @@ public sealed class HeadlessRuntimeDependencyGraphTests
         Assert.Contains("Headless publish did not produce", script, StringComparison.Ordinal);
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (CliVerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
-                File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException("Could not locate repository root.");
-    }
+    private static string FindRepositoryRoot() => CliVerifiedRepositoryRoot.Find();
 }

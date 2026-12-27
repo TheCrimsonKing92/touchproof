@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -50,17 +49,7 @@ internal sealed class PromptRolloutTestRepository : IDisposable
         return result.Output;
     }
 
-    private static string SourceRoot([CallerFilePath] string sourceFile = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root)) return root;
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFile)!);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln"))) return directory.FullName;
-            directory = directory.Parent;
-        }
-        throw new DirectoryNotFoundException("Prompt rollout fixture source repository was not found.");
-    }
+    private static string SourceRoot() => VerifiedRepositoryRoot.Find();
 
     public void Dispose()
     {

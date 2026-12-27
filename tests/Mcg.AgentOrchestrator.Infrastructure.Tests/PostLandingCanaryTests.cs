@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
 [Xunit.Collection(TestCollections.PostLandingCanary)]
+[LiveTreeStructural]
 public sealed class PostLandingCanaryTests : CliCommandTestBase
 {
     [Xunit.Fact]
@@ -1931,25 +1932,7 @@ public sealed class PostLandingCanaryTests : CliCommandTestBase
         }
     }
 
-    private static string FindRepoRoot(
-        [System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath) ?? AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException("Could not locate repository root.");
-    }
+    private static string FindRepoRoot() => VerifiedRepositoryRoot.Find();
 
     private static string CreateExternalTestRoot(string sourceRoot)
     {

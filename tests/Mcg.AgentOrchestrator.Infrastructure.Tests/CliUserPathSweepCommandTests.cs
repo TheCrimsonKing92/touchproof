@@ -1,10 +1,10 @@
-using System.Runtime.CompilerServices;
 using System.Text;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
+[LiveTreeStructural]
 public sealed class CliUserPathSweepCommandTests : IDisposable
 {
     private const string Verb = "user-path-sweep";
@@ -228,8 +228,7 @@ public sealed class CliUserPathSweepCommandTests : IDisposable
             File.ReadAllBytes(Assert.Single(Directory.GetFiles(BackupDirectory))));
     }
 
-    private static string RepositoryRoot([CallerFilePath] string source = "") =>
-        VerifiedRepositoryRoot.Resolve(source, Environment.GetEnvironmentVariable);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     public void Dispose()
     {

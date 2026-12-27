@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Cli;
@@ -452,5 +451,5 @@ public sealed class CliCommandTestsExperiments : CliTaskQueryTestSupport
         Assert.Equal(0, probe.MergeSaveAttempts);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string sourcePath = "") => VerifiedRepositoryRoot.Find(sourcePath);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

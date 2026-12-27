@@ -68,11 +68,5 @@ public sealed class WorkerBuildCheckRunHoldTests
         return (capture.ExitCode, capture.Stdout, capture.Stderr);
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourcePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root)) return root;
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourcePath)!);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln"))) directory = directory.Parent;
-        return directory?.FullName ?? throw new DirectoryNotFoundException("Could not locate repository root.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

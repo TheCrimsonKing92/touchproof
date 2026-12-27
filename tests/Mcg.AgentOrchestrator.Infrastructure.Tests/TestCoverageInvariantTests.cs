@@ -510,6 +510,29 @@ public sealed class TestCoverageInvariantTests
         }
     }
 
+    [Xunit.Fact]
+    public void MappedDiscoveryCreditsDeletedTestFile()
+    {
+        var trx = WriteTrxWithMethodIdentity(("1", "current test", "Passed", "CurrentTests.Runs"));
+        try
+        {
+            const string removed = "tests/Example.Tests/RemovedTests.cs";
+            var discovery = ParseMtpDiscovery(("current test", "/_/tests/Example.Tests/CurrentTests.cs"),
+                ("removed test", "/_/" + removed));
+            var result = TestCoverageInvariant.Evaluate(
+                new HashSet<string>(["current test"], StringComparer.OrdinalIgnoreCase),
+                [new TestPartitionCoverage("lane", true, [trx])], discovery.Tests, [removed],
+                mainDiscoveredTestSourceFiles: discovery.SourceFilesByTest);
+
+            Xunit.Assert.True(result.Passed);
+            Xunit.Assert.Empty(result.MissingTests);
+        }
+        finally
+        {
+            File.Delete(trx);
+        }
+    }
+
     [Xunit.Fact(DisplayName = "TestCoverageInvariant_refuses_unmatched_MTP_location_credit")]
     public void TestCoverageInvariantRefusesUnmatchedMtpLocationCredit()
     {

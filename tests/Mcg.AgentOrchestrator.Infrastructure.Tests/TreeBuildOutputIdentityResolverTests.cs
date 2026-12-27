@@ -27,7 +27,7 @@ public sealed class TreeBuildOutputIdentityResolverTests : IDisposable
             Assert.NotNull(first);
             Assert.NotNull(second);
             var expected = new TreeBuildOutputIdentity(
-                ["dotnet", "build", project, "--verbosity", "minimal", "-c", "Release",
+                ["dotnet", "build", Project, "--verbosity", "minimal", "-c", "Release",
                  "-p:RunAnalyzers=false", "-p:EnforceCodeStyleInBuild=false", "--artifacts-path", "<artifacts>",
                  "-maxcpucount:2", "-p:BuildInParallel=false"],
                 "Release", "10.0.100", RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture.ToString());
@@ -52,6 +52,48 @@ public sealed class TreeBuildOutputIdentityResolverTests : IDisposable
             }
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task IdentityKey_IsPortableAndPreservesBuildInputs()
+    {
+        var first = await Key("producer");
+        Assert.Equal(first, await Key("consumer"));
+        Assert.NotEqual(first, await Key("consumer", configuration: "Debug"));
+        Assert.NotEqual(first, await Key("consumer", sdk: "10.0.200"));
+        Assert.NotEqual(first, await Key("consumer", target: "other.csproj"));
+        Assert.NotEqual(first, await Key("consumer", input: "false"));
+
+        async Task<string> Key(string folder, string configuration = "Release", string sdk = "10.0.100",
+            string target = Project, string input = "true")
+        {
+            var root = Path.Combine(_root, folder);
+            var path = CreateFile(Path.Combine(folder, "src", target));
+            var artifacts = Path.Combine(root, "out");
+            var environment = new DotnetBuildEnvironment(folder, root, artifacts, Path.Combine(root, "lock"),
+                ["--artifacts-path", artifacts], folder);
+            var identity = await TreeBuildOutputIdentityResolver.ResolveAsync(
+                ["dotnet", "build", path, $"-p:RunAnalyzers={input}"], environment, root, null,
+                CancellationToken.None, (_, _) => Task.FromResult<string?>(Evaluated
+                    .Replace("Release", configuration, StringComparison.Ordinal)
+                    .Replace("10.0.100", sdk, StringComparison.Ordinal)));
+            Assert.NotNull(identity);
+            Assert.Equal($"src/{target}", identity.BuildArguments[2]);
+            return TreeBuildOutputStore.IdentityKey(identity);
+        }
+    }
+
+    [Fact]
+    public async Task OutsideTargetIsRefusedBeforeProbing()
+    {
+        var target = CreateFile(Project);
+        var worktree = Directory.CreateDirectory(Path.Combine(_root, "child")).FullName;
+        var phase = CreatePhase(["dotnet", "build", target]);
+        var resolution = await TreeBuildOutputIdentityResolver.ResolveDetailedAsync(
+            phase.BuildArguments, phase.BuildEnvironment!, worktree, null, CancellationToken.None,
+            (_, _) => throw new InvalidOperationException("External target was probed."));
+        Assert.Null(resolution.Identity);
+        Assert.Equal("not-attempted:identity-target-outside-worktree", resolution.FailureReason);
     }
 
     [Theory]
@@ -217,9 +259,9 @@ public sealed class TreeBuildOutputIdentityResolverTests : IDisposable
     [Fact]
     public async Task Restore_ResolvedMatchingIdentityRestoresOutputAndRecordsHit()
     {
-        var project = CreateFile(Project);
+        CreateFile(Project);
         var phase = CreatePhase(["dotnet", "build", Project]);
-        var identity = new TreeBuildOutputIdentity(["dotnet", "build", project, "--artifacts-path", "<artifacts>"],
+        var identity = new TreeBuildOutputIdentity(["dotnet", "build", Project, "--artifacts-path", "<artifacts>"],
             "Release", "10.0.100", RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture.ToString());
         var source = Directory.CreateDirectory(Path.Combine(_root, "source")).FullName;
         const string output = "app.dll";

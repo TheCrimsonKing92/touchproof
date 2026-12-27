@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 // Parallel-safe: repository reads use the shared immutable snapshot; fixtures own unique roots.
 public sealed class RepositoryLayoutConventionsSnapshotTests
 {
@@ -106,10 +104,7 @@ public sealed class RepositoryLayoutConventionsSnapshotTests
         Assert.Contains("The layout guard cannot pass without checking it.", violation.Message, StringComparison.Ordinal);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string sourcePath = "") =>
-        VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourcePath)!, "..", ".."));
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     private sealed class NoOpObserver : ISourceSnapshotObserver
     {

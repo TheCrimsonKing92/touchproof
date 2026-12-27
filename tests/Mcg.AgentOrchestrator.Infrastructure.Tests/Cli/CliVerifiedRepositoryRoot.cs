@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 internal static class CliVerifiedRepositoryRoot
 {
     internal const string VariableName = "MCG_ORCHESTRATOR_REPOSITORY_ROOT";
@@ -10,7 +8,7 @@ internal static class CliVerifiedRepositoryRoot
     internal static bool TryGetVerifiedRoot(string? candidate, out string root)
     {
         root = string.Empty;
-        if (string.IsNullOrWhiteSpace(candidate))
+        if (string.IsNullOrWhiteSpace(candidate) || !Path.IsPathFullyQualified(candidate))
             return false;
 
         try
@@ -32,23 +30,15 @@ internal static class CliVerifiedRepositoryRoot
         }
     }
 
-    internal static string Resolve(string sourceFilePath, Func<string, string?> readVariable)
+    internal static string Resolve(Func<string, string?> readVariable)
     {
-        if (TryGetVerifiedRoot(readVariable(VariableName), out var root))
+        var candidate = readVariable(VariableName);
+        if (TryGetVerifiedRoot(candidate, out var root))
             return root;
 
-        for (var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-             directory is not null;
-             directory = directory.Parent)
-        {
-            var marker = Path.Combine(directory.FullName, ".git");
-            if (Directory.Exists(marker) || File.Exists(marker))
-                return directory.FullName;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root from source path '{sourceFilePath}'.");
+        throw new DirectoryNotFoundException(
+            $"Set {VariableName} to the absolute repository root under verification. Received '{candidate}'.");
     }
 
-    internal static string Find([CallerFilePath] string sourceFilePath = "") =>
-        Resolve(sourceFilePath, Environment.GetEnvironmentVariable);
+    internal static string Find() => Resolve(Environment.GetEnvironmentVariable);
 }

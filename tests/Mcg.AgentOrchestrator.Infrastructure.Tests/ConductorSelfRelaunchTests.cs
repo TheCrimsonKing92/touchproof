@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Xunit.Collection("ProcessSpawningHostBound")]
 [Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
+[LiveTreeStructural]
 public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Xunit.Fact]
@@ -234,11 +235,7 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
         Assert.DoesNotContain("\"Update-AppDllGitHeadMarker.ps1\"", program);
     }
 
-    private static string HomeStagingSourceRoot(
-        [System.Runtime.CompilerServices.CallerFilePath] string sourceFile = "") =>
-        VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFile)!, "..", ".."));
+    private static string HomeStagingSourceRoot() => VerifiedRepositoryRoot.Find();
 
     [Xunit.Fact(DisplayName = "ConductorSelfRelaunch_real_binary_build_self_check_and_handoff")]
     public void RealBinaryBuildSelfCheckAndHandoff()

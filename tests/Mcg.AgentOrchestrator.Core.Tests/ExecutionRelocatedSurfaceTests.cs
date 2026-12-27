@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.Core;
 
 // Parallel-safe: source reads and deterministic path classification; no shared state changes.
@@ -43,8 +42,5 @@ public sealed class ExecutionRelocatedSurfaceTests
         }
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFile = "") =>
-        VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root)
-            ? root
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFile)!, "..", ".."));
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

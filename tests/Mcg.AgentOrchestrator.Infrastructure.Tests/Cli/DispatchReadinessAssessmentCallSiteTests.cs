@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -64,18 +63,5 @@ public sealed class DispatchReadinessAssessmentCallSiteTests
                 File.ReadAllText(Path.Combine(app, "Orchestration", file)));
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (CliVerifiedRepositoryRoot.TryGetVerifiedRoot(out var root))
-            return root;
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln")) &&
-                (Directory.Exists(Path.Combine(directory.FullName, ".git")) || File.Exists(Path.Combine(directory.FullName, ".git"))))
-                return directory.FullName;
-            directory = directory.Parent;
-        }
-        throw new DirectoryNotFoundException($"Repository root unavailable for {sourceFilePath}.");
-    }
+    private static string FindRepositoryRoot() => CliVerifiedRepositoryRoot.Find();
 }

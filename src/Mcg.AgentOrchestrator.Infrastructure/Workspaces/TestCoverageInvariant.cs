@@ -745,6 +745,9 @@ internal static class TestCoverageInvariant
         }
 
         var normalized = path.Trim();
+        if (normalized.Replace('\\', '/').StartsWith("/_/", StringComparison.Ordinal))
+            return normalized[3..].Replace('\\', '/');
+
         if (!string.IsNullOrWhiteSpace(repositoryRoot) && Path.IsPathRooted(normalized))
         {
             var relative = Path.GetRelativePath(repositoryRoot, normalized);

@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 public sealed class OrchestratorTempRootSourceGuardTests
 {
     private sealed record AllowedUse(string Path, string Snippet, int Count, string Reason);
@@ -69,18 +67,5 @@ public sealed class OrchestratorTempRootSourceGuardTests
         Allowed.Any(allowed => allowed.Path == path &&
             line.Equals(allowed.Snippet, StringComparison.Ordinal));
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        for (var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-             directory is not null;
-             directory = directory.Parent)
-            if ((Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                 File.Exists(Path.Combine(directory.FullName, ".git"))) &&
-                Directory.Exists(Path.Combine(directory.FullName, "src")))
-                return directory.FullName;
-        throw new DirectoryNotFoundException($"Repository root was not found from source path '{sourceFilePath}'.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

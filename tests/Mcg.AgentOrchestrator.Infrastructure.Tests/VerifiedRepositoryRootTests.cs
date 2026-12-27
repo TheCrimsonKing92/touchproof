@@ -4,24 +4,20 @@ public sealed class VerifiedRepositoryRootTests
     public void EnvironmentRootWinsForGitDirectoryAndFileAndInvalidValuesUseCallerPath()
     {
         var sandbox = Path.Combine(Path.GetTempPath(), "verified-root-tests", Guid.NewGuid().ToString("N"));
-        var publishingRoot = Path.Combine(sandbox, "publishing");
         var candidateRoot = Path.Combine(sandbox, "candidate");
-        var sourcePath = Path.Combine(publishingRoot, "tests", "Fixture.cs");
         try
         {
-            Directory.CreateDirectory(Path.Combine(publishingRoot, ".git"));
-            Directory.CreateDirectory(Path.Combine(publishingRoot, "tests"));
             Directory.CreateDirectory(Path.Combine(candidateRoot, "tests"));
             File.WriteAllText(Path.Combine(candidateRoot, "Mcg.AgentOrchestrator.sln"), "");
 
             string Resolve(string? value) => VerifiedRepositoryRoot.Resolve(
-                sourcePath,
                 name => name == VerifiedRepositoryRoot.VariableName ? value : null);
 
-            Assert.Equal(publishingRoot, Resolve(null));
-            Assert.Equal(publishingRoot, Resolve(""));
-            Assert.Equal(publishingRoot, Resolve(candidateRoot));
-            Assert.Equal(publishingRoot, Resolve(Path.Combine(sandbox, "missing")));
+            foreach (var invalid in new[] { null, "", "relative", "invalid\0path", candidateRoot, Path.Combine(sandbox, "missing") })
+            {
+                var error = Assert.Throws<DirectoryNotFoundException>(() => Resolve(invalid));
+                Assert.Contains("MCG_ORCHESTRATOR_REPOSITORY_ROOT", error.Message, StringComparison.Ordinal);
+            }
 
             Directory.CreateDirectory(Path.Combine(candidateRoot, ".git"));
             Assert.Equal(candidateRoot, Resolve(candidateRoot));

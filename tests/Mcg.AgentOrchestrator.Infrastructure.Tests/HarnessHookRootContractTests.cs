@@ -1,8 +1,8 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 
+[LiveTreeStructural]
 public sealed class HarnessHookRootContractTests
 {
     // Failsafe for facts that launch a cold pwsh hook process, not an elapsed-time assertion.
@@ -160,26 +160,7 @@ public sealed class HarnessHookRootContractTests
     private static string WithoutOptionalEnvironment(string command) =>
         "Remove-Item Env:HERMES_HOME,Env:GROK_HOME,Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue; " + command;
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            $"Could not locate repository root from source path '{sourceFilePath}'.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     private sealed class HookWorkspace : IDisposable
     {
