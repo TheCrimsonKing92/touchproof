@@ -17,6 +17,33 @@ public sealed class GoalLifecycleChangeSinkTests : IDisposable
         new(Workspace.GoalLifecycleEventsDirectory, new FixedClock(), committed: callback);
 
     [Fact]
+    public async Task ConductorSavePublishesTaskCompletedOnce()
+    {
+        StateDbMigrations.EnsureUpToDate(Workspace.SqliteStatePath);
+        var committed = GoalLifecycleChangeSink.Create(Workspace);
+        var repository = new SqliteOrchestratorStateRepository(Workspace.SqliteStatePath)
+        {
+            TimelineCommitted = committed
+        };
+        var kernel = new AgentOrchestratorKernel();
+        kernel.SetEventWriter(new CriticalDispatchLifecycleEventGate(CreateWriter(committed)));
+        var goal = kernel.CreateGoal("Check completion delivery",
+            [new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner, "Validate the plan")]);
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        var task = Assert.Single(goal.Tasks);
+        kernel.ReportTaskProgress(goal.Id, task.Id, WorkTaskStatus.Completed, Secret);
+        Assert.False(File.Exists(Changes));
+
+        await repository.SaveAsync(kernel);
+        var line = Assert.Single(File.ReadAllLines(Changes));
+        Assert.True(ChangeStreamRecord.TryParse(line, out var record));
+        Assert.Equal($"TaskCompleted task={task.Id.Value}", record!.Detail);
+        Assert.Equal(goal.Id.Value, record.GoalId);
+        await repository.SaveAsync(kernel);
+        Assert.Single(File.ReadAllLines(Changes));
+    }
+
+    [Fact]
     public async Task KernelFailurePublishesOnceAtSave()
     {
         StateDbMigrations.EnsureUpToDate(Workspace.SqliteStatePath);

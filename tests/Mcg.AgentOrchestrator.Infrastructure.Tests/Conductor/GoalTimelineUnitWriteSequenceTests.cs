@@ -45,6 +45,11 @@ public sealed class GoalTimelineUnitWriteSequenceTests
             goal = kernel.GetGoal(id);
             var additions = goal.Timeline.Skip(baseline.Timeline.Count).ToArray();
             Assert.Contains(additions, entry => entry.Kind == kind);
+            if (scenario is "abandon" or "supersede")
+            {
+                Assert.Contains(additions, entry => entry.Kind == ProgressKind.TaskCancelled && entry.TaskId == task.Id);
+                Assert.Contains(additions, entry => entry.Kind == ProgressKind.GoalPolicyDecision);
+            }
             operatorEntries.AddRange(additions.Select(StateLogEntry.FromProgressEvent));
             baseline = kernel.ExportGoalSnapshot(id);
         }
