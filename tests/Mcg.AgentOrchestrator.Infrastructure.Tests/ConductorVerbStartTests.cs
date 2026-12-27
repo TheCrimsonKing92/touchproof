@@ -59,23 +59,32 @@ public sealed class ConductorVerbStartTests
     {
         using var fixture = new Fixture();
         var home = OrchestratorHome.Resolve(fixture.Workspace.RootDirectory + "-home", _ => null);
-        var workspace = projectScoped
-            ? OrchestratorWorkspace.ForProject("alpha", fixture.Workspace.RootDirectory)
-            : fixture.Workspace;
-        var launcher = new RecordingLauncher();
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        Assert.Equal(0, CliConductorCommand.Run(["conductor", "start"], workspace,
-            launcher, new FixedProbe(null), output: output, error: error, home: home));
-        var request = Assert.Single(launcher.Requests);
-        if (OperatingSystem.IsWindows())
-            Assert.Equal(typeof(OrchestratorWorkspace).Assembly.Location, request.Arguments[0]);
-        else
-            Assert.Equal(Path.Combine(home.InstallRootDirectory, "scripts", "Start-OrchestratorCommand.ps1"),
-                request.Arguments[4]);
-        Assert.Equal(workspace.ExecutionDirectory, request.WorkingDirectory);
-        Assert.Equal(projectScoped ? ["--project=alpha"] : ["--project=default"],
-            request.Arguments.Where(arg => arg.StartsWith("--project", StringComparison.Ordinal)).ToArray());
+        var dataRoot = fixture.Workspace.RootDirectory + "-data";
+        try
+        {
+            var workspace = projectScoped
+                ? OrchestratorWorkspace.ForProject("alpha", fixture.Workspace.RootDirectory,
+                    dataRootDirectory: dataRoot)
+                : fixture.Workspace;
+            var launcher = new RecordingLauncher();
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(0, CliConductorCommand.Run(["conductor", "start"], workspace,
+                launcher, new FixedProbe(null), output: output, error: error, home: home));
+            var request = Assert.Single(launcher.Requests);
+            if (OperatingSystem.IsWindows())
+                Assert.Equal(typeof(OrchestratorWorkspace).Assembly.Location, request.Arguments[0]);
+            else
+                Assert.Equal(Path.Combine(home.InstallRootDirectory, "scripts", "Start-OrchestratorCommand.ps1"),
+                    request.Arguments[4]);
+            Assert.Equal(workspace.ExecutionDirectory, request.WorkingDirectory);
+            Assert.Equal(projectScoped ? ["--project=alpha"] : ["--project=default"],
+                request.Arguments.Where(arg => arg.StartsWith("--project", StringComparison.Ordinal)).ToArray());
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(dataRoot);
+        }
     }
 
     [Fact]

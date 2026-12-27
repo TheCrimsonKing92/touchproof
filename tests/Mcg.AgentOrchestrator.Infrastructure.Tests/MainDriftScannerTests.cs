@@ -45,7 +45,7 @@ public sealed class MainDriftScannerTests
             "qualified" => new Incident(
                 "SoloRepairReplayTests", "SoloRepairReplayTestsShared",
                 "internal static int Finding() => 1;",
-                "class Caller { int Run() => SoloRepairReplaySupport.Finding(); }",
+                "class Caller { int Run() => SoloRepairReplayTests.Finding(); }",
                 "class Caller { int Run() => SoloRepairReplayTestsShared.Finding(); }",
                 ["Finding"]),
             "nested-type" => new Incident(
