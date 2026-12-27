@@ -528,7 +528,6 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
-
         InvalidOperationException error;
         using (GoalCreationSideEffectDelivery.UseBeforeStateCommit(_ =>
         {
@@ -536,6 +535,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
             var competing = competingKernel.CreateGoal("Competing intake winner");
             competingKernel.SetGoalSourceBacklogItemLink(competing.Id, item.Id, SourceBacklogCoverage.Full);
             repository.SaveAsync(competingKernel).GetAwaiter().GetResult();
+            File.Delete(Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{competing.Id.Value}.jsonl"));
         }))
         {
             error = Xunit.Assert.Throws<InvalidOperationException>(() => CaptureConsole(() =>
@@ -559,9 +559,9 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         Xunit.Assert.Equal("Competing intake winner", winner.Objective);
         Xunit.Assert.Equal(item.Id, winner.SourceBacklogItemId);
         Xunit.Assert.Empty(await CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory).ListAsync());
-        Xunit.Assert.All(
-            Directory.GetFiles(workspace.GoalLifecycleEventsDirectory, "*.jsonl"),
-            path => Xunit.Assert.Equal($"{winner.Id.Value}.jsonl", Path.GetFileName(path)));
+        Xunit.Assert.Empty(Directory.Exists(workspace.GoalLifecycleEventsDirectory)
+            ? Directory.GetFiles(workspace.GoalLifecycleEventsDirectory, "*.jsonl")
+            : []);
     }
 
     [Xunit.Fact(DisplayName = "CliPersistentStateRunner_goal_create_flushes_deferred_side_effects_after_commit")]

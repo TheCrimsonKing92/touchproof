@@ -42,7 +42,9 @@ public sealed partial class SqliteOrchestratorStateRepository
 
     // The outbox is the durable goal-events copy. JSONL is its replayable projection.
     // A delivery fault after COMMIT must never be reported as a rejected save.
-    private static async Task CommitTimelineAsync(SqliteConnection connection, CancellationToken token,
+    public Action<GoalLifecycleCommit>? TimelineCommitted { get; init; }
+
+    private async Task CommitTimelineAsync(SqliteConnection connection, CancellationToken token,
         bool deferProjection = false)
     {
         await RunNonQueryAsync(connection, "COMMIT", token);
@@ -64,7 +66,7 @@ public sealed partial class SqliteOrchestratorStateRepository
         }
     }
 
-    private static void DrainTimeline(SqliteConnection connection, string? deliveryId = null)
+    private void DrainTimeline(SqliteConnection connection, string? deliveryId = null)
     {
         var directory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(connection.DataSource))!, "goal-events");
         using var command = connection.CreateCommand();
@@ -84,7 +86,7 @@ public sealed partial class SqliteOrchestratorStateRepository
         {
             var entries = JsonSerializer.Deserialize<ProgressEventSnapshot[]>(json, SerializerOptions)!;
             for (var index = 0; index < entries.Length; index++)
-                GoalEventsJournal.Deliver(directory, Goal.RestoreProgressEvent(entries[index]), $"{id}/{index}");
+                GoalEventsJournal.Deliver(directory, Goal.RestoreProgressEvent(entries[index]), $"{id}/{index}", TimelineCommitted);
 
             using var remove = connection.CreateCommand();
             remove.CommandTimeout = 1;

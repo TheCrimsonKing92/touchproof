@@ -25,7 +25,8 @@ internal static class GoalLifecycleEventOutbox
     internal static void AppendForMessage(OrchestratorWorkspace workspace, OrchestratorStateOutboxMessage message)
     {
         var payload = Deserialize(message);
-        GoalEventsJournal.Deliver(workspace.GoalLifecycleEventsDirectory, payload.Event, message.Id);
+        GoalEventsJournal.Deliver(workspace.GoalLifecycleEventsDirectory, payload.Event, message.Id,
+            Orchestration.GoalLifecycleChangeSink.Create(workspace));
     }
 
     internal static async Task<OrchestratorStateOutboxProcessingResult> Process(

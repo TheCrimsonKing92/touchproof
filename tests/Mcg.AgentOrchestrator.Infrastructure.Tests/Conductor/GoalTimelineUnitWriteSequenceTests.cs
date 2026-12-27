@@ -17,19 +17,37 @@ public sealed class GoalTimelineUnitWriteSequenceTests
     public async Task CheckpointAndReload(string scenario)
     {
         using var fixture = new GoalTaskHistoryTestFixture();
-        var repository = fixture.Repository;
+        var workspace = OrchestratorWorkspace.ForDirectory(Path.GetDirectoryName(fixture.DatabasePath)!);
+        StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         var recovery = scenario == "evidence" ? new ConductorFindingEvidenceLoopFixture() : null;
         var kernel = recovery?.Kernel ?? new AgentOrchestratorKernel();
         var goal = recovery?.Goal ?? CreateGoal(kernel, scenario);
         var id = goal.Id;
         var task = recovery is null ? Assert.Single(goal.Tasks) : goal.Tasks.Single(item => item.Id == recovery.ReviewerId);
-        var writer = GoalTimelineUnitWriteTestSupport.Writer(fixture);
+        var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
         kernel.SetEventWriter(writer);
         if (scenario is "background" or "train") ConductorBatchLoopTestsShared.PassVerification(kernel, goal, task);
         if (scenario == "park") kernel.RequestHumanInput(id, task.Id, "Which feed?");
         await repository.SaveAsync(kernel);
         var baseline = kernel.ExportGoalSnapshot(id);
         var operatorEntries = new List<StateLogEntry>();
+
+        async Task ExecuteVerb(string[] args, ProgressKind kind)
+        {
+            IReadOnlyList<AgentDefinition> agents = ConductorBatchLoopTestsShared.DefaultAgents();
+            var profiles = WorkerProfileCatalog.Default();
+            Goal? current = null;
+            InfrastructureTestSupport.CaptureConsole(() => Assert.True(CliPersistentStateRunner.ExecuteCommand(
+                args, repository, workspace, ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref current)));
+            kernel = await repository.LoadAsync();
+            kernel.SetEventWriter(writer);
+            goal = kernel.GetGoal(id);
+            var additions = goal.Timeline.Skip(baseline.Timeline.Count).ToArray();
+            Assert.Contains(additions, entry => entry.Kind == kind);
+            operatorEntries.AddRange(additions.Select(StateLogEntry.FromProgressEvent));
+            baseline = kernel.ExportGoalSnapshot(id);
+        }
 
         switch (scenario)
         {
@@ -52,25 +70,14 @@ public sealed class GoalTimelineUnitWriteSequenceTests
                 Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.TaskNote);
                 break;
             case "park":
-                kernel.ParkGoal(id, "wait for feed");
-                Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.GoalPolicyDecision);
-                operatorEntries.AddRange(goal.PendingTimeline.Select(StateLogEntry.FromProgressEvent));
-                await repository.SaveAsync(kernel);
-                kernel.UnparkGoal(id, "feed selected");
-                Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.GoalPolicyDecision);
-                operatorEntries.AddRange(goal.PendingTimeline.Select(StateLogEntry.FromProgressEvent));
-                await repository.SaveAsync(kernel);
-                // A conductor tick cannot change the operator's disposition revision.
-                baseline = kernel.ExportGoalSnapshot(id);
-                kernel.RecordGoalPolicyDecision(id, "Resumed after operator input");
+                await ExecuteVerb(["park-goal", id.Value, "wait for feed", "--confirm-goal-park"], ProgressKind.GoalPolicyDecision);
+                await ExecuteVerb(["unpark-goal", id.Value, "feed selected", "--confirm-goal-unpark"], ProgressKind.GoalPolicyDecision);
                 break;
             case "abandon":
-                kernel.CancelGoal(id, "withdraw");
-                Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.GoalCancelled);
+                await ExecuteVerb(["abandon-goal", id.Value, "withdraw", "--confirm-goal-abandon"], ProgressKind.GoalCancelled);
                 break;
             case "supersede":
-                kernel.SupersedeGoal(id, "replacement");
-                Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.GoalSuperseded);
+                await ExecuteVerb(["supersede-goal", id.Value, "replacement", "--confirm-goal-stop"], ProgressKind.GoalSuperseded);
                 break;
             case "evidence":
                 Assert.Equal(WorkTaskStatus.Failed, task.Status);
@@ -80,6 +87,8 @@ public sealed class GoalTimelineUnitWriteSequenceTests
                 break;
         }
 
+        if (operatorEntries.Count > 0)
+            kernel.RecordGoalPolicyDecision(id, "Checkpoint after operator transition");
         var expected = goal.PendingTimeline.Select(StateLogEntry.FromProgressEvent).ToArray();
         Assert.NotEmpty(expected);
         var before = GoalTimelineUnitWriteTestSupport.Read(writer, id);
@@ -88,7 +97,7 @@ public sealed class GoalTimelineUnitWriteSequenceTests
         GoalKernelChange.IncludePendingTimeline(kernel, changed);
         Assert.Equal(id, Assert.Single(changed));
         var requests = CliPersistentStateRunner.BuildConductLoopCheckpointRequests(kernel, changed,
-            new Dictionary<string, GoalSnapshot> { [id.Value] = baseline }, repository, fixture.DatabasePath,
+            new Dictionary<string, GoalSnapshot> { [id.Value] = baseline }, repository, workspace.SqliteStatePath,
             true, out var holds);
         Assert.Empty(holds);
         var results = await repository.CheckpointGoalSnapshotsAsync(requests);

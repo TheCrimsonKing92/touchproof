@@ -11,7 +11,7 @@ internal static class GoalEventsJournal
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Tail> Tails =
         new(StringComparer.OrdinalIgnoreCase);
 
-    internal static void Append(string path, JsonObject line)
+    internal static bool Append(string path, JsonObject line)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         using var mutex = new Mutex(false, "McgGoalEvents-" + Path.GetFileNameWithoutExtension(path));
@@ -52,7 +52,7 @@ internal static class GoalEventsJournal
                     catch (JsonException) { /* Preserve positions of malformed legacy lines. */ }
                 }
                 last = new Tail(file.Length, cursor, deliveries);
-                if (delivery is not null && deliveries.Contains(delivery)) return;
+                if (delivery is not null && deliveries.Contains(delivery)) return false;
             }
             line["cursor"] = cursor;
             if (file.Length > 0)
@@ -64,11 +64,13 @@ internal static class GoalEventsJournal
             file.Flush(true);
             if (delivery is not null) last.Deliveries.Add(delivery);
             Tails[key] = last with { Length = file.Length, Next = checked(cursor + 1) };
+            return true;
         }
         finally { mutex.ReleaseMutex(); }
     }
 
-    internal static void Deliver(string directory, ProgressEvent progressEvent, string deliveryId)
+    internal static void Deliver(string directory, ProgressEvent progressEvent, string deliveryId,
+        Action<GoalLifecycleCommit>? committed = null)
     {
         var line = new JsonObject
         {
@@ -78,7 +80,20 @@ internal static class GoalEventsJournal
             ["deliveryId"] = deliveryId
         };
         AddProgressFields(progressEvent, line);
-        Append(Path.Combine(directory, progressEvent.GoalId.Value + ".jsonl"), line);
+        if (!Append(Path.Combine(directory, progressEvent.GoalId.Value + ".jsonl"), line) || committed is null)
+            return;
+
+        // Notify only after the durable append releases its file lock. Replay skips this callback.
+        try
+        {
+            committed(new GoalLifecycleCommit(progressEvent.GoalId, line["eventType"]!.GetValue<string>(),
+                line["timestamp"]!.GetValue<DateTimeOffset>(), progressEvent.TaskId?.Value, null,
+                progressEvent.OperatorIntentApplied is not null));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Goal lifecycle notification failed for {progressEvent.GoalId}: {ex.Message}");
+        }
     }
 
     internal static void AddProgressFields(ProgressEvent progressEvent, JsonObject obj)
