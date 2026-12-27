@@ -96,12 +96,12 @@ Of 119 direct driver files, 97 moved byte-for-byte. Root still compiles 22, incl
 
 | Project | Files | Peak private bytes | Wall seconds |
 | --- | ---: | ---: | ---: |
-| Infrastructure.Conductor.Tests | 154 | Pending | Pending |
-| Infrastructure.Tests | 4330 | Pending | Pending |
+| Infrastructure.Conductor.Tests | 154 | 1,340,375,040 | 30.99 |
+| Infrastructure.Tests | 4330 | 6,561,263,616 | 217.71 |
 
 Linked runnable classes such as LandingExecutorTests, GoalWorktreeTestsAcceptanceRetry and PreReviewEvidenceRelaunchProvenanceLaunchPathTests run in both projects. Before the Batch move, root retained 147 Batch, four Continuity and eight Steward files.
 
-Acceptance supplies the two cold runs from the reproduction block above for comparison with the historical 4.0 GB and 13–14 minute baseline.
+The file counts describe the Driver slice. The peak and wall columns use the post-Batch runs at `4aa7e7355` below. A concurrent merge-train acceptance gate inflated wall times.
 
 ## Batch slice
 
@@ -114,10 +114,16 @@ The other 14 compile solely in Infrastructure.Tests. In particular, the live-tre
 `ConductorLoopStepFixture` directly. `ConductorBatchLoopTestsReapFault.cs` now compiles
 directly in Conductor and loses its root occurrence.
 
-| Project | Direct .cs files after Batch |
-| --- | ---: |
-| Infrastructure.Conductor.Tests | 289 |
-| Infrastructure.Tests | 4230 |
+| Project | Direct .cs files after Batch | Peak private bytes | Wall seconds |
+| --- | ---: | ---: | ---: |
+| Infrastructure.Conductor.Tests | 289 | 1,340,375,040 | 30.99 |
+| Infrastructure.Tests | 4230 | 6,561,263,616 | 217.71 |
+
+The operator ran the cold-build reproduction block at `4aa7e7355` while a merge-train acceptance gate was running on the host, inflating wall times. Each project passed attribution with one compiler PID and one output invocation. The supplied summary omitted PID values and sample counts.
+
+At `390733a4e`, before the final moves, the same procedure measured Infrastructure.Conductor.Tests at 1,291,898,880 private bytes in 14.91 seconds and Infrastructure.Tests at 6,559,727,616 private bytes in 151.38 seconds. Host load for that run was unreported.
+
+Across the two runs, the root compiler peaked at 6.56 GB, above the historical 4.0 GB baseline. Root builds took about 2.5 to 3.6 minutes against the historical 13–14 minutes. Conductor peaked at 1.29 to 1.34 GB and built in 14.91 to 30.99 seconds.
 
 Direct counts exclude links and subdirectories. The root count includes 22 new helper files.
 Conductor gained the serial collection definition for `IsolatedDotnetRoot`. The Batch slice adds
@@ -211,19 +217,21 @@ Paths are relative to Infrastructure.Tests.
 
 ### Discovery and measurement
 
-Use the same Debug net10.0 environment at base and at the source revision containing the move.
-Run each project's MTP runner with `--list-tests` and no filters. Preserve the project of
-origin for attribution. Concatenate the two projects' display names, one line per occurrence,
-and sort with `[StringComparer]::Ordinal` for `base.txt` and `head.txt` in
-`docs/triage/conductor-test-project-batch-slice-test-names/`. Record both commit IDs.
+The operator ran `dotnet <test dll> --list-tests` for both Debug net10.0 projects at
+`722d4da63` (second parent of `b90760324`) and `4aa7e7355` with `chcp 65001`.
+Split on LF only, trim indented lines before the discovery summary, combine both
+projects and sort ordinally. The [four UTF-8 lists](conductor-test-project-batch-slice-test-names/)
+use LF endings and preserve each occurrence.
 
-The Batch links contain no test methods, so expect an empty `added.txt`. Verify this against discovery.
-Attribute discoveries to their declaring files, including partial classes. For `removed.txt`, take
-the base Conductor discoveries of ReapFault. Sort each the same way. For every name,
-check that removed occurrences fit within base, head equals base plus added minus removed,
-and every distinct base name survives. Record the source revision alongside both cold
-runs from Reproduction, including compiler PID and sample count. Use those post-Batch
-observations in the Driver table and compare both projects with the 4.0 GB and 13–14 minute baseline.
+| Revision | Infrastructure.Tests | Infrastructure.Conductor.Tests | Total |
+| --- | ---: | ---: | ---: |
+| `base.txt` (`722d4da63`) | 45,823 | 1,757 | 47,580 |
+| `head.txt` (`4aa7e7355`) | 44,769 | 2,809 | 47,578 |
+
+The new links are helper-only, so `added.txt` is empty. Both names in `removed.txt`
+come from the previously linked `ConductorBatchLoopTestsReapFault.cs` (lines 13 and 55).
+Each occurs twice at base and once at head. Comparing all occurrences confirmed that
+head equals base plus added minus removed and every distinct base name survives.
 
 ## Next slice
 
