@@ -62,6 +62,18 @@ public sealed class AuthorBriefDraftLiveMeasurementCheckTests
     public void Run_IncompleteOrUnnumberedInstruction_Fails(string instruction) =>
         Assert.False(Check(Brief(extra: $"{instruction} {Owner}")).Passed);
 
+    [Theory]
+    [InlineData("queue time --live", "Queue time = 0.", false)]
+    [InlineData("queue time --live", "Unknown count = 0.", false)]
+    [InlineData("cpu time --live", "Queue time = 0.", false)]
+    [InlineData("cpu time --live", "CPU time = 0.", true)]
+    [InlineData("cpu time --live", "Unknown count = 0.", true)]
+    public void Run_CpuTimeRequiresRelatedCommandAndBar(string command, string bar, bool expected)
+    {
+        var criterion = $"6. Run `{command}` for the last 30 landings. {bar} {Owner}";
+        Assert.Equal(expected, Check(Brief("Gate CPU time is unknown for 30 of 30 landings.", extra: criterion)).Passed);
+    }
+
     [Fact]
     public void Run_WaiverWithoutLiveCount_Passes() =>
         Assert.True(Check(Brief("The report lacks CPU data.")).Passed);
