@@ -333,7 +333,7 @@ public sealed class MainVerificationRemoteShardTests
 
     private sealed class Fixture : IDisposable
     {
-        private readonly ConductorVerbStartTests.Fixture _workspace = new();
+        private readonly ConductorStartSupport.Fixture _workspace = new();
         private readonly IsolatedBuildSlotGridScope _grid;
         private readonly DotnetBuildStorageRoot _storage;
         private readonly MainFullVerificationStore _store;

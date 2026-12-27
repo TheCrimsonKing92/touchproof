@@ -10,7 +10,7 @@ public sealed class ProgressiveReviewSteeringStoreVersionedSetupTests
     [InlineData(true)]
     public async Task SetupLegacyOrOlderPreservesRowsAndIsIdempotent(bool older)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = DatabasePath(fixture);
         var expected = CreateLegacySteeringDatabase(path);
         using (var legacy = OpenConnection(path, SqliteOpenMode.ReadWrite))
@@ -58,7 +58,7 @@ public sealed class ProgressiveReviewSteeringStoreVersionedSetupTests
     [Fact]
     public void SetupNewerVersionLeavesBytesSchemaAndJournalModeUntouched()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = DatabasePath(fixture);
         CreateLegacySteeringDatabase(path);
         ProgressiveReviewSteeringStoreSetup.Setup(path);
@@ -85,7 +85,7 @@ public sealed class ProgressiveReviewSteeringStoreVersionedSetupTests
     [InlineData("newer", StoreSchemaState.Newer)]
     public void OpenReadOnlyRequiresCurrentSchemaWithoutMutation(string scenario, StoreSchemaState state)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = Path.Combine(fixture.Workspace.RootDirectory, "absent-directory", "progressive-review-steering.db");
         if (scenario == "unversioned")
             CreateLegacySteeringDatabase(path);
@@ -121,7 +121,7 @@ public sealed class ProgressiveReviewSteeringStoreVersionedSetupTests
     [Fact]
     public async Task OpenReadOnlyReturnsWriterRowsAndRejectsAllWrites()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = DatabasePath(fixture);
         var writer = SqliteProgressiveReviewSteeringStore.ForDirectory(fixture.Workspace.OrchestratorDirectory);
         var time = DateTimeOffset.Parse("2026-07-01T12:00:00Z");
@@ -163,7 +163,7 @@ public sealed class ProgressiveReviewSteeringStoreVersionedSetupTests
     [Fact]
     public async Task SetupAndReadOnlyReadsPreserveLegacyJournalMode()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = DatabasePath(fixture);
         var expected = CreateLegacySteeringDatabase(path);
         var journalMode = JournalMode(path);
@@ -181,7 +181,7 @@ public sealed class ProgressiveReviewSteeringStoreVersionedSetupTests
     [Fact]
     public void SetupVersionFailureRollsBackAllTablesAndIndexes()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = DatabasePath(fixture);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using (var connection = OpenConnection(path, SqliteOpenMode.ReadWriteCreate))
@@ -201,7 +201,7 @@ public sealed class ProgressiveReviewSteeringStoreVersionedSetupTests
         Assert.Null(StoreSchemaVersions.Read(readBack, StoreSchemaRegistry.ProgressiveReviewSteering.StoreName));
     }
 
-    private static string DatabasePath(ConductorVerbStartTests.Fixture fixture) =>
+    private static string DatabasePath(ConductorStartSupport.Fixture fixture) =>
         Path.Combine(fixture.Workspace.OrchestratorDirectory, "progressive-review-steering.db");
 
     private static ProgressiveReviewSteerReceipt[] ExpectedReceipts()

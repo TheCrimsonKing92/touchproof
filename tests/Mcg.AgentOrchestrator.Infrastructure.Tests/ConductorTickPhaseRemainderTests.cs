@@ -1,3 +1,4 @@
+using static TickPhaseSupport;
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -33,16 +34,16 @@ public sealed class ConductorTickPhaseRemainderTests(ITestOutputHelper output) :
             }
         }, janitorialTimestamp: clock.JanitorialTimestamp).WithDiagnosticTimeProvider(clock);
 
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        var sweep = ConductorBatchLoopTestsStepLedger.Phase(tick, "sweep");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        var sweep = ConductorLoopStepFixture.Phase(tick, "sweep");
         AssertRemainder(sweep, "sweep");
         Assert.Contains(" sweep_remainder_ms=40 ", sweep, StringComparison.Ordinal);
         Assert.Contains(" terminal_sweep_ms=60 ", sweep, StringComparison.Ordinal);
         Assert.Contains(" readmit_setaside_ms=40 ", sweep, StringComparison.Ordinal);
         Assert.Contains(" policy_decision_checkpoint_persist_ms=40 ", sweep, StringComparison.Ordinal);
         Assert.Contains(" sweep-phase-remainder=0 ", sweep, StringComparison.Ordinal);
-        AssertRemainder(ConductorBatchLoopTestsStepLedger.Phase(tick, "prewalk"), "prewalk");
-        AssertRemainder(ConductorBatchLoopTestsStepLedger.Phase(tick, "acceptance-admission"), "admission");
+        AssertRemainder(ConductorLoopStepFixture.Phase(tick, "prewalk"), "prewalk");
+        AssertRemainder(ConductorLoopStepFixture.Phase(tick, "acceptance-admission"), "admission");
     }
 
     private static void RecordMeasuredSteps(FixtureClock clock)
@@ -67,16 +68,5 @@ public sealed class ConductorTickPhaseRemainderTests(ITestOutputHelper output) :
         Assert.EndsWith($",{phase}-remainder:40", rootWall, StringComparison.Ordinal);
         var steps = Assert.Single(line.Split(' '), token => token.StartsWith($"{phase}_steps=", StringComparison.Ordinal));
         Assert.Contains("fixture-child:", steps, StringComparison.Ordinal);
-    }
-
-    internal sealed class FixtureClock : TimeProvider
-    {
-        private long _milliseconds;
-
-        public override long TimestampFrequency => 1_000;
-        public override long GetTimestamp() => _milliseconds;
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddMilliseconds(_milliseconds);
-        public long JanitorialTimestamp() => _milliseconds * Stopwatch.Frequency / TimestampFrequency;
-        internal void Advance(int milliseconds) => _milliseconds += milliseconds;
     }
 }

@@ -14,7 +14,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void PlanTreeReuse_RefreshedSoloHeadMatchesAcrossBranches()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var checkout = fixture.Workspace.ExecutionDirectory;
         Git(checkout, "init", "-b", "main");
         var differentCommit = Commit(checkout, "different tree");
@@ -52,7 +52,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void ExecutePlan_DifferentTreeAndFailedMatchingClass_BothStillRun()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var checkout = fixture.Workspace.ExecutionDirectory;
         Git(checkout, "init", "-b", "main");
         var differentCommit = Commit(checkout, "different tree");
@@ -76,7 +76,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void ExecutePlan_CachedSoloPartitionStillRuns()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var checkout = fixture.Workspace.ExecutionDirectory;
         Git(checkout, "init", "-b", "main");
         var otherCommit = Commit(checkout, "different tree");
@@ -101,7 +101,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void ExecutePlan_NoMatchingAttempt_LeavesFullPlanUnchanged()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var checkout = fixture.Workspace.ExecutionDirectory;
         Git(checkout, "init", "-b", "main");
         var differentCommit = Commit(checkout, "different tree");
@@ -123,7 +123,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void PlanTreeReuse_UnreadableSoloRecord_PreservesTrainEvidence()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var checkout = fixture.Workspace.ExecutionDirectory;
         Git(checkout, "init", "-b", "main");
         var commit = Commit(checkout, "verified tree");
@@ -148,7 +148,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [InlineData(true)]
     public void ExecutePlan_UnavailableMatchingLanePlan_LeavesFullPlanUnchanged(bool malformedPlan)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var checkout = fixture.Workspace.ExecutionDirectory;
         Git(checkout, "init", "-b", "main");
         var check = CreateFullCheck(checkout);
@@ -174,7 +174,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void ExecutePlan_MissingObligationRetainedClass_StillRunsThatClass()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var checkout = fixture.Workspace.ExecutionDirectory;
         Git(checkout, "init", "-b", "main");
         var check = CreateFullCheck(checkout);
@@ -200,7 +200,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [InlineData(true, true)]
     public void ReadTrainReuseSources_RequiresReceiptForTheRecordedTreeAndNativeTrx(bool matchingReceipt, bool cachedPartition)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var root = fixture.Workspace.ExecutionDirectory;
         var evidenceDirectory = Directory.CreateDirectory(Path.Combine(root, "merge-train-evidence")).FullName;
         var trx = WriteTrx(evidenceDirectory, "00-inner-train.parser", ("Specs.Parser", "Reads", "Passed"));
@@ -243,7 +243,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void ResolveTreeReuse_MatchingTrees_CombinePassingEvidenceAndIgnoreOtherTrees()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var first = WriteTrx(fixture.Workspace.ExecutionDirectory, "first",
             ("Specs.Parser", "Reads", "Passed"), ("Specs.Writer", "Writes", "Passed"));
         var second = WriteTrx(fixture.Workspace.ExecutionDirectory, "second",
@@ -267,7 +267,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [InlineData(null)]
     public void ResolveTreeReuse_NonpassingCaseInAnyMatchingAttempt_VetoesTheClass(string? outcome)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var first = WriteTrx(fixture.Workspace.ExecutionDirectory, "first",
             ("Specs.Parser", "Reads", "Passed"));
         var second = WriteTrx(fixture.Workspace.ExecutionDirectory, "second",
@@ -284,7 +284,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void ResolveTreeReuse_ExpectedClassWithNoRows_VetoesOnlyThatClass()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var first = WriteTrx(fixture.Workspace.ExecutionDirectory, "first",
             ("Specs.Parser", "Reads", "Passed"));
         var second = WriteTrx(fixture.Workspace.ExecutionDirectory, "second",
@@ -300,7 +300,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [Fact]
     public void ResolveTreeReuse_MissingExecutionIdForSharedTestId_VetoesTheClass()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var trx = WriteTrx(fixture.Workspace.ExecutionDirectory, "cases",
             ("Specs.Parser", "Reads", "Passed"), ("Specs.Writer", "Writes", "Passed"));
         var document = XDocument.Load(trx);
@@ -323,7 +323,7 @@ public sealed class MainFullVerificationTreeReuseTests
     [InlineData(true, "trx-unavailable")]
     public void ResolveTreeReuse_MissingMatchingTrx_VetoesOnlyScheduledClasses(bool hasPath, string reason)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var first = WriteTrx(fixture.Workspace.ExecutionDirectory, "first",
             ("Specs.Parser", "Reads", "Passed"), ("Specs.Writer", "Writes", "Passed"));
         var missing = Path.Combine(fixture.Workspace.ExecutionDirectory, "missing.trx");

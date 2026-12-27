@@ -75,7 +75,7 @@ public sealed class TickPassCompletionModelTests(ITestOutputHelper output) : Con
         var holders = new AcceptanceHolderExitFixture();
         var gates = new ConductorGroupedGateAttemptCoordinator(Path.Combine(_root, "attempts"),
             generationId: 111, isProcessAlive: pid => pid == 222, utcNow: () => now, classifyHolder: holders.Classify);
-        var attempt = ConductorLiveGroupedGateCountTests.SaveAttempt(gates, _root, "train");
+        var attempt = GroupedGateSupport.SaveAttempt(gates, _root, "train");
         var kernel = new AgentOrchestratorKernel();
         CreateVerifiedSimpleGoal(kernel, "Update conductor runtime");
         var waits = 0;
@@ -92,8 +92,8 @@ public sealed class TickPassCompletionModelTests(ITestOutputHelper output) : Con
                 if (++polls == 10) File.WriteAllText(Stop, "Drain did not hand off");
                 return ConductorLiveGroupedGateCount.Count(gates);
             },
-            selfRelaunchEnabled: true, selfRelaunch: _ => ConductorLiveGroupedGateCountTests.Handoff())
-            .Run(kernel, ConductorLiveGroupedGateCountTests.LandingDriver(() => { }),
+            selfRelaunchEnabled: true, selfRelaunch: _ => GroupedGateSupport.Handoff())
+            .Run(kernel, GroupedGateSupport.LandingDriver(() => { }),
                 ConductorAutonomyPolicy.Conservative, Stop, maxIterations: 10,
                 watchInterval: TimeSpan.FromSeconds(1), keepAliveWhenIdle: true, sleepFunc: _ =>
                 {

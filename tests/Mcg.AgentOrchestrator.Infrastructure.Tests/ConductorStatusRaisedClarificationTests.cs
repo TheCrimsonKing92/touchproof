@@ -15,7 +15,7 @@ public sealed class ConductorStatusRaisedClarificationTests
     [Fact]
     public async Task Status_AuthorHeldClarification_PrintsIncidentAndPreservesStore()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var kernel = CreateKernel();
         await Save(fixture.Workspace, kernel);
         var store = CollaborationItemStore.ForDirectory(fixture.Workspace.OrchestratorDirectory);
@@ -47,7 +47,7 @@ public sealed class ConductorStatusRaisedClarificationTests
     [InlineData(true)]
     public async Task Status_NoMatchingAuthorHold_PrintsAwaitingClarification(bool otherTarget)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var kernel = CreateKernel();
         var store = CollaborationItemStore.ForDirectory(fixture.Workspace.OrchestratorDirectory);
         var item = await Raise(store);
@@ -64,7 +64,7 @@ public sealed class ConductorStatusRaisedClarificationTests
     [Fact]
     public async Task Status_KernelAndStoreClarifications_SumsBothSources()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var kernel = CreateKernel();
         var second = kernel.CreateGoal(new GoalId("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), "kernel clarification");
         kernel.RequestHumanInput(second.Id, null, "Which scope?", HumanWaitKind.SpecClarification);
@@ -85,7 +85,7 @@ public sealed class ConductorStatusRaisedClarificationTests
     [InlineData("keyless")]
     public async Task Status_NonAttentionItems_LeavesBaselineCountUnchanged(string scenario)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var kernel = CreateKernel();
         if (scenario is "parked" or "completed")
         {
@@ -123,7 +123,7 @@ public sealed class ConductorStatusRaisedClarificationTests
     [Fact]
     public async Task Status_UnreadableStore_ReportsUnavailableWithoutFailing()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         await Save(fixture.Workspace, CreateKernel());
         var bytes = Encoding.ASCII.GetBytes("not a sqlite db!");
         Assert.Equal(16, bytes.Length);
@@ -143,7 +143,7 @@ public sealed class ConductorStatusRaisedClarificationTests
     [Fact]
     public async Task Status_MissingStore_PreservesHumanOutputAndCreatesNoStore()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         await Save(fixture.Workspace, CreateKernel());
         Assert.False(File.Exists(StorePath(fixture.Workspace)));
 
@@ -205,7 +205,7 @@ public sealed class ConductorStatusRaisedClarificationTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"],
-            workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(null),
+            workspace, lockProbe: new ConductorStartSupport.FixedProbe(null),
             bootTime: () => DateTimeOffset.UnixEpoch, mainCommit: () => "def456", output: output, error: error,
             userPathReader: ConductorStatusSeededFixture.UnavailableUserPath));
         Assert.Equal("", error.ToString());

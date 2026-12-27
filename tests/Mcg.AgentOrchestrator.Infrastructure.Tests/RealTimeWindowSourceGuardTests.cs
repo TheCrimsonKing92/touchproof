@@ -6,7 +6,7 @@ public sealed class RealTimeWindowSourceGuardTests
     [
         ("AcceptanceOutputCaptureTests.cs", "ConsumedSubBufferOutputIsPublishedWhileSourceRemainsOpen"),
         ("AcceptanceOutputCaptureTests.cs", "TerminalOnlyFlushControlWithholdsLiveBytesButPreservesFinalOutput"),
-        ("ConductorBatchLoopTestsParallelAcceptance.cs", "BatchLoopDocIntersectionAdmitsConcurrentlyWithEvidence")
+        ("Conductor/ConductorBatchLoopTestsParallelAcceptance.cs", "BatchLoopDocIntersectionAdmitsConcurrentlyWithEvidence")
     ];
 
     [Xunit.Fact]

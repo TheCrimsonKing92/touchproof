@@ -148,8 +148,8 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
             Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
             return fixture.Root;
         });
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(new ConductorBatchLoop(), kernel, walkDriver);
-        var line = ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+        var tick = ConductorLoopStepFixture.OneTick(new ConductorBatchLoop(), kernel, walkDriver);
+        var line = ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
         var totals = line.Split(' ').Single(part => part.StartsWith("walk_substeps=", StringComparison.Ordinal));
         string[] expected =
         [

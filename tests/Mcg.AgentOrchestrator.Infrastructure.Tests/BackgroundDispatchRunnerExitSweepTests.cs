@@ -9,7 +9,7 @@ public sealed class BackgroundDispatchRunnerExitSweepTests
         var root = Path.Combine(Path.GetTempPath(), $"mcg-exit-sweep-failed-{Guid.NewGuid():N}");
         try
         {
-            var (kernel, goal, task, process) = DispatchExitSweepEligibilityTests.SeedExitedRound(
+            var (kernel, goal, task, process) = DispatchExitSupport.SeedExitedRound(
                 WorkTaskStatus.Failed,
                 root);
             var dispatchBefore = task.LastDispatch;
@@ -56,7 +56,7 @@ public sealed class BackgroundDispatchRunnerExitSweepTests
         var root = Path.Combine(Path.GetTempPath(), $"mcg-exit-sweep-cancelled-{Guid.NewGuid():N}");
         try
         {
-            var (kernel, goal, task, _) = DispatchExitSweepEligibilityTests.SeedExitedRound(
+            var (kernel, goal, task, _) = DispatchExitSupport.SeedExitedRound(
                 WorkTaskStatus.Cancelled,
                 root);
             var verificationsBefore = task.VerificationHistory.Count;

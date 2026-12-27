@@ -66,7 +66,7 @@ public sealed class OwnerFleetProviderHoldTests
     [Fact]
     public async Task WorkspaceReader_MissingDatabaseIsEmptyAndSavedExhaustionIsVisible()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         Assert.False(File.Exists(workspace.SqliteStatePath));
         Assert.Empty(ProviderUsageHoldReader.ReadWorkspace(workspace, At));

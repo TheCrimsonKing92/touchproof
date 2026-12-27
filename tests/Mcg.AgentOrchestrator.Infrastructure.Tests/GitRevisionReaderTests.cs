@@ -318,7 +318,7 @@ public sealed class GitRevisionReaderTests : IDisposable
     public void Resolve_UnsafeBatchInput_UsesOneShot(string revision)
     {
         var repo = CreateRepository();
-        var expected = GitCli.Run(repo, "rev-parse", "--verify", revision);
+        var expected = GitCli.RunDirect(repo, "rev-parse", "--verify", revision);
         var launches = new LaunchRecording();
         var success = reader.TryResolve(repo, revision, out var objectId);
         Assert.Equal(expected.Succeeded && !string.IsNullOrWhiteSpace(expected.Output), success);
@@ -352,7 +352,7 @@ public sealed class GitRevisionReaderTests : IDisposable
 
     private static string Oracle(string repo, string revision)
     {
-        var result = GitCli.Run(repo, "rev-parse", "--verify", revision);
+        var result = GitCli.RunDirect(repo, "rev-parse", "--verify", revision);
         Assert.True(result.Succeeded, result.Error);
         Assert.False(string.IsNullOrWhiteSpace(result.Output));
         return result.Output.Trim();

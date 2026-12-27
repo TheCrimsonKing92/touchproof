@@ -198,7 +198,7 @@ public sealed class CriterionEvidenceBindPublicationIntentTests
                 loadOperatorIntentTargets: ids => Repository.LoadGoalsAsync(ids).GetAwaiter().GetResult());
             var runner = new BackgroundDispatchRunner(isStillRunning: _ => false);
             var observations = new Dictionary<string, ConductorGoalReloadObservation>();
-            var result = ConductorOperatorIntentBoundary.Apply(Kernel, ConductorBatchLoopTestsStepLedger.FixtureDriver(),
+            var result = ConductorOperatorIntentBoundary.Apply(Kernel, ConductorLoopStepFixture.FixtureDriver(),
                 onlyGoalId: _goalId.Value, new Dictionary<string, GoalSnapshotCheckpointResult>(), Coordinator,
                 (kernel, goalId, skipGoalPreparation) => OperatorIntentTargetPreparation.PrepareOperatorIntentTarget(
                     context, kernel, goalId, runner, observations,

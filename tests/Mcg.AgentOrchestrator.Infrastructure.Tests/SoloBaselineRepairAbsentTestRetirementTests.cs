@@ -286,7 +286,7 @@ public sealed class SoloBaselineRepairAbsentTestRetirementTests
         {
             _workspace = SoloRepairWorkflowTests.Workspace(_fixture);
             Store = new(Path.Combine(_workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
-            Finding = SoloRepairReplayTests.Finding() with
+            Finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = _fixture.Context.CandidateSha,
                 Main = _fixture.Context.MainSha,

@@ -36,7 +36,7 @@ public sealed class AdmissionFactsMainAdvanceTests(ITestOutputHelper output) : C
         {
             driver.BeginAdmissionFacts([goal], kernel);
             Assert.True(entered.Wait(TimeSpan.FromSeconds(60)), "New-main derivation did not start.");
-            var pending = ConductorBatchLoopTestsStepLedger.OneTick(new(), kernel, driver);
+            var pending = ConductorLoopStepFixture.OneTick(new(), kernel, driver);
             Assert.Contains(pending.ProgressLines!, line => line.Contains("reason=admission-facts-pending") && line.Contains($"main={main}"));
             Assert.DoesNotContain(pending.ProgressLines!, line => line.Contains("result=admitted"));
             release.Set();
@@ -44,8 +44,8 @@ public sealed class AdmissionFactsMainAdvanceTests(ITestOutputHelper output) : C
             reader.Derivation.BeforeDerive = null;
             driver.BeginAdmissionFacts([goal], kernel);
             AdmissionFactsTestData.Wait(reader.Derivation.Completion, "New-main facts did not finish.");
-            var ready = ConductorBatchLoopTestsStepLedger.OneTick(new(), kernel, driver);
-            Assert.Contains("admission_facts=ready:1,pending:0", ConductorBatchLoopTestsStepLedger.Phase(ready, "acceptance-admission"));
+            var ready = ConductorLoopStepFixture.OneTick(new(), kernel, driver);
+            Assert.Contains("admission_facts=ready:1,pending:0", ConductorLoopStepFixture.Phase(ready, "acceptance-admission"));
             Assert.Equal(main, Assert.IsType<AdmissionFacts>(reader.Facts(goal.Id)).Inputs.Main);
         }
         finally { release.Set(); driver.AdmissionFacts.Stop(); AdmissionFactsTestData.Wait(reader.Derivation.Completion, "Worker did not stop."); }

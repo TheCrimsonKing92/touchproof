@@ -32,7 +32,7 @@ public sealed class AcceptanceCohortWorkflowTestsMainSuspectReleaseProbe : Accep
             };
 
             var result = await driver.CreateMainSuspectReleaseProbe().RunAsync(tip,
-                AcceptanceEngineMainSuspectReleaseTests.Tests, CancellationToken.None);
+                MainSuspectReleaseSupport.Tests, CancellationToken.None);
 
             Assert.Equal(expected, result.Outcome.ToString());
             Assert.Equal(1, verifier.Calls);

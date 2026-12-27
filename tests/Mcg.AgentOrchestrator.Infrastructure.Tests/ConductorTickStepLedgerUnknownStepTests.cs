@@ -9,7 +9,7 @@ public sealed class ConductorTickStepLedgerUnknownStepTests(ITestOutputHelper ou
     public void SweepLine_ReportsAnUnlistedStepOnlyWhenMeasured(bool measureStep)
     {
         var (kernel, _) = SimpleGoal();
-        var clock = new ConductorTickPhaseRemainderTests.FixtureClock();
+        var clock = new TickPhaseSupport.FixtureClock();
         var cpu = TimeSpan.Zero;
         const string name = "zz-unlisted-step";
         var loop = new ConductorBatchLoop(measuredSweep: _ =>
@@ -21,8 +21,8 @@ public sealed class ConductorTickStepLedgerUnknownStepTests(ITestOutputHelper ou
             return null;
         }, processCpuTime: () => cpu, janitorialTimestamp: clock.JanitorialTimestamp).WithDiagnosticTimeProvider(clock);
 
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, MakeDriver());
-        var sweep = ConductorBatchLoopTestsStepLedger.Phase(tick, "sweep");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, MakeDriver());
+        var sweep = ConductorLoopStepFixture.Phase(tick, "sweep");
         Assert.Contains(" elapsed_ms=7 ", sweep, StringComparison.Ordinal);
         if (measureStep)
         {

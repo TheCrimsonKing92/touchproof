@@ -120,7 +120,7 @@ public sealed class ConductorHeldVisitSkipPathServiceTests(ITestOutputHelper out
         Assert.Equal(2, fixture.FullHold());
     }
 
-    private static string WalkPhase(BatchTickSummary tick) => ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+    private static string WalkPhase(BatchTickSummary tick) => ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
 
     private static string HeldDisposition(BatchTickSummary tick) =>
         Assert.Single(tick.ProgressLines!, line => line.StartsWith("GOAL ", StringComparison.Ordinal) &&

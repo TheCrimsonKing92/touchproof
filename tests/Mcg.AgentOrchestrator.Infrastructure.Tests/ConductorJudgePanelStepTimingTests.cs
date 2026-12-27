@@ -96,7 +96,7 @@ public sealed class ConductorJudgePanelStepTimingTests(ITestOutputHelper output)
     private static List<string> RunPrewalks(PanelIncrementalTestFixture fixture, int ticks)
     {
         var panel = fixture.Fixture.Panel;
-        var clock = new ConductorTickPhaseRemainderTests.FixtureClock();
+        var clock = new TickPhaseSupport.FixtureClock();
         var cpu = TimeSpan.Zero;
         var lines = new List<string>();
         var loop = new ConductorBatchLoop(utcNow: () => panel.Time.UtcNow, processCpuTime: () => cpu,
@@ -120,7 +120,7 @@ public sealed class ConductorJudgePanelStepTimingTests(ITestOutputHelper output)
         loop.Run(panel.Kernel, MakeDriver(utcNow: () => panel.Time.UtcNow), ConductorAutonomyPolicy.Conservative,
             Path.Combine(panel.Root, "stop.signal"), maxIterations: ticks, watchInterval: TimeSpan.FromMilliseconds(1),
             sleepFunc: _ => false, keepAliveWhenIdle: true, persistGoalTick: (_, _) => { },
-            onTick: tick => lines.Add(ConductorBatchLoopTestsStepLedger.Phase(tick, "prewalk")));
+            onTick: tick => lines.Add(ConductorLoopStepFixture.Phase(tick, "prewalk")));
         return lines;
     }
 }

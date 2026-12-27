@@ -88,9 +88,9 @@ public sealed class TerminalGoalSweepBuildRootCadenceTests : IDisposable
                 var result = ConductorTickStepLedger.Measure("owned-root-reap", () => indexed.Tick([(goal, GoalStatus.Parked)], LiveOwner));
                 return new TerminalGoalSweepResult([]) { OwnedRoots = result };
             }, processCpuTime: () => cpu);
-            var tick = ConductorBatchLoopTestsStepLedger.OneTick(
-                loop, kernel, ConductorBatchLoopTestsStepLedger.FixtureDriver());
-            return ConductorBatchLoopTestsStepLedger.Phase(tick, "sweep");
+            var tick = ConductorLoopStepFixture.OneTick(
+                loop, kernel, ConductorLoopStepFixture.FixtureDriver());
+            return ConductorLoopStepFixture.Phase(tick, "sweep");
         }
 
         Assert.Contains(",owned-root-build-roots:7:1,", Tick());

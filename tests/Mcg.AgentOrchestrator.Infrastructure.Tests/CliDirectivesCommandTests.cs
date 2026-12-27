@@ -15,7 +15,7 @@ public sealed class CliDirectivesCommandTests
     [InlineData(true)]
     public void MissingStore_ListsEmptyWithoutWriting(bool json)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var before = Hashes(fixture.Workspace.RootDirectory);
         using var output = new StringWriter();
         Assert.Equal(0, CliDirectiveCommands.Run(json ? ["directives", "--json"] : ["directives"],
@@ -34,7 +34,7 @@ public sealed class CliDirectivesCommandTests
     [Fact]
     public void Json_UsesExactTenFieldEnvelope_OrdersAndFlagsRows_WithoutWrites()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         var first = Row("aaaaaaaa111111111111111111111111", At.AddHours(-2), At.AddHours(-1));
         var second = Row("bbbbbbbb111111111111111111111111", At.AddHours(-2), null);
@@ -71,7 +71,7 @@ public sealed class CliDirectivesCommandTests
     [Fact]
     public void Text_ListsExpiryAttributionAndExpiredMarker()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var row = Row("aaaaaaaa111111111111111111111111", At.AddHours(-2), At.AddHours(-1));
         new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath).TryAppendDirective(row, "source");
         var before = Hashes(fixture.Workspace.RootDirectory);
@@ -87,7 +87,7 @@ public sealed class CliDirectivesCommandTests
     [InlineData(true)]
     public void CorruptStore_ListingFailsWithoutRepair(bool json)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Directory.CreateDirectory(fixture.Workspace.OrchestratorDirectory);
         File.WriteAllText(fixture.Workspace.OperatorDirectivesStorePath, "not sqlite");
         var before = Hashes(fixture.Workspace.RootDirectory);

@@ -22,7 +22,7 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     [InlineData(18, false, "Breaking")]
     public void SetupPlan_ReportsOnlyDeclaredPendingExpandStepsAsExpand(int recorded, bool wal, string classification)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         Directory.CreateDirectory(workspace.OrchestratorDirectory);
         using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -54,7 +54,7 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     [Fact]
     public void SetupPlan_CurrentStateUsesIncumbentSupervisorGrammar()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         Directory.CreateDirectory(workspace.OrchestratorDirectory);
         StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
@@ -62,7 +62,7 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         using var error = new StringWriter();
 
         Assert.True(CliConductorCommand.Run(["conductor", "setup", "--plan"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), output: output, error: error) == 0, error.ToString());
+            lockProbe: new ConductorStartSupport.FixedProbe(null), output: output, error: error) == 0, error.ToString());
 
         var lines = output.ToString().Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         var stateLine = Assert.Single(lines, line => line.StartsWith("state-migrations: ", StringComparison.Ordinal));

@@ -14,7 +14,7 @@ public sealed class DriverSessionLabelDefaultTests
     [Fact]
     public async Task AgentWithoutFlag_PersistsLabelAndLinksLanding()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var goal = await SaveGoalAsync(workspace);
         Register(workspace, "original", Label, ActiveInterval);
@@ -56,7 +56,7 @@ public sealed class DriverSessionLabelDefaultTests
     [InlineData("human", "explicit", "explicit")]
     public async Task ActiveRegistration_RespectsExplicitFlagAndActorKind(string actorKind, string? flag, string? expected)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var goal = await SaveGoalAsync(workspace);
         Register(workspace, "original", Label, ActiveInterval);
@@ -73,7 +73,7 @@ public sealed class DriverSessionLabelDefaultTests
     [InlineData(true)]
     public async Task AgentWithoutFlag_LeavesMissingOrUnreadableStoreUntouched(bool corrupt)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var goal = await SaveGoalAsync(workspace);
         const string corruptContents = "Invalid SQLite database";
@@ -96,7 +96,7 @@ public sealed class DriverSessionLabelDefaultTests
     [InlineData(1, null)]
     public async Task AgentWithoutFlag_MatchesHalfOpenIntervalAtPersistedTime(int ticksFromStart, string? expected)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var goal = await SaveGoalAsync(workspace);
         var from = new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero);
@@ -121,7 +121,7 @@ public sealed class DriverSessionLabelDefaultTests
     [InlineData("driver ", null)]
     public async Task AgentWithoutFlag_UsesOnlyOneDistinctOrdinalLabel(string secondLabel, string? expected)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var goal = await SaveGoalAsync(workspace);
         Register(workspace, "original", Label, ActiveInterval);

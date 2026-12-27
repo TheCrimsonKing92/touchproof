@@ -9,10 +9,10 @@ public sealed class CliOwnerDigestBoardFillTests
     {
         using var h = new BoardFillAssessmentTestFixture();
         var first = h.Finished(h.Clock.UtcNow.AddDays(-1));
-        var second = h.Finished(h.Clock.UtcNow.AddDays(-2), BoardFillReadyItemSelectorTests.Item('b'));
-        var third = h.Finished(h.Clock.UtcNow.AddDays(-3), BoardFillReadyItemSelectorTests.Item('d'));
-        h.Finished(h.Clock.UtcNow.AddDays(-7).AddTicks(-1), BoardFillReadyItemSelectorTests.Item('e'));
-        h.Finished(h.Clock.UtcNow.AddTicks(1), BoardFillReadyItemSelectorTests.Item('f'));
+        var second = h.Finished(h.Clock.UtcNow.AddDays(-2), BoardFillReadyItems.Item('b'));
+        var third = h.Finished(h.Clock.UtcNow.AddDays(-3), BoardFillReadyItems.Item('d'));
+        h.Finished(h.Clock.UtcNow.AddDays(-7).AddTicks(-1), BoardFillReadyItems.Item('e'));
+        h.Finished(h.Clock.UtcNow.AddTicks(1), BoardFillReadyItems.Item('f'));
         var goal = h.Kernel.CreateGoal("Operator authored");
         h.Kernel.SetGoalSourceBacklogItemLink(goal.Id, second.BacklogItemId, SourceBacklogCoverage.Full);
         var assessment = new BoardFillDraftAssessment(BoardFillAssessmentTestFixture.Verified,
@@ -50,7 +50,7 @@ public sealed class CliOwnerDigestBoardFillTests
         Assert.Equal("", output.ToString());
         Assert.False(File.Exists(ConductorBoardFillDraftStore.DefaultPath(workspace)));
         var store = new ConductorBoardFillDraftStore(ConductorBoardFillDraftStore.DefaultPath(workspace));
-        var round = store.Begin(BoardFillReadyItemSelectorTests.Item() with { UpdatedAt = fixture.Clock.UtcNow }, fixture.Clock.UtcNow);
+        var round = store.Begin(BoardFillReadyItems.Item() with { UpdatedAt = fixture.Clock.UtcNow }, fixture.Clock.UtcNow);
         store.Finish(round, new("failed", 1, null, null, null, [], "fixture"), fixture.Clock.UtcNow);
         Assert.Equal(0, CliOwnerDigestCommand.Run(["owner-digest"], workspace, fixture.Clock, output));
         Assert.Contains("Board-fill drafts (last 7 days):" + Environment.NewLine +

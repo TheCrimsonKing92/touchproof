@@ -5,8 +5,8 @@ using Microsoft.Data.Sqlite;
 // Parallel-safe: each test owns its SQLite files and connections.
 public sealed class BoardFillEpicMembershipReuseTests
 {
-    private static readonly BacklogItem First = BoardFillReadyItemSelectorTests.Item('a');
-    private static readonly BacklogItem Second = BoardFillReadyItemSelectorTests.Item('b');
+    private static readonly BacklogItem First = BoardFillReadyItems.Item('a');
+    private static readonly BacklogItem Second = BoardFillReadyItems.Item('b');
 
     [Theory]
     [InlineData(true)]

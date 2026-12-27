@@ -11,10 +11,10 @@ using static AttributedFailureDeveloperRouteTests;
 // Every repository, database, artifact root and runner belongs to this fixture.
 internal sealed class SoloAttributedFailureRouteFixture : IDisposable
 {
-    internal const string First = "Sample.Tests.SoloTests.Fails";
+    internal const string First = SoloRepairSample.First;
     internal const string Long = "Sample.Tests.SoloTests.Long";
     internal const string Unknown = "Sample.Tests.SoloTests.Unknown";
-    internal const string Project = "tests/Sample.Tests/Sample.Tests.csproj";
+    internal const string Project = SoloRepairSample.Project;
     internal const string FirstCollisionProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/first/Mcg.AgentOrchestrator.Infrastructure.Collision.Tests.csproj";
     internal const string SecondCollisionProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/second/Mcg.AgentOrchestrator.Infrastructure.Collision.Tests.csproj";
     internal const string ManifestCheckName = "solo tests";

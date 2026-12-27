@@ -15,7 +15,7 @@ internal sealed class BoardFillTestHarness : IDisposable
     internal ConductorBoardFillDraftStore Store { get; }
     internal ConductorBoardFillHost Host { get; }
     internal ConductorAutonomyPolicy Policy { get; set; } = ConductorAutonomyPolicy.Permissive;
-    internal IReadOnlyList<BacklogItem> Items { get; set; } = [BoardFillReadyItemSelectorTests.Item()];
+    internal IReadOnlyList<BacklogItem> Items { get; set; } = [BoardFillReadyItems.Item()];
     internal Func<IReadOnlyList<BacklogItem>, IReadOnlySet<string>> EpicMembership { get; set; } =
         items => items.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
     internal TaskCompletionSource<bool> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -31,7 +31,7 @@ internal sealed class BoardFillTestHarness : IDisposable
     internal BoardFillTestHarness(Action? beforeRequiredEventDrain = null)
     {
         Directory.CreateDirectory(Root);
-        Clock.UtcNow = BoardFillReadyItemSelectorTests.Now;
+        Clock.UtcNow = BoardFillReadyItems.Now;
         Kernel = new(Clock);
         Store = new(StorePath);
         Host = NewHost(beforeRequiredEventDrain: beforeRequiredEventDrain);

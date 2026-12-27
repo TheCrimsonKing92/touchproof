@@ -8,7 +8,7 @@ public sealed class CliCancelDispatchRecoveryHintTests
     [Xunit.Fact]
     public async Task Queued_cancel_keeps_original_line_then_names_recovery_command()
     {
-        var (kernel, goal, task) = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.RunningTask();
+        var (kernel, goal, task) = CancelDispatchSupport.RunningTask();
         var root = Path.Combine(Path.GetTempPath(), $"cancel-cli-recovery-{Guid.NewGuid():N}");
         var workspace = OrchestratorWorkspace.ForDirectory(root);
         var context = new CliExecutionContext(kernel, workspace,

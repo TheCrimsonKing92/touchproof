@@ -8,8 +8,8 @@ public sealed class ConductorBoardFillHostFailureCapTests
     {
         using var h = new BoardFillTestHarness();
         h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 10 };
-        var first = BoardFillReadyItemSelectorTests.Item('a');
-        var second = BoardFillReadyItemSelectorTests.Item('b');
+        var first = BoardFillReadyItems.Item('a');
+        var second = BoardFillReadyItems.Item('b');
         h.Items = [first, second];
         h.Reply = () => new("failed", 1, null, null, null, [], "fixture");
 
@@ -47,7 +47,7 @@ public sealed class ConductorBoardFillHostFailureCapTests
     public async Task Failure_cap_compares_the_latest_body_or_note_stamp(bool noteChange)
     {
         using var h = new BoardFillTestHarness();
-        var old = BoardFillReadyItemSelectorTests.Item();
+        var old = BoardFillReadyItems.Item();
         var stamp = old.UpdatedAt.AddMinutes(1);
         var current = noteChange ? old with { Notes = [new(stamp, "New evidence")] } : old with { UpdatedAt = stamp };
         h.Items = [current];

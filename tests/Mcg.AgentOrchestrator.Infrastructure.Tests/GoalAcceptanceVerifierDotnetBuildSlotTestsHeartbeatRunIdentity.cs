@@ -8,7 +8,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdenti
     [Xunit.Fact]
     public void LegacyJsonWithoutRunIdLoadsAsNullAndRoundTrips()
     {
-        using var isolatedRoot = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolatedRoot = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var path = GateHeartbeatArtifacts.GetStableSlotPath(0);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         const string legacyJson = """
@@ -40,7 +40,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdenti
     [Xunit.InlineData(true)]
     public async Task GroupedGateRunIdentitySurvivesHeartbeatAndOccupantReaders(bool train)
     {
-        using var isolatedRoot = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolatedRoot = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var root = Path.Combine(Path.GetTempPath(), $"mcg-heartbeat-run-identity-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         var memberIds = new[] { new string('b', 32), new string('a', 32) };
@@ -91,7 +91,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdenti
     [Xunit.InlineData("focused")]
     public void Heartbeat_PushedOwner_SurvivesMirrorAndOccupantReaders(string kind)
     {
-        using var isolatedRoot = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolatedRoot = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var root = Path.Combine(Path.GetTempPath(), $"mcg-heartbeat-owner-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         using var heartbeatOwner = GateHeartbeatOwner.Push(root);
@@ -142,7 +142,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdenti
     [Xunit.InlineData("structural-coverage-permit-wait")]
     public void Write_PermitWait_StampsPushedOwner(string phase)
     {
-        using var isolatedRoot = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolatedRoot = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var path = GateHeartbeatArtifacts.GetStableSlotPath(0);
         var ownerDirectory = Path.Combine(Path.GetTempPath(), $"mcg-owner-{Guid.NewGuid():N}");
         using var owner = GateHeartbeatOwner.Push(ownerDirectory);
@@ -167,7 +167,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdenti
     [Xunit.InlineData("   ")]
     public void Write_ExistingOwner_PreservesRecordedValue(string recorded)
     {
-        using var isolatedRoot = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolatedRoot = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var path = GateHeartbeatArtifacts.GetStableSlotPath(0);
         using var owner = GateHeartbeatOwner.Push(Path.Combine(Path.GetTempPath(), "mcg-current-owner"));
         var snapshot = PermitWaitSnapshot("shard-permit-wait") with
@@ -190,7 +190,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdenti
     [Xunit.Fact]
     public void Write_UnboundOwner_OmitsOwnerProperty()
     {
-        using var isolatedRoot = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
+        using var isolatedRoot = ParallelAcceptanceSupport.IsolatedDotnetRootScope();
         var path = GateHeartbeatArtifacts.GetStableSlotPath(0);
         Assert.Null(GateHeartbeatOwner.Current);
         try

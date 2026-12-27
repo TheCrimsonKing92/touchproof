@@ -537,7 +537,7 @@ public sealed class SoloRepairRecheckScopeReaderTests
         var (candidate, main, _) = CreateLargeDiff(fixture);
         var scope = SoloRepairRecheckScopeReader.Read(Workspace(fixture), fixture.Goal, candidate, main);
         var eligibility = new SoloRepairFindingRecheckEligibility(scope);
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
 
         var untouched = eligibility.Decide(finding with { Identity = OtherTest });
         Assert.False(untouched.Affected);

@@ -28,9 +28,9 @@ public sealed class CliCommandTestsPersistentRunnerLoadCountersAcceptance : CliC
                 return null;
             }, processCpuTime: () => TimeSpan.Zero);
 
-            var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, ConductorBatchLoopTestsStepLedger.FixtureDriver());
+            var tick = ConductorLoopStepFixture.OneTick(loop, kernel, ConductorLoopStepFixture.FixtureDriver());
 
-            AssertPopulation(ConductorBatchLoopTestsStepLedger.Phase(tick, "sweep"));
+            AssertPopulation(ConductorLoopStepFixture.Phase(tick, "sweep"));
             Assert.NotNull(reloaded);
             Assert.Equal(openIds.Order(StringComparer.Ordinal), reloaded.Goals.Select(goal => goal.Id.Value).Order(StringComparer.Ordinal));
             Assert.Equal(5, reloaded.KnownDependencyGoalStatuses.Count);
@@ -151,7 +151,7 @@ public sealed class CliCommandTestsPersistentRunnerLoadCountersAcceptance : CliC
         var firstRun = Task.Run(() =>
         {
             BatchTickSummary? receipt = null;
-            firstLoop.Run(kernel, ConductorBatchLoopTestsStepLedger.FixtureDriver(), ConductorAutonomyPolicy.Manual,
+            firstLoop.Run(kernel, ConductorLoopStepFixture.FixtureDriver(), ConductorAutonomyPolicy.Manual,
                 Path.Combine(Path.GetDirectoryName(firstStore.DatabasePath)!, "stop"), maxIterations: 1,
                 quiet: true, onTick: tick => receipt = tick, persistTick: _ =>
                 {
@@ -199,7 +199,7 @@ public sealed class CliCommandTestsPersistentRunnerLoadCountersAcceptance : CliC
         BatchTickSummary ObserveSecondStore(Action observe)
         {
             BatchTickSummary? receipt = null;
-            new ConductorBatchLoop().Run(new AgentOrchestratorKernel(), ConductorBatchLoopTestsStepLedger.FixtureDriver(),
+            new ConductorBatchLoop().Run(new AgentOrchestratorKernel(), ConductorLoopStepFixture.FixtureDriver(),
                 ConductorAutonomyPolicy.Manual, Path.Combine(Path.GetDirectoryName(secondStore.DatabasePath)!, "stop"),
                 maxIterations: 1, watchInterval: TimeSpan.Zero, onTick: tick => receipt = tick, observeTickWithoutDispatch: observe);
             return Assert.IsType<BatchTickSummary>(receipt);
