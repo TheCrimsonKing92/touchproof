@@ -16,6 +16,19 @@ internal static class PlannerBriefAmendmentCriterionText
         @"(?:\A|\s)(?:TEST-VERIFIABLE|REAL-WORLD-DEPENDENT)\.?\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    internal static bool HasTrailingVerifiabilityTag(string ownership) =>
+        TrailingVerifiabilityTag.IsMatch(ownership);
+
+    internal static bool LacksOnlyVerifiabilityTag(string? proposed)
+    {
+        if (string.IsNullOrWhiteSpace(proposed) || MetaPhraseOpener.IsMatch(proposed) ||
+            LeadingEllipsis.IsMatch(proposed) ||
+            AcceptanceCriterionOwnershipMarker.ReadExecutor(proposed) is "missing" or "ambiguous" or "other-role")
+            return false;
+
+        return !HasTrailingVerifiabilityTag(AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(proposed));
+    }
+
     internal static string? GetIncompleteReason(
         string proposed, string proposedOwnership, string existing, string existingOwnership, int criterionIndex)
     {
@@ -44,7 +57,7 @@ internal static class PlannerBriefAmendmentCriterionText
         if (proposedLength < firstSentenceLength)
             return $"The proposed text is incomplete. Its body has {proposedLength} characters and the current criterion's first sentence has {firstSentenceLength}.";
 
-        if (!TrailingVerifiabilityTag.IsMatch(proposedOwnership))
+        if (!HasTrailingVerifiabilityTag(proposedOwnership))
             return "The proposed text has no verifiability tag. Supply the complete criterion ending with its owner sentence and verifiability tag.";
 
         return null;

@@ -27,6 +27,16 @@ internal static class PlannerScopeGrantRecordCheck
 
     internal static PlannerScopeGrantRefusal? Classify(string briefText, PlannerBriefAmendmentPayload amendment)
     {
+        if (amendment.Kind == PlannerBriefAmendmentKind.CriterionReplacement)
+        {
+            if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(amendment) is not null ||
+                !PlannerBriefAmendmentCriterionText.LacksOnlyVerifiabilityTag(amendment.ProposedText))
+                return null;
+
+            return new($"Planner, criterion {amendment.CriterionIndex} has no verifiability tag. " +
+                "Supply the complete criterion ending with its owner sentence and verifiability tag.");
+        }
+
         if (amendment.Kind != PlannerBriefAmendmentKind.ScopeGrant ||
             PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(amendment) is not { } entries)
             return null;

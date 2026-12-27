@@ -524,7 +524,15 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
             "in the next authoritative brief and returns the Planner to assigned work. Developer owns; Acceptance executes.";
         const string proposal = withoutTag + " TEST-VERIFIABLE.";
         var legacyBrief = OwnedBrief.Replace(" " + Ownership, string.Empty, StringComparison.Ordinal);
-        using var untagged = new AmendmentFixture(objective: legacyBrief, proposedText: withoutTag);
+        using var untagged = new AmendmentFixture(objective: legacyBrief, proposedText: proposal);
+        // Simulate a request stored before record-time tag validation.
+        var snapshot = untagged.Kernel.ExportSnapshot();
+        var request = Assert.Single(snapshot.HumanInputRequests);
+        untagged.Kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            HumanInputRequests = [request with { Amendment = request.Amendment! with { ProposedText = withoutTag } }]
+        });
+        Assert.Equal(withoutTag, untagged.Request.Amendment!.ProposedText);
         var original = untagged.Goal.AuthoritativeBrief;
 
         var rejected = await AcceptWithoutGrant(untagged);
