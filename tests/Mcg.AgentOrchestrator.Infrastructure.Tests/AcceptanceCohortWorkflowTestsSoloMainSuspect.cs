@@ -50,7 +50,7 @@ public sealed class AcceptanceCohortWorkflowTestsSoloMainSuspect : AcceptanceCoh
         {
             Assert.Equal(SoloHoldReasons.RepairPending, decision.DiscriminatingEvidence);
             Assert.Equal(GoalStatus.AcceptanceFailed, fixture.Goal.Status);
-            Assert.Equal(2, SoloRepairReplayTests.Count(repairStore, "solo_repair_dependency"));
+            Assert.Equal(2, SoloRepairReplaySupport.Count(repairStore, "solo_repair_dependency"));
         }
         else
         {
@@ -58,7 +58,7 @@ public sealed class AcceptanceCohortWorkflowTestsSoloMainSuspect : AcceptanceCoh
             Assert.Contains("Current candidate and integration revisions are required.", held.Reason, StringComparison.Ordinal);
             Assert.Equal(ConductorHoldOwner.Operator, held.Owner);
             Assert.Equal(GoalStatus.Verified, fixture.Goal.Status);
-            Assert.Equal(0, SoloRepairReplayTests.Count(repairStore, "solo_repair_dependency"));
+            Assert.Equal(0, SoloRepairReplaySupport.Count(repairStore, "solo_repair_dependency"));
             var unresolved = new SoloBaselineRepairStore(repairStore).ReadFindings(fixture.Goal.Id.Value);
             Assert.Equal(new[] { SoloAttributedFailureRouteFixture.First, SoloAttributedFailureRouteFixture.Long },
                 unresolved.Select(finding => finding.Identity).Order(StringComparer.Ordinal).ToArray());

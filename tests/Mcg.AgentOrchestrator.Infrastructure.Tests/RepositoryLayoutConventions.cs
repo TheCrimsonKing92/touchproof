@@ -37,7 +37,6 @@ internal static class RepositoryLayoutConventions
         new[]
         {
             "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTests.cs",
-            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierTests.cs",
             "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LauncherScriptTests.cs",
             "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PostLandingCanaryTests.cs",
             "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProcessStartInfoSourceGuardTests.cs",

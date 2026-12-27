@@ -405,7 +405,7 @@ internal static class SourceSizeRatchet
             // environment seam; the production verifier remains at its prior ceiling.
             // Goal 56ff780e keeps passed/failed/unknown shard-completion producer coverage in its owning
             // test class as required by criterion 3; measured 1643 lines, no extra headroom.
-            new SourceSizeCeiling("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierTests.cs", 1454),
+            new SourceSizeCeiling("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierTests.cs", 1359),
             // Goal 682f25a1 re-derived this row after integrating goal c2eae988, whose fault-isolation
             // eligibility coverage had already added 173 net lines before the multi-file ratchet landed.
             // Goal ce3c3917 adds the two MakeDriver forwarding seams required to inject and capture the
@@ -508,7 +508,7 @@ internal static class SourceSizeRatchet
             // Goal 2c245bc3 waits for the primer holder's capacity release before asserting next-slot admission.
             // Goal f608f29b adds an explicit empty environmentContract to two inline fixture manifests (2 lines).
             // Goal e41dbcbb requires four regressions in this class for admission, merge failure, and attempt preparation.
-            new SourceSizeCeiling("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs", 5482),
+            new SourceSizeCeiling("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs", 5395),
             new SourceSizeCeiling("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTests.cs", 1356),
         });
 

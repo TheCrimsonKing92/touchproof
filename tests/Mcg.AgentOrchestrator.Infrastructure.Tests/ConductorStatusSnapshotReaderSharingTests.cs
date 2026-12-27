@@ -7,7 +7,7 @@ public sealed class ConductorStatusSnapshotReaderSharingTests
     [Fact]
     public void LatestTick_ReadsConductLogWhileWriteHandleRemainsOpen()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var tick = new DateTimeOffset(2026, 10, 14, 23, 0, 0, TimeSpan.Zero);
         Directory.CreateDirectory(workspace.LogDirectory);
@@ -24,7 +24,7 @@ public sealed class ConductorStatusSnapshotReaderSharingTests
     [Fact]
     public void LatestTick_MissingConductLogReturnsNullWithoutCreatingIt()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         Directory.CreateDirectory(workspace.LogDirectory);
         Assert.False(File.Exists(workspace.ConductEventsLogPath));

@@ -55,7 +55,7 @@ public sealed class HoldNextActionRenderingTests
     [InlineData(ConductorHoldOwner.BackgroundAttempt, "gate-reconciliation")]
     public async Task RecordedBlocker_ConsoleAndStatus_RenderConductorNextAction(ConductorHoldOwner owner, string verb)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("held verified goal");
         ConductorLandingBlockerRecorder.Observe(kernel, goal,
@@ -77,7 +77,7 @@ public sealed class HoldNextActionRenderingTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null),
+            lockProbe: new ConductorStartSupport.FixedProbe(null),
             bootTime: () => Start, mainCommit: () => "def456", output: output, error: error));
         Assert.Equal("", error.ToString());
         Assert.Contains($"    landing-blocker: untyped/{owner} since={Start:O} next=conductor verb={verb} detail=waiting",

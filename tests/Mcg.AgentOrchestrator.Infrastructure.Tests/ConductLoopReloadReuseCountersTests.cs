@@ -22,14 +22,14 @@ public sealed class ConductLoopReloadReuseCountersTests
                 fixture.Repository, executionDirectory: root, reloadMemory: memory));
             return null;
         }, processCpuTime: () => TimeSpan.Zero);
-        var driver = ConductorBatchLoopTestsStepLedger.FixtureDriver();
+        var driver = ConductorLoopStepFixture.FixtureDriver();
 
-        var initial = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        var repeat = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
+        var initial = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        var repeat = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
 
         Assert.Contains("readiness_evaluations=0,goals_reloaded=3,goals_reused=0",
-            ConductorBatchLoopTestsStepLedger.Phase(initial, "sweep"));
+            ConductorLoopStepFixture.Phase(initial, "sweep"));
         Assert.Contains("readiness_evaluations=0,goals_reloaded=0,goals_reused=3",
-            ConductorBatchLoopTestsStepLedger.Phase(repeat, "sweep"));
+            ConductorLoopStepFixture.Phase(repeat, "sweep"));
     }
 }

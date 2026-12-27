@@ -6,7 +6,7 @@ public sealed class CodexSessionRolloutReaderTests
     [Fact]
     public void Read_RequiresMatchingSurfaceAndKeepsTimestampModelAndSnapshotProvenance()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = Path.Combine(fixture.Workspace.RootDirectory, "codex.jsonl");
         const string snapshot = """{"timestamp":"2026-11-26T12:00:00.123456Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":12,"cached_input_tokens":3,"output_tokens":4,"reasoning_output_tokens":2},"last_token_usage":{"input_tokens":5,"output_tokens":1}}}}""";
         File.WriteAllLines(path,
@@ -41,7 +41,7 @@ public sealed class CodexSessionRolloutReaderTests
     [Fact]
     public void Read_ResumedSessionCountsOverlappingHistoryOnce()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = Path.Combine(fixture.Workspace.RootDirectory, "codex.jsonl");
         const string header = """{"type":"session_meta","payload":{"id":"source","originator":"codex-tui","source":"cli"}}""";
         const string context = """{"type":"turn_context","payload":{"model":"model-alias"}}""";

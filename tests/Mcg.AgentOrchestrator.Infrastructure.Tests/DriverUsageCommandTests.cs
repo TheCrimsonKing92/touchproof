@@ -9,7 +9,7 @@ public sealed class DriverUsageCommandTests
     [Fact]
     public async Task RegisterAndCollect_WriteThroughWorkspaceIntentsAndReportAllocatedUsage()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
         var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
@@ -87,7 +87,7 @@ public sealed class DriverUsageCommandTests
     [Fact]
     public void Report_PreservesTokensAcrossRegisteredSourceSessionSwitch()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
         var store = new SqliteDriverUsageStore(workspace.DriverUsageStorePath);
@@ -127,7 +127,7 @@ public sealed class DriverUsageCommandTests
     [InlineData("500001", "target=500001 above-target=0")]
     public void Report_SummarizesAllocatedClaudeCallsAgainstTheTarget(string? target, string expectedTargetAndCount)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
         var store = new SqliteDriverUsageStore(workspace.DriverUsageStorePath);
@@ -163,7 +163,7 @@ public sealed class DriverUsageCommandTests
     [Fact]
     public void Report_StatesContextPerCallIsNotReportedForCodex()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
         var store = new SqliteDriverUsageStore(workspace.DriverUsageStorePath);
@@ -190,7 +190,7 @@ public sealed class DriverUsageCommandTests
     [InlineData("9223372036854775808")]
     public void Report_RejectsInvalidContextTarget(string target)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(1, CliDriverUsageCommand.Run(["driver-usage", "report", "--context-target", target], fixture.Workspace, output, error));
@@ -200,7 +200,7 @@ public sealed class DriverUsageCommandTests
     [Fact]
     public void Report_RejectsRepeatedContextTarget()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(1, CliDriverUsageCommand.Run(["driver-usage", "report", "--context-target", "1", "--CONTEXT-TARGET", "2"],
@@ -215,7 +215,7 @@ public sealed class DriverUsageCommandTests
     [InlineData("archive-only")]
     public async Task RegisterAndReport_ExcludeWorkerSessionFromPersistedDispatch(string location)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
         var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
@@ -287,7 +287,7 @@ public sealed class DriverUsageCommandTests
     [Fact]
     public async Task Register_RejectsEarlierWorkerDispatchFromKernelBeforePersistence()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
         var start = new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero);

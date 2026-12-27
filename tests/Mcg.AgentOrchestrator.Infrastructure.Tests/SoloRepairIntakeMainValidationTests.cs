@@ -26,7 +26,7 @@ public sealed class SoloRepairIntakeMainValidationTests
         Assert.Contains("missing baseline revision", hold.Decision!.Reason);
         Assert.Empty(scenario.Verifier.FocusedRuns);
         Assert.Empty(scenario.Intake.Objectives);
-        Assert.Equal(0, SoloRepairReplayTests.Count(scenario.StorePath, "solo_repair_group"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(scenario.StorePath, "solo_repair_group"));
         Assert.Equal(fixture.Goal.Id, Assert.Single(fixture.Kernel.Goals).Id);
     }
 
@@ -40,7 +40,7 @@ public sealed class SoloRepairIntakeMainValidationTests
 
         scenario.AssertMainValidation();
         Assert.Empty(scenario.Intake.Objectives);
-        Assert.Equal(0, SoloRepairReplayTests.Count(scenario.StorePath, "solo_repair_group"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(scenario.StorePath, "solo_repair_group"));
         Assert.Equal(fixture.Goal.Id, Assert.Single(fixture.Kernel.Goals).Id);
     }
 
@@ -59,7 +59,7 @@ public sealed class SoloRepairIntakeMainValidationTests
         var repair = Assert.Single(fixture.Kernel.Goals.Where(goal => goal.Id != fixture.Goal.Id));
         Assert.Equal(objective, repair.AuthoritativeBrief.Text);
         Assert.Equal(repair.Id.Value, scenario.Store.ReadGroup(scenario.Finding.GroupKey)?.RepairGoal);
-        Assert.Equal(1, SoloRepairReplayTests.Count(scenario.StorePath, "solo_repair_group"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(scenario.StorePath, "solo_repair_group"));
     }
 
     [Theory]
@@ -201,7 +201,7 @@ public sealed class SoloRepairIntakeMainValidationTests
             {
                 Assert.Equal(finding.Identity, identity);
                 Assert.Equal(main, revision);
-                Assert.Equal(0, SoloRepairReplayTests.Count(storePath, "solo_repair_group"));
+                Assert.Equal(0, SoloRepairReplaySupport.Count(storePath, "solo_repair_group"));
                 Assert.Empty(intake.Objectives);
                 onValidation?.Invoke();
                 return validationPasses;
@@ -248,7 +248,7 @@ public sealed class SoloRepairIntakeMainValidationTests
         internal void AssertNoRepair()
         {
             Assert.Empty(Intake.Objectives);
-            Assert.Equal(0, SoloRepairReplayTests.Count(StorePath, "solo_repair_group"));
+            Assert.Equal(0, SoloRepairReplaySupport.Count(StorePath, "solo_repair_group"));
             Assert.Equal(Fixture.Goal.Id, Assert.Single(Fixture.Kernel.Goals).Id);
         }
 

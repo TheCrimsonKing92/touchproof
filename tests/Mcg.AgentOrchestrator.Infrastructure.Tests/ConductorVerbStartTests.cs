@@ -1,3 +1,4 @@
+using static ConductorStartSupport;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -58,23 +59,32 @@ public sealed class ConductorVerbStartTests
     {
         using var fixture = new Fixture();
         var home = OrchestratorHome.Resolve(fixture.Workspace.RootDirectory + "-home", _ => null);
-        var workspace = projectScoped
-            ? OrchestratorWorkspace.ForProject("alpha", fixture.Workspace.RootDirectory)
-            : fixture.Workspace;
-        var launcher = new RecordingLauncher();
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        Assert.Equal(0, CliConductorCommand.Run(["conductor", "start"], workspace,
-            launcher, new FixedProbe(null), output: output, error: error, home: home));
-        var request = Assert.Single(launcher.Requests);
-        if (OperatingSystem.IsWindows())
-            Assert.Equal(typeof(OrchestratorWorkspace).Assembly.Location, request.Arguments[0]);
-        else
-            Assert.Equal(Path.Combine(home.InstallRootDirectory, "scripts", "Start-OrchestratorCommand.ps1"),
-                request.Arguments[4]);
-        Assert.Equal(workspace.ExecutionDirectory, request.WorkingDirectory);
-        Assert.Equal(projectScoped ? ["--project=alpha"] : ["--project=default"],
-            request.Arguments.Where(arg => arg.StartsWith("--project", StringComparison.Ordinal)).ToArray());
+        var dataRoot = fixture.Workspace.RootDirectory + "-data";
+        try
+        {
+            var workspace = projectScoped
+                ? OrchestratorWorkspace.ForProject("alpha", fixture.Workspace.RootDirectory,
+                    dataRootDirectory: dataRoot)
+                : fixture.Workspace;
+            var launcher = new RecordingLauncher();
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(0, CliConductorCommand.Run(["conductor", "start"], workspace,
+                launcher, new FixedProbe(null), output: output, error: error, home: home));
+            var request = Assert.Single(launcher.Requests);
+            if (OperatingSystem.IsWindows())
+                Assert.Equal(typeof(OrchestratorWorkspace).Assembly.Location, request.Arguments[0]);
+            else
+                Assert.Equal(Path.Combine(home.InstallRootDirectory, "scripts", "Start-OrchestratorCommand.ps1"),
+                    request.Arguments[4]);
+            Assert.Equal(workspace.ExecutionDirectory, request.WorkingDirectory);
+            Assert.Equal(projectScoped ? ["--project=alpha"] : ["--project=default"],
+                request.Arguments.Where(arg => arg.StartsWith("--project", StringComparison.Ordinal)).ToArray());
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(dataRoot);
+        }
     }
 
     [Fact]
@@ -244,37 +254,5 @@ public sealed class ConductorVerbStartTests
         foreach (var key in new[] { "policy", "watchInterval", "maxIterations" })
             Assert.Equal(JsonValueKind.Null, value.GetProperty(key).ValueKind);
         Assert.Equal(TimeSpan.Zero, value.GetProperty("writtenAt").GetDateTimeOffset().Offset);
-    }
-
-    internal static string ExpectedHost() =>
-        Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_DOTNET_PATH") is { } host && !string.IsNullOrWhiteSpace(host)
-            ? host : "dotnet";
-
-    internal sealed class RecordingLauncher(Action? onLaunch = null) : IConductorProcessLauncher
-    {
-        internal List<ConductorLaunchRequest> Requests { get; } = [];
-        public ConductorLaunchResult Launch(ConductorLaunchRequest request)
-        {
-            onLaunch?.Invoke();
-            Requests.Add(request);
-            return new(0, "{\"pid\":1234,\"stdoutPath\":\"stdout.log\"}", null);
-        }
-    }
-
-    internal sealed class FixedProbe(int? owner) : IConductorLockProbe
-    {
-        public int? ActiveOwnerPid(OrchestratorWorkspace workspace) => owner;
-    }
-
-    internal sealed class Fixture : IDisposable
-    {
-        private readonly string _root = Path.Combine(Path.GetTempPath(), "conductor-verb-" + Guid.NewGuid().ToString("N"));
-        internal OrchestratorWorkspace Workspace { get; }
-        internal Fixture()
-        {
-            Directory.CreateDirectory(_root);
-            Workspace = OrchestratorWorkspace.ForDirectory(_root);
-        }
-        public void Dispose() => SharedTestSupport.RemoveTempDirectory(_root);
     }
 }

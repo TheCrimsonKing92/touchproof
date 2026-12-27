@@ -1,3 +1,4 @@
+using static OperatorLessonGoalSupport;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -140,24 +141,6 @@ public sealed class OperatorLessonUntilGoalRecordTests
             JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [], "tester", "cli",
             "local-process", fixture.Now));
     }
-
-    internal static AgentOrchestratorKernel Complete(AgentOrchestratorKernel kernel, GoalId id)
-    {
-        var snapshot = kernel.ExportSnapshot();
-        return AgentOrchestratorKernel.FromSnapshot(snapshot with
-        {
-            Goals = snapshot.Goals.Select(goal => goal.Id == id.Value
-                ? goal with { Status = GoalStatus.Completed } : goal).ToArray()
-        });
-    }
-
-    internal static OperatorIntentCoordinator WithProductionLandedCheck(OperatorLessonHarness fixture) =>
-        new(fixture.IntentStore, utcNow: () => fixture.Now)
-        {
-            Lessons = new OperatorLessonIntentServices(fixture.LessonStore,
-                new AdjudicationEvidenceResolver(fixture.Root), _ => null,
-                IsGoalLanded: OperatorIntentCoordinator.BuildLessonLandedPredicate(fixture.Root))
-        };
 
     private static async Task AssertRejected(OperatorLessonHarness fixture, OperatorIntentRecord intent,
         string reason)

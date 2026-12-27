@@ -228,7 +228,7 @@ public sealed class SoloRepairSupersededFindingAdmissionCrossTickTests
         private string CandidateFor(Goal goal) =>
             goal.Id == High.Id ? _fixture.Context.CandidateSha : goal.Id.Value.PadRight(40, 'f');
 
-        private SoloRepairFinding Finding(string candidate, string attempt) => SoloRepairReplayTests.Finding() with
+        private SoloRepairFinding Finding(string candidate, string attempt) => SoloRepairReplaySupport.Finding() with
         {
             Candidate = candidate, Main = Main, Baseline = Main, Attempt = attempt,
             Inherited = false, Reason = "capture unavailable", BaselineCheck = attempt

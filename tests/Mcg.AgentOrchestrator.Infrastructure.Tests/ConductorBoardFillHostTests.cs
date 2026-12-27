@@ -231,7 +231,7 @@ public sealed class ConductorBoardFillHostTests
     {
         using var h = new BoardFillTestHarness();
         h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = null };
-        var previous = BoardFillReadyItemSelectorTests.Item('b');
+        var previous = BoardFillReadyItems.Item('b');
         for (var i = 0; i < 101; i++)
             h.Store.Finish(h.Store.Begin(previous, h.Clock.UtcNow), h.Draft(), h.Clock.UtcNow);
 

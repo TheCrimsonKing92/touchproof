@@ -89,7 +89,7 @@ public sealed class SoloBaselineRepairAttributionCoordinatorTests
         Assert.Equal("passed", acknowledgment.Outcome);
         Assert.Equal(hold.Reason, acknowledgment.Detail);
         // The acknowledgment is the only check row, so no focused request was claimed.
-        Assert.Equal(1, SoloRepairReplayTests.Count(
+        Assert.Equal(1, SoloRepairReplaySupport.Count(
             Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName), "solo_repair_check"));
     }
 
@@ -190,7 +190,7 @@ public sealed class SoloBaselineRepairAttributionCoordinatorTests
         if (expired) Assert.Contains("60-minute deadline", hold.Reason);
         Assert.Equal(receipt.Proof, store.ReadVerifiedCheck(key, identity)?.Proof);
         Assert.True(store.HasConflictingProofs(goal, current));
-        Assert.Equal(3, SoloRepairReplayTests.Count(scenario.StorePath, "solo_repair_conflicting_proof"));
+        Assert.Equal(3, SoloRepairReplaySupport.Count(scenario.StorePath, "solo_repair_conflicting_proof"));
         Assert.Empty(scenario.Launches);
     }
 }

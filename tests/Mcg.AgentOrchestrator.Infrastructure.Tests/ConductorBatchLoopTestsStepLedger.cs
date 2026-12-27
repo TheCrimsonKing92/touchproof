@@ -1,3 +1,4 @@
+using static ConductorLoopStepFixture;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -329,12 +330,6 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
         Assert.Equal(1, calls);
         Assert.Contains("author:9:1", ledger.FormatSteps(ConductorTickStepLedger.PrewalkNames));
     }
-
-    internal static ConductorDriver FixtureDriver() => ConductorLoopStepFixture.FixtureDriver();
-
-    internal static BatchTickSummary OneTick(ConductorBatchLoop loop, AgentOrchestratorKernel kernel, ConductorDriver driver) => ConductorLoopStepFixture.OneTick(loop, kernel, driver);
-
-    internal static string Phase(BatchTickSummary tick, string phase) => ConductorLoopStepFixture.Phase(tick, phase);
 
     private static void AssertBound(string line, string token)
     {

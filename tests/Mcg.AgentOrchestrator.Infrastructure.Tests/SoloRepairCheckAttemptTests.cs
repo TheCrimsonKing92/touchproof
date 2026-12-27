@@ -68,7 +68,7 @@ public sealed class SoloRepairCheckAttemptTests
         using var fixture = new SoloAttributedFailureRouteFixture();
         const string identity = "Mcg.AgentOrchestrator.Infrastructure.Tests.DisposableTrialRootNegativeControlTests." +
             "CloneSourceRepositoryWriteIsDeniedAndByteIdenticalAfterward";
-        var finding = SoloRepairReplayTests.Finding() with
+        var finding = SoloRepairReplaySupport.Finding() with
         {
             Identity = identity,
             Check = "ProcessSpawningHostBound 1",
@@ -120,7 +120,7 @@ public sealed class SoloRepairCheckAttemptTests
     public void ReadRepairCheck_InconclusiveSelection_NamesEachFailedCondition(string scenario, string reason)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var arm = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, finding.Candidate,
             FindingEvidenceArm.Candidate, finding.Identity);
         var check = Assert.Single(arm.Checks);
@@ -167,7 +167,7 @@ public sealed class SoloRepairCheckAttemptTests
         bool allowCandidatePass, bool baselinePassed, string expected)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var (result, candidate, baseline) = AttributionArms(fixture.Root, finding, true, baselinePassed);
 
         var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result,
@@ -186,7 +186,7 @@ public sealed class SoloRepairCheckAttemptTests
     public void ReadRepairAttribution_CandidateOnlyTheoryRow_IsNotReproducedAtBaseline(bool unrelatedAmbiguity)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var result = CandidateOnlyTheoryRowAttribution(fixture.Root, finding, First + "(value: 2)", Long);
         if (unrelatedAmbiguity)
             AddAlternateBaselineTrxDefinition(result, Long);
@@ -211,7 +211,7 @@ public sealed class SoloRepairCheckAttemptTests
     public void ReadRepairAttribution_ExactBaselinePassRejectsDuplicateDefinition(bool candidatePassed)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var candidateTrx = WriteArtifact(fixture.Root, "candidate.trx", candidatePassed, finding.Identity);
         var candidate = SoloRepairEvidenceTests.FocusedResult(finding, finding.Candidate, candidateTrx.Path,
             candidatePassed, true, finding.Identity);
@@ -237,7 +237,7 @@ public sealed class SoloRepairCheckAttemptTests
         string scenario, string expected, string? expectedDetail)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var result = scenario == "identity-failed"
             ? AttributionArms(fixture.Root, finding, candidatePassed: true, baselinePassed: false).Result
             : CandidateOnlyTheoryRowAttribution(fixture.Root, finding, scenario switch
@@ -289,7 +289,7 @@ public sealed class SoloRepairCheckAttemptTests
             "RecordedGate_PreservesSelectionAndFallback";
         static string Row(string outcome) =>
             $"{method}(candidate: \"9ead607f...\", mainParent: \"97bae399...\", outcome: \"{outcome}\")";
-        var finding = SoloRepairReplayTests.Finding() with
+        var finding = SoloRepairReplaySupport.Finding() with
         {
             Identity = Row("Resolved"),
             Request = $"Sample.Tests: FullyQualifiedName~{method}"
@@ -328,7 +328,7 @@ public sealed class SoloRepairCheckAttemptTests
     public void ReadRepairAttribution_NonUniqueRows_ListsFirstTwentyAndCountsOmissions()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var rows = Enumerable.Range(2, 22).Select(value => $"{First}(value: {value})").ToArray();
         var result = CandidateOnlyTheoryRowAttribution(fixture.Root, finding, finding.Identity);
         var candidate = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, finding.Candidate,
@@ -424,7 +424,7 @@ public sealed class SoloRepairCheckAttemptTests
         {
             var (candidate, main) = (fixture.Context.CandidateSha, fixture.Context.MainSha);
             var selector = AcceptanceTrxTestIdentityResolver.NormalizeSelector(identity);
-            var finding = SoloRepairReplayTests.Finding() with
+            var finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = candidate, Baseline = main, Main = main, Identity = identity,
                 Request = $"{Project}: FullyQualifiedName~{selector}"
@@ -441,7 +441,7 @@ public sealed class SoloRepairCheckAttemptTests
         bool baselinePassed, string expected)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         var (result, candidate, baseline) = AttributionArms(fixture.Root, finding, false, baselinePassed);
         var baselineArm = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(result, FindingEvidenceArm.Baseline,
             finding.Baseline, finding, fixture.Root);
@@ -727,8 +727,8 @@ public sealed class SoloRepairCheckAttemptTests
                 SoloBaselineRepairStore.Key(workspace.SqliteStatePath, request.Key));
             Assert.False(Directory.Exists(attemptDirectory), $"Unexpected attempt directory for {request.Key}.");
         }
-        Assert.Equal(0, SoloRepairReplayTests.Count(storePath, "solo_repair_check"));
-        Assert.Equal(0, SoloRepairReplayTests.Count(storePath, "solo_repair_check_execution"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(storePath, "solo_repair_check"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(storePath, "solo_repair_check_execution"));
 
         foreach (var request in requests.Skip(bound))
         {
@@ -999,7 +999,7 @@ public sealed class SoloRepairCheckAttemptTests
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
         var candidate = fixture.Context.CandidateSha;
         var main = fixture.Context.MainSha;
-        var finding = SoloRepairReplayTests.Finding() with { Candidate = candidate, Main = main, Baseline = main };
+        var finding = SoloRepairReplaySupport.Finding() with { Candidate = candidate, Main = main, Baseline = main };
         var (key, allowCandidatePass) = store.ResolveAttributionRequest(fixture.Goal.Id.Value, finding, candidate, main);
         var request = new SoloRepairCheckRequest(key, finding, candidate, main, true, allowCandidatePass,
             SoloBaselineRepairStore.FocusedProofIdentity(key, finding, candidate, main, true, allowCandidatePass));
@@ -1041,7 +1041,7 @@ public sealed class SoloRepairCheckAttemptTests
         var storePath = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
         var store = new SoloBaselineRepairStore(storePath);
         var main = fixture.Context.MainSha;
-        var finding = SoloRepairReplayTests.Finding() with { Baseline = main };
+        var finding = SoloRepairReplaySupport.Finding() with { Baseline = main };
         var key = SoloBaselineRepairStore.ValidationKey(finding, main);
         var request = new SoloRepairCheckRequest(key, finding, main, main, false, false,
             SoloBaselineRepairStore.FocusedProofIdentity(key, finding, main, main, false, false));
@@ -1053,7 +1053,7 @@ public sealed class SoloRepairCheckAttemptTests
         }
 
         var verifier = new ControlledVerifier(fixture.Root) { Finding = finding };
-        SoloRepairReplayTests.ExecuteSql(storePath, """
+        SoloRepairReplaySupport.ExecuteSql(storePath, """
             CREATE TRIGGER stop_check_ack BEFORE UPDATE OF result ON solo_repair_check
             BEGIN SELECT RAISE(ABORT, 'lost check write'); END
             """);
@@ -1066,7 +1066,7 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.NotNull(staged.Proof);
         Assert.Null(store.ReadCheck(key));
         Assert.Equal((finding.Request!, main), Assert.Single(verifier.FocusedRuns));
-        SoloRepairReplayTests.ExecuteSql(storePath, "DROP TRIGGER stop_check_ack");
+        SoloRepairReplaySupport.ExecuteSql(storePath, "DROP TRIGGER stop_check_ack");
 
         var restarted = AttemptCoordinator(workspace, Launch);
         restarted.StartOrObserve(store, request, maxConcurrentChecks: 1);
@@ -1091,7 +1091,7 @@ public sealed class SoloRepairCheckAttemptTests
         var workspace = Workspace(fixture);
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
         var main = fixture.Context.MainSha;
-        var finding = SoloRepairReplayTests.Finding() with { Baseline = main };
+        var finding = SoloRepairReplaySupport.Finding() with { Baseline = main };
         var key = SoloBaselineRepairStore.ValidationKey(finding, main);
         var request = new SoloRepairCheckRequest(key, finding, main, main, false, false,
             SoloBaselineRepairStore.FocusedProofIdentity(key, finding, main, main, false, false));
@@ -1108,7 +1108,7 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.Single(launched);
 
         var staged = RecordPassedValidation(store, finding, main);
-        SoloRepairReplayTests.ExecuteSql(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName),
+        SoloRepairReplaySupport.ExecuteSql(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName),
             "UPDATE solo_repair_check SET result = NULL");
         store.RecordCheckExecution(key, staged);
         var recovered = AttemptCoordinator(workspace, Launch, _ => SpawnTrackedProcessStatus.DeadOrRecycled);
@@ -1259,7 +1259,7 @@ public sealed class SoloRepairCheckAttemptTests
     private static SoloRepairCheckRequest CheckRequest(SoloAttributedFailureRouteFixture fixture, string key)
     {
         var main = fixture.Context.MainSha;
-        var finding = SoloRepairReplayTests.Finding() with { Baseline = main };
+        var finding = SoloRepairReplaySupport.Finding() with { Baseline = main };
         return new(key, finding, main, main, false, false,
             SoloBaselineRepairStore.FocusedProofIdentity(key, finding, main, main, false, false));
     }

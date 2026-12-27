@@ -95,8 +95,8 @@ public sealed class GroupedAdmissionPrepFactReuseTests(ITestOutputHelper output)
             prepNumber++;
             try
             {
-                return ConductorBatchLoopTestsStepLedger.Phase(
-                    ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver), "acceptance-admission");
+                return ConductorLoopStepFixture.Phase(
+                    ConductorLoopStepFixture.OneTick(loop, kernel, driver), "acceptance-admission");
             }
             finally
             {

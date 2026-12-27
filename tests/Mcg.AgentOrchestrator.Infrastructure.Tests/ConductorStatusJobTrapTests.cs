@@ -11,8 +11,8 @@ public sealed class ConductorStatusJobTrapTests
     [Fact]
     public void TrappedSupervisorBuildAddsWarningLine()
     {
-        using var trapped = new ConductorVerbStartTests.Fixture();
-        using var permissive = new ConductorVerbStartTests.Fixture();
+        using var trapped = new ConductorStartSupport.Fixture();
+        using var permissive = new ConductorStartSupport.Fixture();
         Seed(trapped.Workspace, """{"commitSha":"abc123","jobMembership":true,"innermostJobLimitFlags":"0x00002000"}""");
         Seed(permissive.Workspace, """{"commitSha":"abc123","jobMembership":true,"innermostJobLimitFlags":"0x00000800"}""");
         var trappedOutput = ReadStatus(trapped.Workspace);
@@ -31,7 +31,7 @@ public sealed class ConductorStatusJobTrapTests
     [InlineData("TRUE")]
     public void StringMembershipAlsoAddsWarning(string membership)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Seed(fixture.Workspace, JsonSerializer.Serialize(new
         {
             commitSha = "abc123", jobMembership = membership, innermostJobLimitFlags = "0x00002000"
@@ -53,7 +53,7 @@ public sealed class ConductorStatusJobTrapTests
     [InlineData("{malformed")]
     public void MissingOrInvalidMetadataPreservesOutput(string metadata)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Seed(fixture.Workspace, "{}");
         var baseline = ReadStatus(fixture.Workspace);
         Seed(fixture.Workspace, metadata);
@@ -63,7 +63,7 @@ public sealed class ConductorStatusJobTrapTests
     [Fact]
     public void LatestBuildReplacesOlderTrapReading()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Seed(fixture.Workspace, """{"commitSha":"abc123","jobMembership":true,"innermostJobLimitFlags":"0x00002000"}""");
         Assert.Contains(Warning, ReadStatus(fixture.Workspace));
         File.AppendAllText(fixture.Workspace.ConductEventsLogPath, JsonSerializer.Serialize(new
@@ -90,7 +90,7 @@ public sealed class ConductorStatusJobTrapTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => At.AddDays(-1),
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => At.AddDays(-1),
             mainCommit: () => "abc123", output: output, error: error));
         Assert.Equal("", error.ToString());
         return output.ToString();

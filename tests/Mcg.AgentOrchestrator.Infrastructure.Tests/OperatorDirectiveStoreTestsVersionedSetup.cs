@@ -8,7 +8,7 @@ public sealed class OperatorDirectiveStoreTestsVersionedSetup
     [Fact]
     public void Setup_CreatesVersionAndTables_AndPreservesAppliedAt()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.OperatorDirectivesStorePath;
         Assert.False(File.Exists(path));
         OperatorDirectiveStoreSetup.Setup(path);
@@ -38,7 +38,7 @@ public sealed class OperatorDirectiveStoreTestsVersionedSetup
     [Fact]
     public void NewerSchema_SetupPreservesFile_AndReadsAndWritesRefuseIt()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.OperatorDirectivesStorePath;
         OperatorDirectiveStoreSetup.Setup(path);
         using (var connection = Open(path))
@@ -60,7 +60,7 @@ public sealed class OperatorDirectiveStoreTestsVersionedSetup
     [Fact]
     public void Runner_RegistersDirectiveVersionAndWorkspacePath()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var result = Assert.Single(StoreSetupRunner.Run(fixture.Workspace.OrchestratorDirectory),
             row => row.StoreName == "operator-directives");
         Assert.Equal(1, result.Version);
@@ -71,7 +71,7 @@ public sealed class OperatorDirectiveStoreTestsVersionedSetup
     [Fact]
     public void MissingStore_ReadPathsNeverCreateFileOrDirectory()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = Path.Combine(fixture.Workspace.RootDirectory, "absent", "operator-directives.db");
         var store = new SqliteOperatorDirectiveStore(path);
         Assert.Empty(store.List(DateTimeOffset.UnixEpoch));

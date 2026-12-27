@@ -6,7 +6,7 @@ public sealed class BoardFillContradictionHoldTests
 {
     private const string Head = BoardFillAssessmentTestFixture.Head;
     private const string NextHead = "dddddddddddddddddddddddddddddddddddddddd";
-    private static readonly DateTimeOffset Now = BoardFillReadyItemSelectorTests.Now;
+    private static readonly DateTimeOffset Now = BoardFillReadyItems.Now;
     private static string Revised => BoardFillAssessmentTestFixture.Brief.Replace(
         "declares the feature.", "declares the revised feature.");
 

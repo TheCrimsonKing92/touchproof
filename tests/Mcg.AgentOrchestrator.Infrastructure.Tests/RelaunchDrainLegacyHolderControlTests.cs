@@ -71,7 +71,7 @@ public sealed class RelaunchDrainLegacyHolderControlTests : ConductorBatchLoopTe
 
     private static ScenarioResult RunScenario(bool durable, bool runningDispatch, bool neverPublish = false)
     {
-        using var scenario = new RelaunchDrainV1GroupedGateScenarioTests.Scenario();
+        using var scenario = new GroupedGateScenarioSupport.Scenario();
         var root = CreateTempDirectory("relaunch-holder-controls");
         try
         {
@@ -81,12 +81,12 @@ public sealed class RelaunchDrainLegacyHolderControlTests : ConductorBatchLoopTe
             var eventPath = Path.Combine(root, "events.log");
             var exits = new AcceptanceHolderExitFixture();
             using var fixture = durable
-                ? new ConductorGroupedGateAttemptRelaunchDrainCountTests.DurableHolderFixture(scenario.AttemptRoot, "cohort")
+                ? new GroupedGateHolderSupport.DurableHolderFixture(scenario.AttemptRoot, "cohort")
                 : null;
             var coordinator = fixture?.Coordinator ?? new ConductorGroupedGateAttemptCoordinator(
                 scenario.AttemptRoot, generationId: 111, isProcessAlive: pid => pid == 222,
                 classifyHolder: exits.Classify, utcNow: () => now);
-            var attempt = fixture?.Attempt ?? ConductorLiveGroupedGateCountTests.SaveAttempt(coordinator, root, "cohort");
+            var attempt = fixture?.Attempt ?? GroupedGateSupport.SaveAttempt(coordinator, root, "cohort");
             Assert.Equal(durable ? 1 : 0, attempt.HolderContractVersion);
             var gateDriver = scenario.Driver(coordinator);
             var kernel = new AgentOrchestratorKernel();
@@ -104,7 +104,7 @@ public sealed class RelaunchDrainLegacyHolderControlTests : ConductorBatchLoopTe
                     OwnedProcessIds: [111], ProcessIdentityStartedAt: now));
             }
             var admissions = 0;
-            var driver = ConductorLiveGroupedGateCountTests.LandingDriver(() => admissions++);
+            var driver = GroupedGateSupport.LandingDriver(() => admissions++);
             var polls = 0;
             var sleeps = 0;
             var handoffs = 0;
@@ -141,7 +141,7 @@ public sealed class RelaunchDrainLegacyHolderControlTests : ConductorBatchLoopTe
                     detachedBeforeHandoff = detached > 0;
                     handoffs++;
                     handoffAtSleep = sleeps;
-                    return ConductorLiveGroupedGateCountTests.Handoff();
+                    return GroupedGateSupport.Handoff();
                 }).Run(kernel, driver, ConductorAutonomyPolicy.Conservative, stopPath,
                     maxIterations: 10, watchInterval: TimeSpan.FromSeconds(1), keepAliveWhenIdle: true,
                     sleepFunc: _ =>

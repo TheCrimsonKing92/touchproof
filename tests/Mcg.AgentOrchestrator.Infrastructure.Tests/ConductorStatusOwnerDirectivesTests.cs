@@ -13,7 +13,7 @@ public sealed class ConductorStatusOwnerDirectivesTests
     [Fact]
     public void MissingStore_FinalZeroLine_AndDirectoryHashesUnchanged()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var before = Hashes(fixture.Workspace.RootDirectory);
         Assert.Equal("Owner directives: 0 active", LastLine(Status(fixture.Workspace)));
         Assert.False(File.Exists(fixture.Workspace.OperatorDirectivesStorePath));
@@ -23,7 +23,7 @@ public sealed class ConductorStatusOwnerDirectivesTests
     [Fact]
     public void TwoActive_NamesOrderedFirstLines_TruncatesAndExcludesExpiredAndRetired()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         var text = new string('x', 90);
         Append(store, 2, "pacing", "  " + text + "\r\nsecond line", At);
@@ -39,7 +39,7 @@ public sealed class ConductorStatusOwnerDirectivesTests
     [Fact]
     public void FourActive_ShowsCountOnly()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         for (var i = 1; i <= 4; i++) Append(store, i, "intake", "Text " + i, At);
         Assert.Equal("Owner directives: 4 active", LastLine(Status(fixture.Workspace)));
@@ -48,7 +48,7 @@ public sealed class ConductorStatusOwnerDirectivesTests
     [Fact]
     public void LaterHandoff_ExcludesUntilHandoffDirective()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         store.TryAppendDirective(new(Id(1), "pacing", "Until owner changes", "owner", OperatorActorKind.Human,
             "cli", At.AddMinutes(-1), null, true, null, null, null, false), "record");
@@ -59,7 +59,7 @@ public sealed class ConductorStatusOwnerDirectivesTests
     [Fact]
     public void CorruptStore_StatusStaysSuccessfulAndUnavailable_WithoutRepair()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Directory.CreateDirectory(fixture.Workspace.OrchestratorDirectory);
         File.WriteAllText(fixture.Workspace.OperatorDirectivesStorePath, "not sqlite");
         var before = Hashes(fixture.Workspace.RootDirectory);
@@ -70,7 +70,7 @@ public sealed class ConductorStatusOwnerDirectivesTests
     [Fact]
     public void Json_StatusIsByteIdenticalBeforeAndAfterDirectiveAndHasOriginalShape()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var before = Status(fixture.Workspace, json: true);
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         Append(store, 1, "intake", "Owner text", At);
@@ -97,7 +97,7 @@ public sealed class ConductorStatusOwnerDirectivesTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"],
-            workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => At.AddDays(-1),
+            workspace, lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => At.AddDays(-1),
             mainCommit: () => "main-commit", output: output, error: error, time: new FixedTime(),
             userPathReader: ConductorStatusSeededFixture.UnavailableUserPath));
         Assert.Equal("", error.ToString());

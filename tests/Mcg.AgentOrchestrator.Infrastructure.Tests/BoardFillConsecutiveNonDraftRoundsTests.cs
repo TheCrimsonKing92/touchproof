@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 // Parallel-safe: histories, clocks, drafting and file roots belong to each test.
 public sealed class BoardFillConsecutiveNonDraftRoundsTests
 {
-    private static readonly DateTimeOffset Now = BoardFillReadyItemSelectorTests.Now;
+    private static readonly DateTimeOffset Now = BoardFillReadyItems.Now;
 
     [Fact]
     public void Mixed_runs_ignore_held_and_unfinished_rounds_and_keep_items_separate()
@@ -84,8 +84,8 @@ public sealed class BoardFillConsecutiveNonDraftRoundsTests
     {
         using var h = new BoardFillTestHarness();
         h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 10 };
-        var first = BoardFillReadyItemSelectorTests.Item('a');
-        var second = BoardFillReadyItemSelectorTests.Item('b');
+        var first = BoardFillReadyItems.Item('a');
+        var second = BoardFillReadyItems.Item('b');
         h.Items = [first, second];
         for (var index = 0; index < count; index++)
         {

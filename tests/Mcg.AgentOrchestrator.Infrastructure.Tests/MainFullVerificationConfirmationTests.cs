@@ -51,7 +51,7 @@ public sealed class MainFullVerificationConfirmationTests
     [InlineData(null)]
     public async Task UnreadableNewestBackstopSnapshotStillRunsFocusedConfirmation(string? payload)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var events = new SqliteRunEventStore(workspace.RunEventStorePath);
         var landings = new SelectedExecutionBackstopStore(events);
@@ -76,7 +76,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public void MixedRerunsPreserveOnlyConfirmedFailuresWithAttribution()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var verification = ReadFailures(fixture, First, Second, Third);
         var result = Conclude(verification, (tests, _) => tests.ToDictionary(test => test,
             test => new MainFullVerificationRerun(test == Second ? Confirmed : Unconfirmed)));
@@ -89,7 +89,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public void AllPassingRerunsProducePassedWithUnconfirmed()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var verification = ReadFailures(fixture, First, Second);
         var result = Conclude(verification, PassAll);
 
@@ -103,7 +103,7 @@ public sealed class MainFullVerificationConfirmationTests
     [InlineData(true)]
     public void FailedCheckWithoutTestIdentityKeepsRunIncompleteAfterRerun(bool rerunFails)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         const string unnamedCheck = "tests-with-missing-results";
         var absent = Path.Combine(fixture.Workspace.ExecutionDirectory, "absent.trx");
         var verification = ReadFailures(fixture, First);
@@ -129,7 +129,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public async Task CoordinatorReportsUnconfirmedNamesWithoutPublishingHold()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var (store, items) = Stores(fixture);
         var verification = ReadFailures(fixture, First, Second);
         var lines = new List<string>();
@@ -158,7 +158,7 @@ public sealed class MainFullVerificationConfirmationTests
     [InlineData(true)]
     public async Task UnavailableRerunMakesRunIncompleteWithoutPublishingHold(bool executionThrows)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var (store, items) = Stores(fixture);
         var verification = ReadFailures(fixture, First, Second, Third);
         var lines = new List<string>();
@@ -194,7 +194,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public async Task PassedWithUnconfirmedIsTheLatestCleanCommitForAttribution()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var (store, items) = Stores(fixture);
         var verification = ReadFailures(fixture, First);
         store.Write("completed", new("older", Now.AddDays(-1), 21600, CompletedAt: Now.AddDays(-1),
@@ -232,7 +232,7 @@ public sealed class MainFullVerificationConfirmationTests
     public void FocusedEvidenceMustShowTheRequestedTestOutcome(
         string reportedTest, string outcome, bool passed, string expected)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var result = FocusedResult(fixture, passed, (reportedTest, outcome));
         var confirmation = MainFullVerificationConfirmation.Classify(result, [First]);
 
@@ -242,7 +242,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public void FocusedRunSubmitsOneRequestWithEverySelector()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var lease = AcquireFocusedSlot(fixture);
         var workspace = fixture.Workspace;
         var verification = ReadFailures(fixture, First, Second, Third, Fourth);
@@ -262,7 +262,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public void ThirteenSelectableFailuresConfirmInTwoBatchesOnTheHeldLease()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var lease = AcquireFocusedSlot(fixture);
         var workspace = fixture.Workspace;
         var rows = ConfirmationBatchRows();
@@ -291,7 +291,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public void UnselectableDataCaseIsUnavailableAloneWhileOthersAreConfirmed()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var lease = AcquireFocusedSlot(fixture);
         var workspace = fixture.Workspace;
         const string dataCase = First + "(value: 1)";
@@ -314,7 +314,7 @@ public sealed class MainFullVerificationConfirmationTests
     [InlineData(1)]
     public void UnusableBatchMarksOnlyItsOwnIdentitiesUnavailable(int unusableBatchIndex)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var lease = AcquireFocusedSlot(fixture);
         var workspace = fixture.Workspace;
         var rows = ConfirmationBatchRows();
@@ -342,7 +342,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public void MixedBatchMatchesEachIsolatedTestOutcome()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         string[] tests = [First, Second, Third, Fourth];
         (string Test, string Outcome)[] rows = [(First, "Failed"), (Second, "Passed"), (Third, "Failed"), (Fourth, "Passed")];
         var batch = MainFullVerificationConfirmation.Classify(FocusedResult(fixture, false, rows), tests);
@@ -363,7 +363,7 @@ public sealed class MainFullVerificationConfirmationTests
     [InlineData("Passed", "Passed", true, "Unconfirmed")]
     public void ClassificationConsidersEveryMatchingRow(string first, string second, bool passed, string expected)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var result = FocusedResult(fixture, passed, (First, first), (First, second));
 
         var confirmation = MainFullVerificationConfirmation.Classify(result, [First]);
@@ -374,7 +374,7 @@ public sealed class MainFullVerificationConfirmationTests
     [Fact]
     public void UnavailableSelectionPreservesTheDetailForEveryTest()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var lease = AcquireFocusedSlot(fixture);
         var workspace = fixture.Workspace;
         var verifier = new RecordingVerifier(_ => throw new InvalidOperationException("Selection should be unavailable."));
@@ -399,7 +399,7 @@ public sealed class MainFullVerificationConfirmationTests
     [InlineData(true)]
     public void MissingDecisiveRowPreservesTheDetailAndMakesTheBatchIncomplete(bool includeUnrelatedRow)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var focused = includeUnrelatedRow
             ? FocusedResult(fixture, true, (First, "Passed"), (Second + "Extra", "Passed"))
             : FocusedResult(fixture, true, (First, "Passed"));
@@ -418,7 +418,7 @@ public sealed class MainFullVerificationConfirmationTests
     [InlineData(FindingEvidenceOutcomeReason.CandidateInconclusive)]
     public void UnusableFocusedRunDoesNotConfirmPartialRows(FindingEvidenceOutcomeReason reason)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var focused = FocusedResult(fixture, false, (First, "Failed")) with { OutcomeReason = reason };
         var results = MainFullVerificationConfirmation.Classify(focused, [First, Second]);
 
@@ -464,15 +464,15 @@ public sealed class MainFullVerificationConfirmationTests
         IReadOnlyList<string> tests, CancellationToken cancellationToken) =>
         tests.ToDictionary(test => test, _ => new MainFullVerificationRerun(Unconfirmed));
 
-    private static DotnetBuildEnvironmentLease AcquireFocusedSlot(ConductorVerbStartTests.Fixture fixture) =>
+    private static DotnetBuildEnvironmentLease AcquireFocusedSlot(ConductorStartSupport.Fixture fixture) =>
         DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(DotnetBuildEnvironmentManager.CreateStableSlotAttempt(
             0, storageRoot: new(Path.Combine(fixture.Workspace.ExecutionDirectory, "build-storage"))), timeout: TimeSpan.Zero);
 
-    private static AcceptanceVerificationResult ReadFailures(ConductorVerbStartTests.Fixture fixture, params string[] tests) =>
+    private static AcceptanceVerificationResult ReadFailures(ConductorStartSupport.Fixture fixture, params string[] tests) =>
         new(false, false, 1, null, Checks: [new("tests", false, 1, null,
             TestResultPaths: [WriteTrx(fixture, tests.Select(test => (test, "Failed")), "main.trx")])]);
 
-    private static FocusedEvidenceRunResult FocusedResult(ConductorVerbStartTests.Fixture fixture, bool passed,
+    private static FocusedEvidenceRunResult FocusedResult(ConductorStartSupport.Fixture fixture, bool passed,
         params (string Test, string Outcome)[] rows)
     {
         var path = WriteTrx(fixture, rows, "focused.trx");
@@ -480,7 +480,7 @@ public sealed class MainFullVerificationConfirmationTests
             [new("tests", passed, passed ? 0 : 1, null, TestResultPaths: [path], ExecutedTestCount: rows.Length)]);
     }
 
-    private static string WriteTrx(ConductorVerbStartTests.Fixture fixture, IEnumerable<(string Test, string Outcome)> rows,
+    private static string WriteTrx(ConductorStartSupport.Fixture fixture, IEnumerable<(string Test, string Outcome)> rows,
         string fileName)
     {
         var path = Path.Combine(fixture.Workspace.ExecutionDirectory, fileName);
@@ -493,7 +493,7 @@ public sealed class MainFullVerificationConfirmationTests
     private static (string Test, string Outcome)[] ConfirmationBatchRows() =>
         Enumerable.Range(0, 13).Select(i => ($"Example.Batch.Case{i:D2}", i % 2 == 0 ? "Failed" : "Passed")).ToArray();
 
-    private static FocusedEvidenceRunResult FocusedBatchResult(ConductorVerbStartTests.Fixture fixture, string request,
+    private static FocusedEvidenceRunResult FocusedBatchResult(ConductorStartSupport.Fixture fixture, string request,
         (string Test, string Outcome)[] rows)
     {
         var selectors = request.Split("; ");
@@ -501,7 +501,7 @@ public sealed class MainFullVerificationConfirmationTests
         return FocusedResult(fixture, selectedRows.All(row => row.Outcome == "Passed"), selectedRows);
     }
 
-    private static (MainFullVerificationStore Store, CollaborationItemStore Items) Stores(ConductorVerbStartTests.Fixture fixture)
+    private static (MainFullVerificationStore Store, CollaborationItemStore Items) Stores(ConductorStartSupport.Fixture fixture)
     {
         var workspace = fixture.Workspace;
         _ = new SqliteRunEventStore(workspace.RunEventStorePath);
