@@ -125,5 +125,6 @@ internal static class AuthorBriefDraftLiveMeasurementCheck
 
     private static bool IsMeasurementTerm(string word) => word.ToLowerInvariant() is not
         ("the" or "for" or "and" or "any" or "recent" or "per" or "last" or "with" or "about" or
-         "operator" or "live" or "ledgers" or "reported" or "during" or "one" or "sampling");
+         "operator" or "live" or "ledgers" or "reported" or "during" or "one" or "sampling" or
+         "production" or "prod" or "staging" or "environment");
 }

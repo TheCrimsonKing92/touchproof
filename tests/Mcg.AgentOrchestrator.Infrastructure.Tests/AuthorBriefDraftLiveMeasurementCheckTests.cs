@@ -86,6 +86,18 @@ public sealed class AuthorBriefDraftLiveMeasurementCheckTests
         Assert.Equal(expected, Check(Brief("Gate CPU usage is unknown for 30 of 30 landings.", extra: criterion)).Passed);
     }
 
+    [Theory]
+    [InlineData("disk usage", "Production disk usage = 0.", false)]
+    [InlineData("disk usage", "Unknown count = 0.", false)]
+    [InlineData("cpu usage", "Production disk usage = 0.", false)]
+    [InlineData("cpu usage", "Unknown count = 0.", true)]
+    public void Run_ProductionCpuUsageRequiresRelatedCommandAndBar(string command, string bar, bool expected)
+    {
+        const string premise = "Gate CPU usage is unknown for 30 of 30 landings in production.";
+        var criterion = $"6. Run `{command} --live --production` for the last 30 landings. {bar} {Owner}";
+        Assert.Equal(expected, Check(Brief(premise, extra: criterion)).Passed);
+    }
+
     [Fact]
     public void Run_WaiverWithoutLiveCount_Passes() =>
         Assert.True(Check(Brief("The report lacks CPU data.")).Passed);
