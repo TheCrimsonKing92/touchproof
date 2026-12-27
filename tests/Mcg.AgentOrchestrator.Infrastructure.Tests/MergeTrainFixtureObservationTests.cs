@@ -2,8 +2,49 @@ using System.Text;
 using System.Text.Json;
 
 // Parallel-safe: fake clocks, initialization entries and sinks are owned by each case.
-public sealed class MergeTrainFixtureObservationTests
+public sealed class MergeTrainFixtureObservationTests : GoalWorktreeTestBase
 {
+    [Fact]
+    public void ObservedTrain_PassiveDiagnostics_DoNotForceFixtureGitToRealGit()
+    {
+        // Warm the template before comparing two fresh repositories.
+        MergeTrainFocusedRecheckTests.WithTrain("green", true, _ => { });
+        int baseline;
+        using (var plain = InProcessGitFunnel.Observe())
+        {
+            MergeTrainFocusedRecheckTests.WithTrain("green", true, _ => { });
+            baseline = plain.LaunchRecords.Length;
+        }
+
+        using var diagnostics = InProcessGitFunnel.Observe();
+        var lines = new List<string>();
+        MergeTrainFocusedRecheckTests.ObservedTrain("green", true, _ => { }, lines.Add);
+        var launches = diagnostics.LaunchRecords;
+        Assert.Single(lines);
+        Assert.DoesNotContain(launches, launch => launch.Reason == "launch-counter");
+        Assert.True(launches.Length <= baseline, $"Observed {launches.Length} launches, baseline {baseline}");
+    }
+
+    [Fact]
+    public async Task SharedGreenTrain_ReceiptRows_ReuseOneBuildWithoutMutatingIt()
+    {
+        using var shared = new MergeTrainFocusedRecheckSharedGreenTrain();
+        await using var first = new MergeTrainFocusedRecheckRedCheckEvidenceRefusalTests(shared);
+        await using var second = new MergeTrainFocusedRecheckRedCheckEvidenceRefusalTests(shared);
+        first.IncompleteOrMismatchedProof_IsRefusedBeforePreparingLanding("red-check-name");
+        var train = first.RowTrain;
+        Assert.NotNull(train);
+        var main = RunGitOutput(train.Repo, "rev-parse", "main").Trim();
+        var statuses = train.Goals.Select(goal => goal.Status).ToArray();
+
+        second.IncompleteOrMismatchedProof_IsRefusedBeforePreparingLanding("red-check-identity");
+
+        Assert.Same(train, second.RowTrain);
+        Assert.Equal(1, shared.BuildCount);
+        Assert.Equal(main, RunGitOutput(train.Repo, "rev-parse", "main").Trim());
+        Assert.Equal(statuses, train.Goals.Select(goal => goal.Status).ToArray());
+    }
+
     [Fact]
     public void NestedStages_ExcludeOverlapAndExposeUnaccountedElapsed()
     {

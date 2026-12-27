@@ -83,7 +83,6 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(MainBranchGitRepositoryTemplateTests), "Pins the probe savings of copying the default-main fixture repository."),
         new(typeof(MaterializationScriptedGitRunnerTests), "Checks that a scripted materialization runner intercepts Git probes at its seam."),
         new(typeof(MergeTrainDeferralFixtureEquivalenceTests), "Compares setup probes for the templated and hand-built merge-train deferral fixtures."),
-        new(typeof(MergeTrainFocusedRecheckTests), "Checks Git probes used to set up or prepare the focused recheck fixture."),
         new(typeof(MergeTrainRecheckFixtureTemplateTests), "Measures the Git probes used to construct and copy the merge-train recheck fixture."),
         new(typeof(MergeTrainWorkspaceRemovalLaunchTests), "Pins worktree removal commands for a single cleanup, including the missing-backlink repair."),
         new(typeof(MultiRepositoryAcceptanceGateSeedTemplateTests), "Pins the probes remaining when reusing the acceptance gate's fixture seed."),

@@ -138,9 +138,12 @@ public sealed class MergeTrainFocusedRecheckTests(ITestOutputHelper output) : Ac
     }
 
     private void ObservedTrain(string mode, bool gateOnly, Action<Scenario> assert)
+        => ObservedTrain(mode, gateOnly, assert, output.WriteLine);
+
+    internal static void ObservedTrain(string mode, bool gateOnly, Action<Scenario> assert, Action<string> write)
     {
-        using var launches = InfrastructureTestSupport.CountGitProbeLaunches();
-        WithTrain(mode, gateOnly, assert, new(mode, output.WriteLine, probes: () => launches.Count));
+        using var launches = InProcessGitFunnel.Observe();
+        WithTrain(mode, gateOnly, assert, new(mode, write, probes: () => launches.LaunchRecords.Length));
     }
 
     internal static void WithTrain(string mode, bool gateOnly, Action<Scenario> assert,

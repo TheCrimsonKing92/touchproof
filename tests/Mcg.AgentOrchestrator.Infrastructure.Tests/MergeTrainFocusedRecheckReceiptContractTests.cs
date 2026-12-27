@@ -5,14 +5,15 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
 // Parallel-safe: receipt tampering and landing operate only on a scenario-owned repository.
-public sealed class MergeTrainFocusedRecheckReceiptContractTests : MergeTrainFocusedRecheckReceiptSupport
+public sealed class MergeTrainFocusedRecheckReceiptContractTests(MergeTrainFocusedRecheckSharedGreenTrain shared)
+    : MergeTrainFocusedRecheckReceiptSupport(shared)
 {
     [Theory]
     [InlineData("bisection")]
     [InlineData("stack-frame")]
     public void AttributionSourceRetainsTheExistingCompositeReceiptContract(string source)
     {
-        MergeTrainFocusedRecheckTests.WithTrain("green", true, train =>
+        WithSharedTrain(train =>
         {
             var receipt = train.Result.Receipt!;
             var proof = receipt.Recheck! with { AttributionSource = source };
@@ -61,7 +62,7 @@ public sealed class MergeTrainFocusedRecheckReceiptContractTests : MergeTrainFoc
     [Fact]
     public void OrdinaryGateReceipt_KeepsAuthoritativeEvidenceContract()
     {
-        MergeTrainFocusedRecheckTests.WithTrain("green", true, train =>
+        WithSharedTrain(train =>
         {
             var ordinary = train.Result.Receipt! with { Recheck = null, ReceiptId = "ordinary-gate-receipt" };
             Assert.False(MergeTrainFocusedRecheckReceiptAcceptance.IsComposite(ordinary));
