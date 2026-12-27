@@ -363,6 +363,36 @@ internal sealed class WorkerGitContext
         if (candidates.Count == 0) return ([], 0);
         if (!IsFullSha(main) || candidates.Any(candidate => !IsFullSha(candidate)))
             throw new ArgumentException("Batched merge checks require immutable commit ids.");
+
+        if (_mergeTreeMemo is null)
+            return ReadUncachedMergeTrees(directory, main, candidates, runBatch, launched);
+
+        var ordered = new ReviewerMergeTreeStatus[candidates.Count];
+        var missing = new List<string>();
+        var positions = new List<int>();
+        for (var index = 0; index < candidates.Count; index++)
+        {
+            var candidate = candidates[index];
+            if (_mergeTreeMemo.TryGet((main, candidate), out var remembered))
+                ordered[index] = remembered;
+            else
+            {
+                missing.Add(candidate);
+                positions.Add(index);
+            }
+        }
+        if (missing.Count == 0) return (ordered, 0);
+
+        var fresh = ReadUncachedMergeTrees(directory, main, missing, runBatch, launched);
+        for (var index = 0; index < positions.Count; index++)
+            ordered[positions[index]] = fresh.Results[index];
+        return (ordered, fresh.Launches);
+    }
+
+    private (IReadOnlyList<ReviewerMergeTreeStatus> Results, int Launches) ReadUncachedMergeTrees(
+        string directory, string main, IReadOnlyList<string> candidates,
+        Func<string, int, string, string[], GitCli.GitResult>? runBatch, Action? launched)
+    {
         GitCli.GitResult? batch = null;
         try
         {
@@ -378,10 +408,24 @@ internal sealed class WorkerGitContext
         }
         if (batch is { Succeeded: true, ProcessStarted: true, DrainTimedOut: false } completed &&
             TryParseBatchedMergeTrees(completed.Output, candidates.Count, out var results))
+        {
+            if (_mergeTreeMemo is not null)
+            {
+                for (var index = 0; index < candidates.Count; index++)
+                    _mergeTreeMemo.Add((main, candidates[index]), results[index]);
+            }
             return (results, 1);
-        return (candidates.Select(candidate => RunReviewerMergeTree(directory, main, candidate,
-                requireComplete: true, launched)).ToArray(),
-            (batch is { ProcessStarted: true } ? 1 : 0) + candidates.Count);
+        }
+
+        var fallback = new ReviewerMergeTreeStatus[candidates.Count];
+        for (var index = 0; index < candidates.Count; index++)
+        {
+            var candidate = candidates[index];
+            var status = RunReviewerMergeTree(directory, main, candidate, requireComplete: true, launched);
+            _mergeTreeMemo?.Add((main, candidate), status);
+            fallback[index] = status;
+        }
+        return (fallback, (batch is { ProcessStarted: true } ? 1 : 0) + candidates.Count);
     }
 
     private static bool TryParseBatchedMergeTrees(string output, int count,

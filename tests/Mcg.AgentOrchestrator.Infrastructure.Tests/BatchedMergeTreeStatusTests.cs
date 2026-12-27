@@ -190,6 +190,122 @@ public sealed class BatchedMergeTreeStatusTests
         Assert.Equal(perGoal.Result, batched.Result);
     }
 
+    [Fact]
+    public void RememberedPairs_SecondReadLaunchesNothingAndReportsZero()
+    {
+        using var fixture = new AdditiveConflictGitFixture();
+        var context = new WorkerGitContext(reviewerMergeTreeCommitResolver: (_, revision) => revision);
+        var candidates = Candidates(fixture);
+
+        var first = ObserveMergeTreeLaunches(() =>
+            context.ReadBatchedMergeTreeStatus(fixture.Repository, fixture.MainHead, candidates));
+        var second = ObserveMergeTreeLaunches(() =>
+            context.ReadBatchedMergeTreeStatus(fixture.Repository, fixture.MainHead, candidates));
+
+        Assert.Equal(1, first.Launches);
+        Assert.Equal(1, first.Result.Launches);
+        Assert.Equal(0, second.Launches);
+        Assert.Equal(0, second.Result.Launches);
+        Assert.Equal(new[] { true, false, true }, first.Result.Results.Select(status => status.IsClean));
+        Assert.Equal(first.Result.Results.Select(status => status.IsClean), second.Result.Results.Select(status => status.IsClean));
+        for (var index = 0; index < candidates.Length; index++)
+            Assert.Equal(first.Result.Results[index].ConflictPaths, second.Result.Results[index].ConflictPaths);
+    }
+
+    [Fact]
+    public void MixedRememberedAndNewCandidate_SendsOnlyNewCandidateOnStdin()
+    {
+        using var fixture = new AdditiveConflictGitFixture();
+        var context = new WorkerGitContext(reviewerMergeTreeCommitResolver: (_, revision) => revision);
+        var candidates = Candidates(fixture);
+        var fourth = CleanCandidate(fixture, "Fourth");
+        var first = context.ReadBatchedMergeTreeStatus(fixture.Repository, fixture.MainHead, candidates);
+        var inputs = new List<string>();
+
+        var second = ObserveMergeTreeLaunches(() => context.ReadBatchedMergeTreeStatus(
+            fixture.Repository, fixture.MainHead, [candidates[0], fourth, candidates[1], candidates[2]],
+            (root, timeout, input, args) =>
+            {
+                inputs.Add(input);
+                return GitCli.RunWithStandardInput(root, timeout, input, args);
+            }));
+
+        Assert.Equal(1, second.Launches);
+        Assert.Equal(1, second.Result.Launches);
+        Assert.Equal($"{fixture.MainHead} {fourth}\n", Assert.Single(inputs));
+        var results = second.Result.Results;
+        Assert.Equal(new[] { true, true, false, true }, results.Select(status => status.IsClean));
+        Assert.Equal(first.Results[1].ConflictPaths, results[2].ConflictPaths);
+        Assert.Equal(first.Results[0].TreeId, results[0].TreeId);
+        Assert.Equal(first.Results[2].TreeId, results[3].TreeId);
+    }
+
+    [Theory]
+    [InlineData("exit")]
+    [InlineData("drain")]
+    [InlineData("truncated")]
+    [InlineData("not-started")]
+    public void FailedBatchOutput_IsNotRememberedAndLaterReadLaunchesAgain(string failure)
+    {
+        using var fixture = new AdditiveConflictGitFixture();
+        var context = new WorkerGitContext((_, _, _) => new(128, "", "fallback failed"), (_, revision) => revision);
+        var candidates = Candidates(fixture);
+        context.ReadBatchedMergeTreeStatus(fixture.Repository, fixture.MainHead, [candidates[2]]);
+        var record = $"1\0{fixture.MainHead}\0\0";
+        var output = failure == "truncated" ? record : record + record;
+
+        Assert.Throws<ReviewerMergeTreeStatusException>(() => context.ReadBatchedMergeTreeStatus(
+            fixture.Repository, fixture.MainHead, candidates, (_, _, input, _) =>
+            {
+                Assert.Equal($"{fixture.MainHead} {candidates[0]}\n{fixture.MainHead} {candidates[1]}\n", input);
+                return new GitCli.GitResult(failure == "exit" ? 128 : 0, output, "forced failure")
+                { ProcessStarted = failure != "not-started", DrainTimedOut = failure == "drain" };
+            }));
+
+        var retry = ObserveMergeTreeLaunches(() => context.ReadBatchedMergeTreeStatus(
+            fixture.Repository, fixture.MainHead, candidates, (root, timeout, input, args) =>
+            {
+                Assert.Equal($"{fixture.MainHead} {candidates[0]}\n{fixture.MainHead} {candidates[1]}\n", input);
+                return GitCli.RunWithStandardInput(root, timeout, input, args);
+            }));
+        Assert.Equal(1, retry.Launches);
+        Assert.Equal(1, retry.Result.Launches);
+        Assert.False(retry.Result.Results[1].IsClean);
+        Assert.Equal(new[] { AdditiveConflictGitFixture.WidgetPath }, retry.Result.Results[1].ConflictPaths);
+    }
+
+    [Fact]
+    public void PartnerBatchReadTwice_ThroughMemoizingProjector_LaunchesOnce()
+    {
+        using var fixture = new AdditiveConflictGitFixture();
+        var goals = Enumerable.Range(0, 4).Select(_ => GoalId.New()).ToArray();
+        var branches = Candidates(fixture).Append(CleanCandidate(fixture, "Fourth")).ToArray();
+        var revisions = goals.Zip(branches).ToDictionary(pair => pair.First, pair => pair.Second);
+        var projector = GateReadyCandidateProjector.CreateForRepository(fixture.Repository, _ => fixture.Worktree,
+            id => new(revisions[id], fixture.MainHead), _ => new(true, ["src/Partner.cs"]),
+            new WorkerGitContext(reviewerMergeTreeCommitResolver: (_, revision) => revision));
+        var reader = projector.PartnerMergeBatch!;
+
+        var reads = ObserveMergeTreeLaunches(() => (First: reader.Read(goals), Second: reader.Read(goals)));
+
+        Assert.Equal(1, reads.Launches);
+        foreach (var goal in goals)
+        {
+            var first = reads.Result.First[goal];
+            var second = reads.Result.Second[goal];
+            Assert.Null(first.Error);
+            Assert.Null(second.Error);
+            Assert.Equal(fixture.MainHead, first.MainRevision);
+            Assert.Equal(revisions[goal], first.BranchRevision);
+            Assert.Equal(first.MainRevision, second.MainRevision);
+            Assert.Equal(first.BranchRevision, second.BranchRevision);
+            Assert.NotNull(first.Observation);
+            Assert.NotNull(second.Observation);
+            Assert.Equal(first.Observation.IsClean, second.Observation.IsClean);
+            Assert.Equal(first.Observation.ConflictPaths, second.Observation.ConflictPaths);
+        }
+    }
+
     private static GateReadyCandidateProjector CreateProjector(
         AdditiveConflictGitFixture fixture,
         Func<GoalId, GateReadyCandidateRevisionPair> readRevisions,
