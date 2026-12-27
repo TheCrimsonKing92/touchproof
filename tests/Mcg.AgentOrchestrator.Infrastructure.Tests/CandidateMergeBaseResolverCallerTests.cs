@@ -56,7 +56,7 @@ public sealed class CandidateMergeBaseResolverCallerTests
 
         Assert.Null(candidate);
         Assert.Equal(1, totals.TreeContentFallbacks);
-        Assert.Equal(1, totals.Subcommands["merge-base"].Launches);
+        Assert.False(totals.Subcommands.ContainsKey("merge-base"));
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public sealed class CandidateMergeBaseResolverCallerTests
 
         Assert.Equal("Pre-Tester changed-file guards could not resolve the candidate merge base.", exception.Message);
         Assert.Equal(1, totals.TreeContentFallbacks);
-        Assert.Equal(1, totals.Subcommands["merge-base"].Launches);
+        Assert.False(totals.Subcommands.ContainsKey("merge-base"));
     }
 
     [Fact]

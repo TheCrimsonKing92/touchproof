@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -38,11 +39,14 @@ internal sealed record BoardFillGoalBoard(int NonTerminalCount, IReadOnlySet<str
 internal sealed record BoardFillFilingSeams(IBoardFillGoalIntake Intake, Func<BoardFillGoalBoard> Board,
     Func<string?> MainHead, Func<string, string, IReadOnlyList<string>?> ChangedPaths);
 internal sealed record BoardFillDependencyResult(string GoalId, bool Applied, string Stdout, string Stderr, int ExitCode);
+internal sealed record BoardFillFilingCompetition(IReadOnlyList<string> DraftIds, string DecidedBy);
 internal sealed record BoardFillFilingAttempt(string Id, string RequestKey, DateTimeOffset StartedAt,
     DateTimeOffset? FinishedAt = null, string? Result = null, string Reason = "pending", string? GoalId = null,
     string Stdout = "", string Stderr = "", int ExitCode = 0,
     IReadOnlyList<BoardFillDependencyResult>? Dependencies = null, bool Reported = false, bool Terminal = false,
-    BoardFillIntakeResult? Intake = null);
+    BoardFillIntakeResult? Intake = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    BoardFillFilingCompetition? Competition = null);
 
 internal static class BoardFillFiledEvent
 {
@@ -51,10 +55,12 @@ internal static class BoardFillFiledEvent
     {
         var depends = (attempt.Dependencies ?? []).Where(dependency => dependency.Applied)
             .Select(dependency => Id8(dependency.GoalId)).ToArray();
+        var competition = attempt.Competition is { DraftIds.Count: > 0 } snapshot
+            ? $"competing={string.Join(',', snapshot.DraftIds)} decided={snapshot.DecidedBy} " : "";
         return $"BOARD_FILL_FILED backlog={Id8(draft.BacklogItemId)} draft={draft.Id} result={attempt.Result} " +
             $"goal={(attempt.GoalId is null ? "none" : Id8(attempt.GoalId))} " +
             $"depends={(depends.Length == 0 ? "none" : string.Join(',', depends))} " +
-            $"terminal={(attempt.Terminal ? "true" : "false")} " +
+            $"terminal={(attempt.Terminal ? "true" : "false")} " + competition +
             "reason=" + string.Join(' ', attempt.Reason.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 }

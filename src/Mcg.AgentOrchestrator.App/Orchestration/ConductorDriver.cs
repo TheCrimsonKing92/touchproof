@@ -1164,8 +1164,8 @@ internal sealed partial class ConductorDriver
         (_isConductorTick, _conductorTickKernel, _conductorTick, _changedGoalIdsThisTick) = (true, kernel, tick, changedGoalIds);
         _isFallbackAcceptanceWaiterEligible = isFallbackAcceptanceWaiterEligible;
         _soloRepairTickRevisions.BeginTick(tick);
-        if (kernel is not null)
-            _recoveryFailureSourceChangedPaths.RetainLiveGoals(kernel.Goals);
+        this.ObserveDueSoloRepairWaits();
+        if (kernel is not null) _recoveryFailureSourceChangedPaths.RetainLiveGoals(kernel.Goals);
         _buildServerShutdownRanThisTick = false;
         SliceBatchParentExecutionGuard?.BeginTick();
         SliceBatchAdmissionEvaluator?.BeginTick();
@@ -1202,6 +1202,11 @@ internal sealed partial class ConductorDriver
         string? runningHoldReason = null)
         => ConductorTickStepLedger.MeasureWalkAdvance(goal.Id, () => _executionDirectory is { } root && GitRefFileResolver.TryResolve(GoalWorktrees.WorktreePath(root, goal.Id), "HEAD", out var revision) ? revision : null, () => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-gates", () => AdvanceCore(goal, policy, runningHoldReason)));
     internal ConductorAdvanceResult? ReconcileSoloRepairOnPass(Goal goal, string goalPrefix, ConductorAutonomyPolicy policy) => _soloBaselineRepair?.TryAdvanceOnPass(goal, goalPrefix, policy, _soloBaselineRepair.OwningPass.ForTick(_isConductorTick, _conductorTick), CohortAttributionRevisionReader);
+    internal ConductorAdvanceResult? DispatchEntryHold(Goal goal, GoalLifecycleState state, ConductorAutonomyPolicy policy) =>
+        NeverStartedDispatchReconciliation.BeforeAdvance(_conductorTickKernel, goal, state, policy,
+            reason => SoloAcceptanceFailure.Hold(goal, goal.Id.Value[..8], policy, reason),
+            task => PreparedDispatchRecoveryEligibility.IsHeld(this, goal, task, _cohortWorkspace));
+    internal PlannerEvidenceReadiness PlannerReadiness => _plannerEvidenceReadiness;
     private ConductorAdvanceResult AdvanceCore(Goal goal, ConductorAutonomyPolicy policy, string? runningHoldReason)
     {
         var goalId = goal.Id.Value;
@@ -1222,18 +1227,13 @@ internal sealed partial class ConductorDriver
         if (goal.Status == GoalStatus.Parked)
             return MakeResult(goalId, goalPrefix, policy,
                 new ConductorAdvanceOutcome.Held(state, "Goal is parked; explicit unpark is required before admission."));
-        if (NeverStartedDispatchReconciliation.BeforeAdvance(_conductorTickKernel, goal, state, policy,
-            reason => SoloAcceptanceFailure.Hold(goal, goalPrefix, policy, reason),
-            task => PreparedDispatchRecoveryEligibility.IsHeld(this, goal, task, _cohortWorkspace)) is { } startHold)
-            return startHold;
-        if (_plannerEvidenceReadiness.GetHold(goal, state) is { } plannerHold)
-            return MakeResult(goalId, goalPrefix, policy, plannerHold);
+        if (DispatchEntryHold(goal, state, policy) is { } startHold) return startHold;
+        if (this.PlannerEntryHold(goal, state, policy) is { } plannerHold) return plannerHold;
         ConductorParkedWaitEscalationResolution.Resolve(_resolveParkedWaitEscalations, goal, state);
         if (state == GoalLifecycleState.CleanedUp)
             return MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Done(state));
-        if (goal.CurrentHold?.State == EnvironmentHold.State && EnvironmentGate?.Check(goal, policy, state,
-                state is GoalLifecycleState.Verifying or GoalLifecycleState.Verified) is { } environmentHold) return environmentHold;
-        if (state is GoalLifecycleState.AcceptanceFailed or GoalLifecycleState.Verified or GoalLifecycleState.Verifying && ReconcileSoloRepairOnPass(goal, goalPrefix, policy) is { } repairHold) return repairHold;
+        if (this.EnvironmentEntryHold(goal, policy, state) is { } environmentHold) return environmentHold;
+        if (SoloRepairTickObservation.IsSoloRepairState(state) && ReconcileSoloRepairOnPass(goal, goalPrefix, policy) is { } repairHold) return repairHold;
         if (AcceptanceAttributionPendingHandler.TryHoldRetained(goal, goalPrefix, policy, RecordEscalation) is { } pendingAttribution) return pendingAttribution;
         walkSteps?.MoveTo("walk-hold-lifecycle-entry");
         if (TryDecideLifecycleEntry(goal, goalPrefix, policy, state, out var lifecycleEntryResult, out var lifecycleEntryDecision))

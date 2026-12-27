@@ -1,4 +1,7 @@
 using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Attribution = Mcg.AgentOrchestrator.Infrastructure.SoloRepairAttributionEvent;
 using State = Mcg.AgentOrchestrator.Infrastructure.SoloRepairAttributionState;
@@ -143,6 +146,240 @@ public sealed class SoloBaselineRepairAttributionModelTests
         Assert.Equal(State.AttributionWaiting, newWait.State);
         Assert.Equal(model.Clock.GetUtcNow().UtcTicks, newWait.FirstWaitAt);
         Assert.Equal(State.AttributionAccepted, SoloBaselineRepairTransitions.ReadAttribution(model.Store, moved).State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Due_attribution_wait_reconciles_timely_proof_then_escalates_unvisited(bool stage)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var (store, coordinator, pair, request) = SeedWait(fixture, clock);
+        var expired = pair with { FindingKey = "no-retained-finding" };
+        SoloBaselineRepairTransitions.Apply(store, new Attribution.Unresolved(expired, Guid.NewGuid(), "No receipt"), clock);
+        SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Claim(request.Key), clock);
+        clock.Advance(Bound - TimeSpan.FromTicks(1));
+        var receipt = WriteProof(store, request, "passed");
+        if (stage)
+            Assert.Equal(SoloRepairCheckState.ExecutionStaged, SoloBaselineRepairTransitions.Apply(store,
+                new SoloRepairCheckEvent.Stage(request.Key, receipt), clock).State);
+        clock.Advance(TimeSpan.FromTicks(1));
+        var pass = Guid.NewGuid();
+        coordinator.ObserveDue(pass);
+        var timedOut = SoloBaselineRepairTransitions.ReadAttribution(store, expired);
+        Assert.Equal(State.AttributionEscalated, timedOut.State);
+        Assert.Contains("60-minute deadline", timedOut.Detail);
+        Assert.Equal(State.AttributionAccepted, SoloBaselineRepairTransitions.ReadAttribution(store, pair).State);
+        Assert.Equal("passed", store.ReadVerifiedCheck(request.Key, request.ProofIdentity)?.Outcome);
+        var before = StoredRow(store, pair);
+        coordinator.ObserveDue(pass);
+        Assert.Equal(before, StoredRow(store, pair));
+    }
+
+    [Fact]
+    public void Invalid_evidence_does_not_block_a_healthy_wait_at_its_deadline()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var (store, coordinator, pair, _) = SeedWait(fixture, clock);
+        using (var db = store.Open())
+        using (var command = SoloBaselineRepairStore.Command(db,
+            "UPDATE solo_repair_attribution_wait SET evidence = '[]' WHERE goal = $goal", ("$goal", pair.Goal)))
+            Assert.Equal(1, command.ExecuteNonQuery());
+        var healthy = pair with { FindingKey = "healthy" };
+        SoloBaselineRepairTransitions.Apply(store, new Attribution.Unresolved(healthy, Guid.NewGuid(), "Waiting"), clock);
+        clock.Advance(Bound);
+
+        coordinator.ObserveDue(Guid.NewGuid());
+        Assert.Equal(State.AttributionEscalated, SoloBaselineRepairTransitions.ReadAttribution(store, healthy).State);
+        Assert.Equal("[]", StoredRow(store, pair).Evidence);
+    }
+
+    [Fact]
+    public void Width_full_isolates_a_goal_fault_during_check_preparation()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var launches = new List<string>();
+        var reads = 0;
+        var (_, coordinator, _, _) = SeedWait(fixture, clock, launches, () =>
+        {
+            reads++;
+            throw new InvalidOperationException("Revision read failed.");
+        });
+        var policy = ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = 1 };
+        coordinator.ObserveDue(Guid.NewGuid(), policy, acceptanceWidthFull: true);
+        Assert.True(reads > 0);
+        Assert.Empty(launches);
+    }
+
+    [Theory]
+    [InlineData(GoalStatus.Parked)]
+    [InlineData(GoalStatus.WaitingForHuman)]
+    [InlineData(GoalStatus.Failed)]
+    [InlineData(GoalStatus.Active)]
+    public void Width_full_ages_ineligible_parents_without_preparing_checks(GoalStatus status)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var launches = new List<string>();
+        var reads = 0;
+        var (store, coordinator, pair, _) = SeedWait(fixture, clock, launches, () => reads++);
+        fixture.Goal.SetStatus(status);
+        var pass = Guid.NewGuid();
+
+        coordinator.ObserveDue(pass, ConductorAutonomyPolicy.Permissive, acceptanceWidthFull: true);
+
+        Assert.Equal(pass.ToString("D"), StoredRow(store, pair).Tick);
+        Assert.Equal(0, reads);
+        Assert.Empty(launches);
+    }
+
+    [Fact]
+    public void Width_full_ages_a_verified_goal_outside_the_working_set_without_launch_or_queue()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var launches = new List<string>();
+        var (store, coordinator, pair, _) = SeedWait(fixture, clock, launches);
+        fixture.Goal.SetStatus(GoalStatus.Verified);
+        var scopedGoal = AttributedFailureDeveloperRouteTests.CompletedGoal(fixture.Kernel);
+        var policy = ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = 1 };
+        var pass = Guid.NewGuid();
+
+        var queued = coordinator.ObserveDue(pass, policy, acceptanceWidthFull: true,
+            eligibleGoalIds: new HashSet<GoalId> { scopedGoal.Id });
+
+        Assert.Equal(pass.ToString("D"), StoredRow(store, pair).Tick);
+        Assert.Empty(queued);
+        Assert.Empty(launches);
+        Assert.Equal(0, coordinator.CountLiveCheckAttempts());
+    }
+
+    [Fact]
+    public void Width_full_free_permit_launches_and_both_full_records_acceptance_queue()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var launches = new List<string>();
+        var (store, coordinator, pair, request) = SeedWait(fixture, clock, launches);
+        var policy = ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = 1 };
+        var pass = Guid.NewGuid();
+        coordinator.ObserveDue(pass);
+        Assert.Empty(launches);
+        Assert.Empty(coordinator.ObserveDue(pass, policy, acceptanceWidthFull: true));
+        Assert.Single(launches);
+        Assert.Equal(1, coordinator.CountLiveCheckAttempts());
+        var row = StoredRow(store, pair);
+        coordinator.ObserveDue(pass, policy, acceptanceWidthFull: true);
+        Assert.Single(launches);
+        Assert.Equal(row, StoredRow(store, pair));
+
+        var sibling = AttributedFailureDeveloperRouteTests.CompletedGoal(fixture.Kernel);
+        var finding = Assert.Single(store.ReadFindings(pair.Goal));
+        store.Retain(sibling.Id.Value, [finding]);
+        var other = pair with { Goal = sibling.Id.Value };
+        var (key, allow) = store.ResolveAttributionRequest(other.Goal, finding, other.Candidate, other.Main);
+        Assert.NotEqual(request.Key, key);
+        var otherRequest = new SoloRepairAttributionRequest(key,
+            SoloBaselineRepairStore.FocusedProofIdentity(key, finding, other.Candidate, other.Main, true, allow), true);
+        var initial = SoloBaselineRepairTransitions.Apply(store,
+            new Attribution.WaitObserved(other, Guid.NewGuid(), "Waiting", otherRequest), clock);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var next = Guid.NewGuid();
+        var queued = coordinator.ObserveDue(next, policy, acceptanceWidthFull: true);
+        Assert.Equal(ConductorHoldOwner.AcceptanceQueue, queued[sibling.Id]);
+        Assert.Single(launches);
+        Assert.Equal(next.ToString("D"), StoredRow(store, other).Tick);
+        Assert.Equal(initial.FirstWaitAt, SoloBaselineRepairTransitions.ReadAttribution(store, other).FirstWaitAt);
+    }
+
+    [Theory]
+    [InlineData(GoalStatus.Completed)]
+    [InlineData(GoalStatus.Cancelled)]
+    [InlineData(GoalStatus.Superseded)]
+    public void Terminal_parent_withdraws_open_attribution_and_replay_is_unchanged(GoalStatus status)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var (store, coordinator, pair, _) = SeedWait(fixture, clock);
+        var other = pair with { FindingKey = "unresolved" };
+        SoloBaselineRepairTransitions.Apply(store, new Attribution.Unresolved(other, Guid.NewGuid(), "Missing proof"), clock);
+        fixture.Goal.SetStatus(status);
+        clock.Advance(Bound);
+        var pass = Guid.NewGuid();
+        coordinator.ObserveDue(pass);
+        foreach (var wait in new[] { pair, other })
+        {
+            var row = StoredRow(store, wait);
+            Assert.Equal(nameof(State.Withdrawn), row.State);
+            Assert.Contains(status.ToString(), row.Detail);
+            Assert.Equal(clock.GetUtcNow().UtcTicks, row.At);
+            coordinator.ObserveDue(pass);
+            Assert.Equal(row, StoredRow(store, wait));
+            Assert.Equal(State.Withdrawn, SoloBaselineRepairTransitions.Apply(store,
+                new Attribution.WaitObserved(wait, Guid.NewGuid(), "Late evidence"), clock).State);
+            Assert.Equal(row, StoredRow(store, wait));
+        }
+    }
+
+    private static (SoloBaselineRepairStore Store, SoloBaselineRepairCoordinator Coordinator,
+        SoloRepairAttributionPair Pair, SoloRepairAttributionRequest Request) SeedWait(
+        SoloAttributedFailureRouteFixture fixture, TimeProvider clock, List<string>? launches = null,
+        Action? beforeRevisionRead = null)
+    {
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName), clock);
+        var goal = fixture.Goal.Id.Value;
+        var finding = SoloRepairReplayTests.Finding() with
+        {
+            Candidate = new string('c', 40), Main = fixture.Context.MainSha, Baseline = fixture.Context.MainSha,
+            Inherited = false, Reason = "capture unavailable"
+        };
+        store.Retain(goal, [finding]);
+        var pair = new SoloRepairAttributionPair(goal, SoloBaselineRepairStore.AttributionFindingKey(finding),
+            fixture.Context.CandidateSha, finding.Main);
+        var (key, allow) = store.ResolveAttributionRequest(goal, finding, pair.Candidate, pair.Main);
+        var request = new SoloRepairAttributionRequest(key,
+            SoloBaselineRepairStore.FocusedProofIdentity(key, finding, pair.Candidate, pair.Main, true, allow), true);
+        Assert.Equal(State.AttributionWaiting, SoloBaselineRepairTransitions.Apply(store,
+            new Attribution.WaitObserved(pair, Guid.NewGuid(), "Waiting", request), clock).State);
+        var attempts = new SoloRepairCheckAttemptCoordinator(workspace,
+            new DotnetBuildStorageRoot(Path.Combine(workspace.OrchestratorDirectory, "build")),
+            launch: (path, _) =>
+            {
+                Assert.NotNull(launches);
+                launches.Add(path);
+                return new SoloRepairCheckLaunch(1, new SpawnProcessIdentity(1, clock.GetUtcNow(), "fixture-repair-check"));
+            }, classifyHolder: _ => SpawnTrackedProcessStatus.LiveMatch, clock: clock);
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel,
+            new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root), _ =>
+            {
+                beforeRevisionRead?.Invoke();
+                return new(pair.Candidate, pair.Main);
+            },
+            _ => null, () => throw new InvalidOperationException("Unexpected failure routing."),
+            _ => new(WorkspaceExists: true), (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+            (_, _) => throw new InvalidOperationException("Unexpected inline check."), checkAttempts: attempts,
+            readRecheckScope: (_, _, _) => SoloRepairRecheckScope.Unknown, clock: clock,
+            checkMainMergeBase: (_, _, _) => true);
+        return (store, coordinator, pair, request);
+    }
+
+    private static (string State, string Tick, string Observation, string Evidence, string? Detail, long? At)
+        StoredRow(SoloBaselineRepairStore store, SoloRepairAttributionPair pair)
+    {
+        using var db = store.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT state, last_tick, observation_id, evidence, disposition_detail, disposition_at_utc_ticks
+            FROM solo_repair_attribution_wait
+            WHERE goal = $goal AND finding_key = $finding AND candidate = $candidate AND main = $main
+            """, ("$goal", pair.Goal), ("$finding", pair.FindingKey), ("$candidate", pair.Candidate), ("$main", pair.Main));
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        return (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetInt64(5));
     }
 
     internal static SoloRepairAttributionTransitionOutcome Apply(SoloRepairCheckTestDatabase model, Attribution observation) =>

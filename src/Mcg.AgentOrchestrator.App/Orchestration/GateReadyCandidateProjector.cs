@@ -264,7 +264,8 @@ internal sealed class ProjectedSoloAcceptanceHolds
         ConductorAutonomyPolicy policy, List<string> changedGoalLines)
     {
         var preferred = PreferSoloHold(goal.Id, admission);
-        if (!ReferenceEquals(preferred, admission) && preferred.CapacityDecision?.Reason == SoloHoldReasons.RepairPending &&
+        if (!ReferenceEquals(preferred, admission) &&
+            preferred.CapacityDecision?.Reason is SoloHoldReasons.RepairPending or SoloHoldReasons.RepairEvidenceRequired &&
             driver.ReconcileSoloRepairOnPass(goal, goal.Id.Value[..8], policy) is
                 { Outcome: ConductorAdvanceOutcome.Held or ConductorAdvanceOutcome.Escalated } repair)
         {

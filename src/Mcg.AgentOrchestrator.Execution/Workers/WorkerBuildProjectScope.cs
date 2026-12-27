@@ -51,12 +51,21 @@ public static class WorkerBuildProjectScope
             if (squashed)
                 (diagnostic ?? Console.Error.WriteLine)($"Worker build scope dispatch base {previous.DispatchBase} is no longer an ancestor of HEAD {head}; replacing the scope.");
         }
-        var baseline = pinnedGoalBaseline ?? previous?.GoalBaseline ?? Git(root, "merge-base", head,
-            TrunkBranchName.Validate(integrationBranch)).Trim();
+        var baseline = pinnedGoalBaseline ?? previous?.GoalBaseline ?? ReadGoalBaseline(root, head, integrationBranch);
         var metadata = new Metadata(1, root, common, branch, goalId, taskId, Guid.NewGuid().ToString("N"),
             baseline, head, integrationBranch);
         ValidateMetadata(root, branch, common, head, metadata);
         AtomicFile.WriteAllText(path, JsonSerializer.Serialize(metadata), new UTF8Encoding(false));
+
+        static string ReadGoalBaseline(string root, string head, string integrationBranch)
+        {
+            var branch = TrunkBranchName.Validate(integrationBranch);
+            var answer = CommitPairReadMemo.Shared.MergeBase(root, head, $"refs/heads/{branch}",
+                static (directory, args) => GitCli.RunForRepository(directory, args));
+            if (answer.UncacheableCommand is { } result)
+                throw new IOException($"Worker build scope Git merge-base failed (exit={result.ExitCode}): {result.Error.Trim()}");
+            return answer.Value;
+        }
 
         static bool DispatchBaseSquashedOff(string root, string common, string head, Metadata previous)
         {
@@ -241,8 +250,6 @@ public static class WorkerBuildProjectScope
         }
     }
 
-    private static string Git(string root, params string[] arguments)
-        => WorkerBuildRepositoryFacts.Git(root, arguments);
     private static string Canonical(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
     private static bool SamePath(string left, string right) => string.Equals(left, right,
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);

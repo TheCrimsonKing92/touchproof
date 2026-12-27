@@ -240,6 +240,24 @@ public sealed class WorkerBuildProjectScopeTests
     }
 
     [Xunit.Fact]
+    public void Prepare_GoalBaselineMatchesGitWithoutMergeBaseLaunch()
+    {
+        using var fixture = new Fixture();
+        fixture.Change("Core");
+        fixture.Commit();
+        File.Delete(WorkerBuildProjectScope.MetadataPath(fixture.Root));
+        var expected = fixture.Git("merge-base", "HEAD", "refs/heads/landing").Trim();
+        using var census = GitLaunchWindowCensus.Install();
+        using var window = census.OpenWindow("prepare");
+
+        WorkerBuildProjectScope.Prepare(fixture.Root, fixture.GoalId, "fresh", "landing");
+        var totals = window.Close();
+
+        Assert.Equal(expected, fixture.Metadata().GoalBaseline);
+        Assert.False(totals.Subcommands.ContainsKey("merge-base"));
+    }
+
+    [Xunit.Fact]
     public void FixtureHeadOracleLaunchesGit()
     {
         if (!OperatingSystem.IsWindows()) return;

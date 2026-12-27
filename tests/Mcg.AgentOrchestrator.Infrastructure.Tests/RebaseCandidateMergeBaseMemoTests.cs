@@ -41,8 +41,8 @@ public sealed class RebaseCandidateMergeBaseMemoTests : HostCapacityBoundTestBas
         var first = CommitFactMemoRepository.Capture(Read);
         repo.Git("reset", "--hard", inBase ? middle : tip);
         var second = CommitFactMemoRepository.Capture(Read);
-        Assert.Single(first.Where(IsMergeBase));
-        Assert.Single(second.Where(IsMergeBase));
+        Assert.Equal(revision == "HEAD" ? 0 : 1, first.Count(IsMergeBase));
+        Assert.Equal(revision == "HEAD" ? 0 : 1, second.Count(IsMergeBase));
         Assert.Equal(new[] { repo.Base, middle }, rebases.Select(args => args[^2]));
     }
 

@@ -74,11 +74,7 @@ internal static class BoardFillReadyItemSelector
         Func<BacklogItem, BoardFillNearDuplicateReference?>? nearDuplicate,
         Action<BacklogItem, BoardFillNearDuplicateReference>? nearDuplicateSkipped)
     {
-        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (preferredOrder is not null)
-            for (var index = 0; index < preferredOrder.Count; index++)
-                ranks.TryAdd(preferredOrder[index], index);
-
+        var order = new ReadyOrder(preferredOrder);
         return candidates
         .Where(candidate => candidate.Ready.Eligible)
         .Where(candidate =>
@@ -94,13 +90,44 @@ internal static class BoardFillReadyItemSelector
             nearDuplicateSkipped?.Invoke(candidate.Item, reference);
             return false;
         })
-        .OrderBy(candidate => candidate.Item.PinnedAt is null)
-        .ThenBy(candidate => candidate.Item.PinnedAt)
-        .ThenBy(candidate => ranks.GetValueOrDefault(candidate.Item.Id, int.MaxValue))
-        .ThenBy(candidate => BacklogPriorityLevels.Rank(candidate.Item.Priority))
-        .ThenByDescending(candidate => candidate.Ready.HasLandedDependency)
-        .ThenByDescending(candidate => candidate.Item.UpdatedAt)
-        .ThenBy(candidate => candidate.Item.Id, StringComparer.Ordinal)
+        .OrderBy(candidate => new ReadyOrderKey(candidate.Item, candidate.Ready.HasLandedDependency), order)
             .Select(candidate => candidate.Item);
+    }
+
+    internal readonly record struct ReadyOrderKey(BacklogItem Item, bool HasLandedDependency);
+
+    internal sealed class ReadyOrder : IComparer<ReadyOrderKey>
+    {
+        private readonly Dictionary<string, int> _ranks = new(StringComparer.Ordinal);
+
+        internal ReadyOrder(IReadOnlyList<string>? preferredOrder)
+        {
+            if (preferredOrder is null) return;
+            for (var index = 0; index < preferredOrder.Count; index++)
+                _ranks.TryAdd(preferredOrder[index], index);
+        }
+
+        public int Compare(ReadyOrderKey x, ReadyOrderKey y) => CompareWithReason(x, y).Result;
+
+        internal (int Result, string DecidedBy) CompareWithReason(ReadyOrderKey x, ReadyOrderKey y)
+        {
+            var left = x.Item;
+            var right = y.Item;
+            var result = (left.PinnedAt is null).CompareTo(right.PinnedAt is null);
+            if (result == 0) result = Nullable.Compare(left.PinnedAt, right.PinnedAt);
+            if (result != 0) return (result, "pin");
+
+            result = _ranks.GetValueOrDefault(left.Id, int.MaxValue)
+                .CompareTo(_ranks.GetValueOrDefault(right.Id, int.MaxValue));
+            if (result != 0) return (result, "plan-rank");
+
+            result = BacklogPriorityLevels.Rank(left.Priority).CompareTo(BacklogPriorityLevels.Rank(right.Priority));
+            if (result != 0) return (result, "priority");
+
+            result = y.HasLandedDependency.CompareTo(x.HasLandedDependency);
+            if (result == 0) result = right.UpdatedAt.CompareTo(left.UpdatedAt);
+            if (result == 0) result = StringComparer.Ordinal.Compare(left.Id, right.Id);
+            return (result, "tie-break");
+        }
     }
 }

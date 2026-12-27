@@ -22,7 +22,7 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
             foreach (var args in Forms())
             {
                 using var json = JsonDocument.Parse(Run(args, seed.Workspace, seed.Kernel));
-                var payload = AssertEnvelope(json.RootElement, includeDecisions: args.Length == 3);
+                var payload = AssertEnvelope(json.RootElement, includeDecisions: args.Length == 3, includeGoalCards: args.Length != 3);
                 Assert.Equal(args.Length == 3 ? null : seed.First.Id.Value,
                     payload.GetProperty("goalId").GetString());
                 var wait = Assert.Single(payload.GetProperty("waits").EnumerateArray());
@@ -83,8 +83,8 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
             using var scoped = JsonDocument.Parse(Run(Forms()[1], seed.Workspace, seed.Kernel));
             using var flagged = JsonDocument.Parse(Run(Forms()[2], seed.Workspace, seed.Kernel));
             var all = AssertEnvelope(global.RootElement, includeDecisions: true);
-            var first = AssertEnvelope(scoped.RootElement);
-            Assert.Equal(first.GetRawText(), AssertEnvelope(flagged.RootElement).GetRawText());
+            var first = AssertEnvelope(scoped.RootElement, includeGoalCards: true);
+            Assert.Equal(first.GetRawText(), AssertEnvelope(flagged.RootElement, includeGoalCards: true).GetRawText());
             Assert.Equal(seed.First.Id.Value, first.GetProperty("goalId").GetString());
             Assert.Equal(seed.Wait.Id.Value, Assert.Single(first.GetProperty("waits").EnumerateArray())
                 .GetProperty("id").GetString());
@@ -119,7 +119,8 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
             foreach (var args in Forms())
             {
                 using var json = JsonDocument.Parse(Run(args, seed.Workspace, seed.Kernel));
-                var items = AssertEnvelope(json.RootElement, includeDecisions: args.Length == 3).GetProperty("items").EnumerateArray();
+                var items = AssertEnvelope(json.RootElement, includeDecisions: args.Length == 3, includeGoalCards: args.Length != 3)
+                    .GetProperty("items").EnumerateArray();
                 var clarification = Assert.Single(items, item => item.GetProperty("id").GetString() == seed.Clarification.Id);
                 Assert.Equal(expectedId, clarification.GetProperty("clarificationId").GetString());
                 Assert.Equal(JsonValueKind.Null, Assert.Single(items, item => item.GetProperty("id").GetString() == seed.Decision.Id)
@@ -147,7 +148,7 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
             var kernel = new AgentOrchestratorKernel();
             var goal = kernel.CreateGoal(new GoalId("abc10000aaaaaaaaaaaaaaaaaaaaaaaa"), "Empty goal");
             using var json = JsonDocument.Parse(Run(args, workspace, kernel));
-            var payload = AssertEnvelope(json.RootElement, includeDecisions: args.Length == 3);
+            var payload = AssertEnvelope(json.RootElement, includeDecisions: args.Length == 3, includeGoalCards: args.Length != 3);
             Assert.Equal(args.Length == 3 ? null : goal.Id.Value, payload.GetProperty("goalId").GetString());
             Assert.Equal(JsonValueKind.Array, payload.GetProperty("waits").ValueKind);
             Assert.Equal(JsonValueKind.Array, payload.GetProperty("items").ValueKind);
@@ -197,7 +198,7 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
         var unnamedGoal = goals[0].Id.Value;
         using var scoped = JsonDocument.Parse(AttentionShowAgentReadView.Render(unnamedGoal, [], [],
             _ => null, time, goals));
-        var payload = AssertEnvelope(scoped.RootElement);
+        var payload = AssertEnvelope(scoped.RootElement, includeGoalCards: true);
         Assert.Equal(new[] { (unnamedGoal, "UnnamedGateB"), (unnamedGoal, "UnnamedGateA") },
             GateEvidenceRows(payload));
 
@@ -492,7 +493,7 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
             new(selector, version, [selector], null, "Verify the goal result", now);
     }
 
-    private static JsonElement AssertEnvelope(JsonElement envelope, bool includeDecisions = false)
+    private static JsonElement AssertEnvelope(JsonElement envelope, bool includeDecisions = false, bool includeGoalCards = false)
     {
         Assert.Equal(new[] { "schema", "schemaVersion", "generatedAt", "payload" },
             envelope.EnumerateObject().Select(property => property.Name));
@@ -507,6 +508,7 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
         var payload = envelope.GetProperty("payload");
         string[] fields = ["goalId", "waits", "gateEvidence", "items", "ownerQuestionHolds"];
         if (includeDecisions) fields = [.. fields, "decisions", "hiddenByReason"];
+        if (includeGoalCards) fields = [.. fields, "goalCards"];
         Assert.Equal(fields, payload.EnumerateObject().Select(property => property.Name));
         return payload;
     }

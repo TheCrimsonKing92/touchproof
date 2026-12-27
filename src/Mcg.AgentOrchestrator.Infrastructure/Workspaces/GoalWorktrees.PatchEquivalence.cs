@@ -75,8 +75,15 @@ public static partial class GoalWorktrees
             return false;
         }
         evaluatedHead = newHead;
-        if (!TryReadGit(executionDirectory, ["merge-base", $"refs/heads/{integrationBranch}", oldHead], out var oldBase) ||
-            !TryReadGit(executionDirectory, ["merge-base", $"refs/heads/{integrationBranch}", newHead], out var newBase))
+        bool TryReadIntegrationMergeBase(string head, out string mergeBase)
+        {
+            var answer = CommitPairReadMemo.Shared.MergeBase(executionDirectory, $"refs/heads/{integrationBranch}", head);
+            mergeBase = answer.Value;
+            return answer.UncacheableCommand is null && mergeBase.Length != 0;
+        }
+
+        if (!TryReadIntegrationMergeBase(oldHead, out var oldBase) ||
+            !TryReadIntegrationMergeBase(newHead, out var newBase))
         {
             refusalReason = "no-merge-base";
             return false;

@@ -5,6 +5,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal enum CommitPairRenameHandling { Default, NoRenames }
 internal enum CommitPairListingFormat { Newline, Nul }
+internal enum CommitPairPathFilter { All, Added }
 internal enum CommitPairDecline
 {
     RevisionNotCommit, UnreadableTree, Gitlink, Symlink, NewlineQuoting,
@@ -15,11 +16,12 @@ internal static class CommitPairChangedPathsReader
 {
     internal static (string[]? Paths, GitCli.GitResult? Git, CommitPairDecline? Decline) ReadOrLaunch(
         string directory, string from, string? to, CommitPairRenameHandling renames,
-        CommitPairListingFormat format, Func<GitCli.GitResult> launch)
+        CommitPairListingFormat format, Func<GitCli.GitResult> launch,
+        CommitPairPathFilter filter = CommitPairPathFilter.All)
     {
         var decline = (CommitPairDecline?)CommitPairDecline.RevisionNotCommit;
         if (!string.IsNullOrEmpty(from) && !string.IsNullOrEmpty(to) &&
-            TryRead(directory, from, to, renames, format, out decline) is { } paths)
+            TryRead(directory, from, to, renames, format, out decline, filter) is { } paths)
             return (paths, null, null);
 
         GitLaunchWindowCensus.NotifyTreeContentFallback();
@@ -27,7 +29,8 @@ internal static class CommitPairChangedPathsReader
     }
 
     internal static string[]? TryRead(string directory, string from, string to,
-        CommitPairRenameHandling renames, CommitPairListingFormat format, out CommitPairDecline? decline)
+        CommitPairRenameHandling renames, CommitPairListingFormat format, out CommitPairDecline? decline,
+        CommitPairPathFilter filter = CommitPairPathFilter.All)
     {
         decline = CommitPairDecline.RevisionNotCommit;
         try
@@ -76,7 +79,8 @@ internal static class CommitPairChangedPathsReader
             }
 
             // UTF-16 ordinal order differs from byte order for supplementary characters.
-            var paths = entries.Select(entry => entry.Path)
+            var paths = entries.Where(entry => filter == CommitPairPathFilter.All || entry.OldMode == "000000")
+                .Select(entry => entry.Path)
                 .OrderBy(path => Encoding.UTF8.GetBytes(path),
                     Comparer<byte[]>.Create((a, b) => a.AsSpan().SequenceCompareTo(b))).ToArray();
             decline = null;

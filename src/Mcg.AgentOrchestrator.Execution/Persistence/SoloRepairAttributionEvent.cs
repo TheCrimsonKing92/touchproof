@@ -20,12 +20,15 @@ internal abstract record SoloRepairAttributionEvent(SoloRepairAttributionPair Pa
     internal sealed record UnmovedPairPassed(SoloRepairAttributionPair Pair, Guid Tick,
         SoloRepairAttributionRequest Request, SoloRepairCheckReceipt Receipt) : SoloRepairAttributionEvent(Pair, Tick);
 
+    internal sealed record Withdrawn(SoloRepairAttributionPair Pair, Guid Tick, string ParentStatus)
+        : SoloRepairAttributionEvent(Pair, Tick);
+
     internal sealed record Accepted(SoloRepairAttributionPair Pair, Guid Tick, SoloRepairAttributionAcceptance Reason,
         SoloRepairAttributionRequest? Request = null, SoloRepairCheckReceipt? Receipt = null) : SoloRepairAttributionEvent(Pair, Tick);
 }
 
 internal enum SoloRepairAttributionAcceptance { Classified, MovedPairPass, ExactReplacement }
-internal enum SoloRepairAttributionState { Absent, AttributionWaiting, ProofUnresolved, Superseded, AttributionAccepted, AttributionEscalated }
+internal enum SoloRepairAttributionState { Absent, AttributionWaiting, ProofUnresolved, Superseded, AttributionAccepted, AttributionEscalated, Withdrawn }
 internal enum SoloRepairAttributionRejection { None, AlreadyTerminal, InvalidOutcome }
 
 internal readonly record struct SoloRepairAttributionTransitionOutcome(

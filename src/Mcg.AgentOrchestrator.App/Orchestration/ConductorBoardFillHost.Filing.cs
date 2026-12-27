@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static Mcg.AgentOrchestrator.App.Orchestration.BoardFillReadyItemSelector;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -25,7 +26,7 @@ internal sealed partial class ConductorBoardFillHost
         var admissionOpen = _kernel!.Goals.Count(goal => !goal.IsTerminal) < policy.BoardFillTargetActiveGoals &&
             (policy.BoardFillMaxDraftsPerDay is not { } cap || ConductorBoardFillDraftStore.FiledOnUtcDay(ReadRounds(), now) < cap);
         var items = backlog.ToDictionary(item => item.Id, StringComparer.Ordinal);
-        var candidate = ReadRounds().Where(round => round.Assessment?.Fileable == true && !round.StaleHead &&
+        var candidates = ReadRounds().Where(round => round.Assessment?.Fileable == true && !round.StaleHead &&
             !(round.Filings ?? []).Any(attempt => attempt.Terminal) &&
             ((round.Filings ?? []).Any(attempt => attempt.Result is null) ||
                 (admissionOpen || (round.Filings ?? []).Count > 0) && RetryReady(round, now)) &&
@@ -36,18 +37,53 @@ internal sealed partial class ConductorBoardFillHost
                 _epicMembership.Ask(items[round.BacklogItemId], now);
                 return false;
             })
-            .OrderByDescending(round => (round.Filings ?? []).Any(attempt => attempt.Result is null))
-            .ThenByDescending(round => round.StartedAt).ThenBy(round => round.Id, StringComparer.Ordinal).FirstOrDefault();
-        if (candidate is not null)
+            .ToArray();
+        if (candidates.Length == 0) return;
+
+        var pending = candidates.Where(round => (round.Filings ?? []).Any(attempt => attempt.Result is null))
+            .OrderByDescending(round => round.StartedAt).ThenBy(round => round.Id, StringComparer.Ordinal).FirstOrDefault();
+        var candidate = pending ?? candidates[0];
+        BoardFillFilingCompetition? competition = null;
+        if (pending is null && candidates.Length > 1)
         {
-            var snapshotWork = GoalSnapshotByteAccounting.TrackDeferredSnapshotWork();
-            _filing = Task.Run(() =>
+            var order = new ReadyOrder(ReadPreferredOrder(backlog, now));
+            var landed = new HashSet<string>(StringComparer.Ordinal);
+            try
             {
-                using var observation = snapshotWork;
-                return AttemptFiling(candidate.Id, _shutdown.Token);
-            });
+                var readiness = _readiness(_kernel!, backlog);
+                foreach (var id in candidates.Select(round => round.BacklogItemId).Distinct(StringComparer.Ordinal))
+                    if (readiness(items[id]).HasLandedDependency) landed.Add(id);
+            }
+            catch (Exception)
+            {
+                // Readiness only breaks ties here. Discard partial results if the snapshot failed.
+                landed.Clear();
+            }
+
+            ReadyOrderKey Key(BoardFillDraftRound round) =>
+                new(items[round.BacklogItemId], landed.Contains(round.BacklogItemId));
+            var ranked = candidates.OrderBy(Key, order).ThenByDescending(round => round.StartedAt)
+                .ThenBy(round => round.Id, StringComparer.Ordinal).ToArray();
+            candidate = ranked[0];
+            if (admissionOpen && HeldAtTarget(candidate))
+            {
+                var others = ranked.Skip(1).Where(HeldAtTarget).ToArray();
+                if (others.Length > 0)
+                    competition = new(others.Select(round => round.Id).ToArray(),
+                        order.CompareWithReason(Key(candidate), Key(others[0])).DecidedBy);
+            }
         }
+
+        var snapshotWork = GoalSnapshotByteAccounting.TrackDeferredSnapshotWork();
+        _filing = Task.Run(() =>
+        {
+            using var observation = snapshotWork;
+            return AttemptFiling(candidate.Id, _shutdown.Token, competition);
+        });
     }
+
+    private static bool HeldAtTarget(BoardFillDraftRound round) =>
+        round.Filings?.LastOrDefault() is { Result: "refused", Reason: "target-reached" };
 
     // Refusals are retryable, but a persistent read failure must not append a row on every tick.
     private static bool RetryReady(BoardFillDraftRound draft, DateTimeOffset now) =>
@@ -55,7 +91,8 @@ internal sealed partial class ConductorBoardFillHost
         (draft.Filings ?? []).LastOrDefault()?.FinishedAt is not { } finished || now >= finished.AddMinutes(1);
 
     // Also used directly by deterministic tests. No live kernel crosses this boundary.
-    internal BoardFillFilingAttempt AttemptFiling(string draftId, CancellationToken token = default)
+    internal BoardFillFilingAttempt AttemptFiling(string draftId, CancellationToken token = default,
+        BoardFillFilingCompetition? competition = null)
     {
         lock (_filingGate)
         {
@@ -63,7 +100,7 @@ internal sealed partial class ConductorBoardFillHost
             var previous = (draft.Filings ?? []).LastOrDefault(attempt => attempt.Result is "filed" or "replayed");
             // A crash before FinishFiling resumes the same durable attempt and request key.
             var pending = (draft.Filings ?? []).SingleOrDefault(row => row.Result is null);
-            var attempt = pending ?? _store.BeginFiling(draft.Id, _utcNow());
+            var attempt = pending ?? _store.BeginFiling(draft.Id, _utcNow(), competition);
             if (pending is not null && _filingSeams?.Intake.HasPendingCreation(attempt.RequestKey) == true)
                 return attempt;
             var refusal = FilingAdmission(draft, attempt, previous is not null, token, out var revalidated);
@@ -71,7 +108,7 @@ internal sealed partial class ConductorBoardFillHost
             // Re-reading a completed receipt creates no goal and bypasses new-goal admission limits.
             if (previous is not null)
                 return Finish(previous with { Id = attempt.Id, StartedAt = attempt.StartedAt,
-                    Result = "replayed", Reported = false });
+                    Result = "replayed", Reported = false, Competition = attempt.Competition });
             BoardFillIntakeResult intake;
             try
             {

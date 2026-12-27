@@ -22,7 +22,21 @@ internal static class RootCheckoutLandingGuard
         if (!changes.Succeeded)
             return Hold(root, branch, $"could not be inspected: {changes.Failure}");
 
-        var additions = runGit(root, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", baseline, landed]);
+        GitCli.GitResult LaunchDiff() =>
+            runGit(root, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", baseline, landed]);
+
+        GitCli.GitResult additions;
+        if (runGit == GitCli.Run)
+        {
+            // Keep rename-shaped pairs on git even though the fallback lists additions without renames.
+            var result = CommitPairChangedPathsReader.ReadOrLaunch(root, baseline, landed,
+                CommitPairRenameHandling.Default, CommitPairListingFormat.Nul, LaunchDiff, CommitPairPathFilter.Added);
+            additions = result.Paths is { } added
+                ? new GitCli.GitResult(0, string.Concat(added.Select(path => path + "\0")), string.Empty)
+                : result.Git!.Value;
+        }
+        else
+            additions = LaunchDiff();
         if (!Complete(additions))
             return Hold(root, branch, $"could not be inspected: {Failure("diff", additions)}");
         if (!TryReadPaths(additions.Output, out var addedPaths))
