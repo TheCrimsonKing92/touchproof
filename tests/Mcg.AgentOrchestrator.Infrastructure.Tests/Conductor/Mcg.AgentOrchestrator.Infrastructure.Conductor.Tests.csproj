@@ -84,6 +84,7 @@
     <!-- Shared Batch fixtures. Runnable tests and declared guards have one owner. -->
     <Compile Include="..\AcceptanceCohortWorkflowTestsMainSuspect.cs" Link="AcceptanceCohortWorkflowTestsMainSuspect.cs" />
     <Compile Include="..\AcceptanceHolderExitFixture.cs" Link="AcceptanceHolderExitFixture.cs" />
+    <Compile Include="..\AcceptanceManifestTestDefaults.cs" Link="AcceptanceManifestTestDefaults.cs" />
     <Compile Include="..\AcceptanceStableSlotTestSupport.cs" Link="AcceptanceStableSlotTestSupport.cs" />
     <Compile Include="..\AdmissionFactsTestData.cs" Link="AdmissionFactsTestData.cs" />
     <Compile Include="..\BackgroundGateStartHarness.cs" Link="BackgroundGateStartHarness.cs" />
@@ -113,9 +114,11 @@
     <Compile Include="..\PanelIncrementalTestFixture.cs" Link="PanelIncrementalTestFixture.cs" />
     <Compile Include="..\PanelTestHarness.cs" Link="PanelTestHarness.cs" />
     <Compile Include="..\PanelTriggerTestFixture.cs" Link="PanelTriggerTestFixture.cs" />
+    <Compile Include="..\OwnedAttemptExitWait.cs" Link="OwnedAttemptExitWait.cs" />
     <Compile Include="..\ParallelAcceptanceSupport.cs" Link="ParallelAcceptanceSupport.cs" />
     <Compile Include="..\PromptRolloutSupport.cs" Link="PromptRolloutSupport.cs" />
     <Compile Include="..\PromptRolloutTestRepository.cs" Link="PromptRolloutTestRepository.cs" />
+    <Compile Include="..\RecordingTimeProvider.cs" Link="RecordingTimeProvider.cs" />
     <Compile Include="..\SoloRepairCheckTestDatabase.cs" Link="SoloRepairCheckTestDatabase.cs" />
     <Compile Include="..\SoloRepairReplaySupport.cs" Link="SoloRepairReplaySupport.cs" />
     <Compile Include="..\SoloRepairSample.cs" Link="SoloRepairSample.cs" />

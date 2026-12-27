@@ -138,61 +138,61 @@
     "count": 1
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopAcceptanceWidthIsIndependentOfBuildConcurrency()",
     "id": "MCG0001",
     "count": 2
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopCandidateManifestSlotCountLimitsOwnParallelAcceptance()",
     "id": "MCG0001",
     "count": 2
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopLiveOldestAttemptDoesNotBlockSecondSlotAcrossTicks()",
     "id": "MCG0001",
     "count": 7
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopParallelAcceptanceSlotExhaustionQueuesExtraGoal()",
     "id": "MCG0001",
     "count": 2
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopSerializesOverlappingGateReadyAcceptance()",
     "id": "MCG0001",
     "count": 3
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopWriterLeaseContentionDefersAcceptanceAdmissionWithoutEscalation()",
     "id": "MCG0001",
     "count": 2
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.MeasureFixedGateMakespan(System.Int32, System.Int32)",
     "id": "MCG0001",
     "count": 1
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.ParallelAcceptanceCollidingGoalsAcquireDistinctAvailablePermits()",
     "id": "MCG0001",
     "count": 3
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.ParallelAcceptanceRunningAttemptWritesPeriodicHeartbeat()",
     "id": "MCG0001",
     "count": 1
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsParallelAcceptance.cs",
     "member": "ConductorBatchLoopTestsParallelAcceptance.WaitForAttemptOutcome(Mcg.AgentOrchestrator.App.Orchestration.ConductorParallelAcceptanceAttemptCoordinator, Mcg.AgentOrchestrator.App.Orchestration.ConductorParallelAcceptanceCandidate, Mcg.AgentOrchestrator.App.Orchestration.ConductorParallelAcceptanceAttemptOutcome)",
     "id": "MCG0001",
     "count": 2

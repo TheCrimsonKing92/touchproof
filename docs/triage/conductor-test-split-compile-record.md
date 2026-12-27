@@ -105,30 +105,31 @@ Acceptance supplies the two cold runs from the reproduction block above for comp
 
 ## Batch slice
 
-Discovery base `dc589aa04430f75a4bbdbfa42b4c9e08948b9e26` had 147 direct `ConductorBatch*.cs` files.
-126 moved into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
+Discovery base `722d4da633dc6aea0fcc9029b0bcdf0fa5f01a98` had 147 direct `ConductorBatch*.cs` files.
+131 moved into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
 whose four callers moved. Edits to moved sources redirect shared helper references.
-Of the 21 Batch files in root, only the two pre-existing test-free base files are linked.
-The other 19 compile solely in Infrastructure.Tests. In particular, the live-tree guard
+Of the 16 Batch files in root, only the two pre-existing test-free base files are linked.
+The other 14 compile solely in Infrastructure.Tests. In particular, the live-tree guard
 `ConductorBatchLoopTestsStepLedger` has a single project owner. Its callers use
 `ConductorLoopStepFixture` directly. `ConductorBatchLoopTestsReapFault.cs` now compiles
 directly in Conductor and loses its root occurrence.
 
 | Project | Direct .cs files after Batch |
 | --- | ---: |
-| Infrastructure.Conductor.Tests | 283 |
+| Infrastructure.Conductor.Tests | 289 |
 | Infrastructure.Tests | 4230 |
 
-Direct counts exclude links and subdirectories. The root count includes 20 new helper files.
+Direct counts exclude links and subdirectories. The root count includes 22 new helper files.
 Conductor gained the serial collection definition for `IsolatedDotnetRoot`. The Batch slice adds
-40 links for shared support. Each group below supplies the named fixture or dependency to
+43 links for shared support. Each group below supplies the named fixture or dependency to
 Conductor and root callers. The existing Driver links are counted separately.
 
 | Shared support files (without .cs) | Use |
 | --- | --- |
 | AcceptanceCohortWorkflowTestsMainSuspect, MainSuspectReleaseSupport | Main-suspect release scenarios, tip reader and probe |
 | AcceptanceHolderExitFixture, GroupedGateHolderSupport, GroupedGateScenarioSupport, GroupedGateSupport | Grouped gate ownership, landing, handoff and drain |
-| AcceptanceStableSlotTestSupport, ParallelAcceptanceSupport | Isolated build roots, stable slot leases and threaded attempts |
+| AcceptanceManifestTestDefaults, RecordingTimeProvider | Manifest engine defaults and simulated time for parallel acceptance and permit queues |
+| AcceptanceStableSlotTestSupport, OwnedAttemptExitWait, ParallelAcceptanceSupport | Isolated build roots, stable slot leases, child exit waits and threaded attempts |
 | AdmissionFactsTestData, MergeTrainAdmissionTestContext, ContinuityProbeSupport | Admission inputs and activation probe loop |
 | BackgroundGateStartHarness, HeldGoalRecoveryFixture, HeldGoalWorkerFixture | Gate launch and held-worker recovery |
 | BoardFillReadyItems, BoardFillTestHarness, PanelTestHarness, PanelIncrementalTestFixture, PanelTriggerTestFixture | Ready items, board fill and incremental panel decisions |
@@ -142,6 +143,11 @@ Conductor and root callers. The existing Driver links are counted separately.
 | SoloRepairCheckTestDatabase, SoloRepairReplaySupport, SoloRepairSample | Repair checks, shared sample identity and SQLite rows |
 | StewardCaseFHarness | Steward trigger and retry feedback |
 
+The three ParallelAcceptance partials moved together after extraction of
+`ParallelAcceptanceSupport.cs`. The two permit queue scenarios moved with them.
+The timeout guard reads the moved test and the root helper separately because
+`OwnedAttemptExitWaitTests.cs:14` still calls the helper in root.
+
 ### Batch files retained in root
 
 Names below omit the common `ConductorBatchLoopTests` prefix and `.cs` extension except
@@ -149,27 +155,59 @@ where the full file name appears.
 
 | Root file | Dependency |
 | --- | --- |
-| `ConductorBatchLoopTests.cs` | Linked base. Root subclasses such as `AdmissionFactsMainAdvanceTests` inherit the base. |
-| `Shared` | Linked helper. The root base inherits this support class and `ConductorLoopStepFixture` calls its helpers. |
-| `StepLedger` | The live-tree structural guard needs one root owner. Admission callers share `ConductorLoopStepFixture`. |
-| `StewardCaseDClose` | `ConductEventOperatorClassifierTests` calls `ReplyClose`. |
-| `ParallelAcceptance` | Both source guards and the size ratchet resolve this root file. Root and Conductor callers share `ParallelAcceptanceSupport`. |
-| `ParallelAcceptanceCensus` | This partial declaration must compile with the root ParallelAcceptance class. |
-| `ParallelAcceptanceEscalationPayload` | This partial declaration also belongs to the root ParallelAcceptance class. |
-| `CompletedGoalWaitAnswerApplied` | `WholeTestTimeoutSourceGuardTests` reads this root source by class name. |
-| `CompletedGoalWaitAnswerRejected` | The whole-test timeout theory resolves this class in root. |
-| `DrainStop` | The whole-test timeout theory resolves this class in root. |
-| `ExplicitParkReconciliation` | The whole-test timeout theory resolves this class in root. |
-| `MergeTrainOldestWaiterPassBoundTests` | The whole-test timeout theory resolves this class in root. |
-| `EvidencePermitQueueScenario` | `OwnedRunRootTestBindingGuardTests` requires the root assembly private registry binding for slot probes and attempt creation. |
-| `GatePermitQueueScenario` | `OwnedRunRootTestBindingGuardTests` requires the root assembly private registry binding for slot probes and attempt creation. |
-| `OperatorIntentBoundary` | The whole-test timeout theory resolves this class in root. |
-| `ReapingDetach` | `FocusedEvidenceOverflowPackingTests` selects this class in Infrastructure.Tests. |
-| `WatchProgress` | `FocusedEvidenceOverflowPackingTests` selects this class in Infrastructure.Tests. |
-| `ConductorBatchLoopVerificationReconcileTests.cs` | The Infrastructure discovery selection in `FocusedEvidenceOverflowPackingTests` requires this class. |
-| `SelfHandoffDrainCap` | `AcceptanceExecutedLaneCoverageTests` requires a Balanced lane from the root census. |
-| `SlowGoalVisitRecord` | The root census must assign this class to a Balanced lane. |
-| `WakeSweepDecisionPersistence` | The root census must assign this class to a Balanced lane. |
+| `ConductorBatchLoopTests.cs` | `AdmissionFactsMainAdvanceTests.cs:6` inherits this linked base. |
+| `Shared` | `ConductorBatchLoopTests.cs:10` inherits this linked class. `ConductorLoopStepFixture.cs:9` calls its driver factory. |
+| `StepLedger` | `GuardShapedTestClassificationArchitectureTests.cs:16` lists this live-tree guard for root discovery and lines 211–222 assert its owning project. |
+| `StewardCaseDClose` | `ConductEventOperatorClassifierTests.cs:519` calls `ReplyClose`. |
+| `CompletedGoalWaitAnswerApplied` | `WholeTestTimeoutSourceGuardTests.cs:51` uses `nameof` on this type and line 63 resolves its root source. |
+| `CompletedGoalWaitAnswerRejected` | `WholeTestTimeoutSourceGuardTests.cs:52` uses `nameof` on this type and line 63 resolves its root source. |
+| `DrainStop` | `WholeTestTimeoutSourceGuardTests.cs:53` uses `nameof` on this type and line 63 resolves its root source. |
+| `ExplicitParkReconciliation` | `WholeTestTimeoutSourceGuardTests.cs:54` uses `nameof` on this type and line 63 resolves its root source. |
+| `MergeTrainOldestWaiterPassBoundTests` | `WholeTestTimeoutSourceGuardTests.cs:55` uses `nameof` on this type and line 63 resolves its root source. |
+| `OperatorIntentBoundary` | `WholeTestTimeoutSourceGuardTests.cs:56` uses `nameof` on this type and line 63 resolves its root source. |
+| `ReapingDetach` | `FocusedEvidenceOverflowPackingTests.cs:17` requires this class in root discovery. |
+| `WatchProgress` | `FocusedEvidenceOverflowPackingTests.cs:18` requires this class in root discovery. |
+| `ConductorBatchLoopVerificationReconcileTests.cs` | `FocusedEvidenceOverflowPackingTests.cs:19` selects this class from Infrastructure.Tests. |
+| `SelfHandoffDrainCap` | `AcceptanceExecutedLaneCoverageTests.cs:96` requires a Balanced lane in the root census. |
+| `SlowGoalVisitRecord` | `AcceptanceExecutedLaneCoverageTests.cs:122` requires a Balanced lane in the root census. |
+| `WakeSweepDecisionPersistence` | `AcceptanceExecutedLaneCoverageTests.cs:125` requires a Balanced lane in the root census. |
+
+### Earlier runnable links
+
+The following base links still compile tests in both projects. Follow-up goal
+`becb93c6` will resolve their shared dependencies and remove duplicate discovery.
+Paths are relative to Infrastructure.Tests.
+
+- `ConductorDriverTests.cs`
+- `ConductorDriverTestsActionableRedFailureDetail.cs`
+- `ConductorDriverTestsAttributionPending.cs`
+- `ConductorDriverTestsDeveloperCompletionStructuralPreflight.cs`
+- `ConductorDriverTestsDispatchRecovery.cs`
+- `ConductorDriverTestsFindingEvidence.cs`
+- `ConductorDriverTestsFindingEvidenceApparatusFailure.cs`
+- `ConductorDriverTestsFindingEvidenceProjectInventory.cs`
+- `ConductorDriverTestsFindingEvidenceReuse.cs`
+- `ConductorDriverTestsFindingRoundNextPendingRequest.cs`
+- `ConductorDriverTestsGreenTesterFindingDelivery.cs`
+- `ConductorDriverTestsGreenTesterReceiptClosure.cs`
+- `ConductorDriverTestsIncompleteScopeRetryContext.cs`
+- `ConductorDriverTestsLandingCompletionDecision.cs`
+- `ConductorDriverTestsPreTesterAlwaysRunGuards.cs`
+- `ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.cs`
+- `ConductorDriverTestsStaleFindingRouting.cs`
+- `ConductorDriverTestsTesterFindingRetry.cs`
+- `ConductorDriverTestsUnchangedCandidateFindingRoute.cs`
+- `FindingEvidence/ConductorDriverTestsFindingEvidence.cs`
+- `GateFailureLandingAttributorTests.cs`
+- `GoalWorktreeTests.cs`
+- `LandingExecutorTests.cs`
+- `MergeTrainFocusedRecheckTests.cs`
+- `PreReviewEvidenceRelaunchProvenanceLaunchPathTests.cs`
+- `PreTesterCoupledClassSelectionsTests.cs`
+- `PreTesterDiffTestClassesTests.cs`
+- `PreTesterResolverObservationTests.cs`
+- `ReusedFindingEvidenceRequestReceiptTests.cs`
+- `SliceBatchExecutionTests.cs`
 
 ### Discovery and measurement
 
