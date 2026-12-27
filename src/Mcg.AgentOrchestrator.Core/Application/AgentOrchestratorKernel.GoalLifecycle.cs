@@ -2093,7 +2093,6 @@ public sealed partial class AgentOrchestratorKernel
                 _clock.UtcNow,
                 HumanInputSuperseded: new HumanInputSupersededPayload(resolvedStableIds));
             goal.Append(progressEvent);
-            _eventWriter.AppendTimelineEvent(progressEvent);
             return replacement;
         }
     }
@@ -2412,7 +2411,7 @@ public sealed partial class AgentOrchestratorKernel
     }
 
     public void RecordGoalDeliveredForReview(GoalId goalId, GoalDeliveredForReview delivery) =>
-        GetGoal(goalId).RecordDeliveredForReview(delivery, _eventWriter.AppendTimelineEvent);
+        GetGoal(goalId).RecordDeliveredForReview(delivery);
 
     public void RecordRemovalReferenceCensus(GoalId goalId, string renderedCensus) =>
         Append(GetGoal(goalId), null, ProgressKind.RemovalReferenceCensusRecorded,
@@ -2718,7 +2717,6 @@ internal static class PlannerEvidenceWaitWithdrawal
             var progress = new ProgressEvent(goal.Id, planner.Id, ProgressKind.HumanInputSuperseded,
                 $"request={request.Id.Value} {reason}", now, HumanInputSuperseded: new HumanInputSupersededPayload([]));
             goal.Append(progress);
-            eventWriter.AppendTimelineEvent(progress);
             changed = true;
 
             if (replacement is not null)

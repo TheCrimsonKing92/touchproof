@@ -29,7 +29,6 @@ public sealed partial class AgentOrchestratorKernel
             FindingEvidenceRequest: findingEvidenceRequest, PreReviewMappingSuppression: preReviewMappingSuppression,
             TaskRetryCause: taskRetryCause, ProviderUnavailableHold: providerUnavailableHold);
         goal.Append(progressEvent);
-        _eventWriter.AppendTimelineEvent(progressEvent);
     }
 
     public bool RecordTaskRequeueSkipped(
@@ -68,7 +67,6 @@ public sealed partial class AgentOrchestratorKernel
             _clock.UtcNow,
             payload);
         goal.Append(progressEvent);
-        _eventWriter.AppendTimelineEvent(progressEvent);
         return true;
     }
 

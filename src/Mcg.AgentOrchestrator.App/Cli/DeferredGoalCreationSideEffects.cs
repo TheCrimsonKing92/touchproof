@@ -345,7 +345,7 @@ internal static class GoalCreationLifecycleEffectDelivery
         switch (effect.Kind)
         {
             case GoalCreationLifecycleEffectKind.TimelineEvent:
-                writer.AppendTimelineEvent(GoalCreationSideEffectDelivery.DeserializePayload<ProgressEvent>(effect.PayloadJson));
+                // A legacy effect already has its stored timeline row.
                 break;
             case GoalCreationLifecycleEffectKind.GoalCreated:
                 writer.AppendGoalCreated(goalId, GoalCreationSideEffectDelivery.DeserializePayload<TextPayload>(effect.PayloadJson).Value);
@@ -502,9 +502,6 @@ internal sealed class DeferredGoalLifecycleEventWriter : IGoalLifecycleEventWrit
 
         directAppend(writer);
     }
-
-    public void AppendTimelineEvent(ProgressEvent value) =>
-        Append(GoalCreationLifecycleEffectKind.TimelineEvent, value.GoalId, value, writer => writer.AppendTimelineEvent(value));
 
     public void AppendGoalStatusTransition(GoalId goalId, GoalStatus from, GoalStatus to, string site) =>
         Append(GoalCreationLifecycleEffectKind.GoalStatusTransition, goalId, new GoalCreationLifecycleEffectDelivery.StatusTransitionPayload(from, to, site), writer => writer.AppendGoalStatusTransition(goalId, from, to, site));

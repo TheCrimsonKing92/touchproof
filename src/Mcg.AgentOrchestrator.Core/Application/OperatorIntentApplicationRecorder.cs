@@ -17,7 +17,6 @@ internal static class OperatorIntentApplicationRecorder
             goal.Id, null, ProgressKind.GoalPolicyDecision, message, clock.UtcNow,
             OperatorIntentApplied: payload);
         goal.Append(progressEvent);
-        eventWriter.AppendTimelineEvent(progressEvent);
         return true;
     }
 
@@ -37,7 +36,6 @@ internal static class OperatorIntentApplicationRecorder
             $"operator-intent:{intentId} outcome=AppliedBlocked; {detail}", clock.UtcNow,
             OperatorIntentApplied: application with { Outcome = "applied-blocked", BlockedBy = blocker });
         goal.Append(progressEvent);
-        eventWriter.AppendTimelineEvent(progressEvent);
         return true;
     }
 }

@@ -55,6 +55,7 @@ public sealed record GoalSnapshot(
     GoalRepositoryDeclaration? Repositories = null)
 {
     [JsonIgnore] internal long? TickRowVersion { get; init; }
+    [JsonIgnore] internal Action? AcknowledgeTimeline { get; init; }
     [JsonIgnore] internal DeferredGoalTimeline? DeferredTimeline { get; init; }
 }
 

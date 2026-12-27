@@ -1456,7 +1456,6 @@ internal static partial class CliPersistentStateRunner
             stateRepository, startupKernel, workspace, watchGoalId,
             cleanupContext.Hooks, openWorkGoalIds));
         observeSweepKernel?.Invoke(sweepKernel);
-        var sweepTimelineBaseline = TerminalGoalSweepLifecycleEvents.Capture(sweepKernel);
         var sweepCheckpoint = new CliOwnedGoalCheckpoint(stateRepository, sweepKernel);
         var sweep = heartbeat.Run(ConductorStartupHeartbeat.Phases.TerminalSweep, () => StartupTerminalSweep.Run(
             sweepKernel, workspace, watchGoalId, cleanupContext.Hooks, deferCompletedGoalAttentionResolution: true));
@@ -1475,9 +1474,6 @@ internal static partial class CliPersistentStateRunner
         heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepPersistence, () =>
         {
             PersistSweepChanges(sweepKernel, sweepCheckpoint, workspace.OrchestratorDirectory);
-            TerminalGoalSweepLifecycleEvents.Publish(
-                sweepKernel, sweepTimelineBaseline, sweep.Goals.Select(goal => goal.GoalId),
-                new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch), Console.WriteLine);
             reloadLoopKernel();
         });
         heartbeat.Run(ConductorStartupHeartbeat.Phases.OrphanWorktreeSweep, () => cleanupContext.Scheduler.SweepIfDue(workspace.ExecutionDirectory, sweepKernel, "conductor-startup"));
@@ -2107,14 +2103,12 @@ internal static partial class CliPersistentStateRunner
 
         var reconcileStarted = System.Diagnostics.Stopwatch.StartNew();
         cleanupContext ??= WorktreeCleanupContext.Load(attentionStoreDirectory: workspace.OrchestratorDirectory);
-        var targetSweepBaseline = TerminalGoalSweepLifecycleEvents.Capture(kernel);
         var targetSweep = TerminalGoalSweep.Run(
             kernel,
             workspace.ExecutionDirectory, workspace.IntegrationBranch,
             goalId,
             cleanupHooks: cleanupContext.Hooks,
             workspace: workspace);
-        var targetSweepTimelineEnd = TerminalGoalSweepLifecycleEvents.Capture(kernel);
         reconcileStarted.Stop();
         TerminalGoalSweepTextView.PrintTerminalGoalSweep(targetSweep);
         TerminalGoalSweepAttention.Surface(kernel, targetSweep, workspace.OrchestratorDirectory, goalId);
@@ -2133,9 +2127,6 @@ internal static partial class CliPersistentStateRunner
         var acceptanceFinalStatePersisted = false;
         var acceptanceGuardAborted = false;
         var criticalCheckpointRejected = false;
-        void PublishSweepEvents() => TerminalGoalSweepLifecycleEvents.Publish(
-            kernel, targetSweepBaseline, targetSweep.Goals.Select(goal => goal.GoalId),
-            new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch), Console.WriteLine, targetSweepTimelineEnd);
 
         void Persist(AgentOrchestratorKernel checkpoint) => checkpoints.Persist(checkpoint);
 
@@ -2252,7 +2243,6 @@ internal static partial class CliPersistentStateRunner
                 // later notes are replaced by Finalize's earlier snapshot.
                 PersistIfTargetGoalChangedSinceLoad(kernel);
                 currentGoal = kernel.GetGoal(goalId);
-                PublishSweepEvents();
             }
             return shouldSave;
         }
@@ -2278,9 +2268,6 @@ internal static partial class CliPersistentStateRunner
         {
             PersistIfTargetGoalChangedSinceLoad(kernel);
         }
-        if (!criticalCheckpointRejected)
-            PublishSweepEvents();
-
         return shouldSave;
 
         void PersistIfTargetGoalChangedSinceLoad(AgentOrchestratorKernel checkpoint)

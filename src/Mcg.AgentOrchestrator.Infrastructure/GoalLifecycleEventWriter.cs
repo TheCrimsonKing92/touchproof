@@ -37,7 +37,6 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
     private readonly Action<GoalLifecycleCommit>? _committed;
 
     private readonly ConcurrentDictionary<string, object> _locks = new();
-    private readonly ConcurrentDictionary<string, int> _nextCursors = new();
     private readonly AsyncLocal<string?> _activeDeliveryId = new();
 
     public GoalLifecycleEventWriter(
@@ -54,47 +53,10 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
         _committed = committed;
     }
 
-    public void AppendTimelineEvent(ProgressEvent progressEvent) =>
-        Append(progressEvent.GoalId, ToLifecycleEventType(progressEvent.Kind), obj =>
-        {
-            obj["progressKind"] = progressEvent.Kind.ToString();
-            obj["message"] = progressEvent.Message;
-            obj["occurredAt"] = progressEvent.OccurredAt;
-            if (progressEvent.TaskId is not null)
-            {
-                obj["taskId"] = progressEvent.TaskId.Value;
-            }
-
-            if (progressEvent.RequeueSkipped is { } skipped)
-            {
-                obj["goalId"] = skipped.GoalId;
-                obj["taskId"] = skipped.TaskId;
-                obj["dispatchId"] = skipped.DispatchId;
-                obj["blockingEntity"] = skipped.BlockingEntity;
-                if (skipped.TerminalState is not null)
-                {
-                    obj["terminalState"] = skipped.TerminalState;
-                }
-                obj["reason"] = skipped.Reason;
-                if (skipped.Detail is not null)
-                {
-                    obj["detail"] = skipped.Detail;
-                }
-            }
-
-            if (progressEvent.OperatorIntentApplied is { } applied)
-            {
-                obj["operatorIntentApplied"] = new JsonObject
-                {
-                    ["intentId"] = applied.IntentId,
-                    ["verb"] = applied.Verb,
-                    ["taskId"] = applied.TaskId,
-                    ["actor"] = applied.Actor,
-                    ["channel"] = applied.Channel,
-                    ["authenticationAssurance"] = applied.AuthenticationAssurance
-                };
-            }
-        });
+    // Compatibility for test fixtures that construct an isolated log.
+    internal void AppendTimelineEvent(ProgressEvent progressEvent) =>
+        Append(progressEvent.GoalId, GoalEventsJournal.ToLifecycleEventType(progressEvent.Kind),
+            obj => GoalEventsJournal.AddProgressFields(progressEvent, obj));
 
     public void AppendGoalCreated(GoalId goalId, string objective) =>
         Append(goalId, "GoalCreated", obj => { obj["objective"] = objective; });
@@ -440,12 +402,9 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
 
         lock (fileLock)
         {
-            var cursor = _nextCursors.GetOrAdd(key, _ => CountExistingLines(EventFilePath(goalId)));
-
             var timestamp = _clock.UtcNow;
             var obj = new JsonObject
             {
-                ["cursor"] = cursor,
                 ["timestamp"] = timestamp,
                 ["goalId"] = goalId.Value,
                 ["eventType"] = eventType
@@ -454,13 +413,7 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
             if (_activeDeliveryId.Value is { } deliveryId)
                 obj["deliveryId"] = deliveryId;
 
-            var line = obj.ToJsonString() + "\n";
-
-            var path = EventFilePath(goalId);
-            Directory.CreateDirectory(_eventsDirectory);
-            File.AppendAllText(path, line);
-
-            _nextCursors[key] = cursor + 1;
+            GoalEventsJournal.Append(EventFilePath(goalId), obj);
             if (_committed is null) return;
             var taskId = obj["taskId"] is JsonValue task && task.TryGetValue<string>(out var taskValue) ? taskValue : null;
             var role = obj["role"] is JsonValue agentRole && agentRole.TryGetValue<string>(out var roleValue) ? roleValue : null;
@@ -471,24 +424,6 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
 
     public string EventFilePath(GoalId goalId) =>
         Path.Combine(_eventsDirectory, $"{goalId.Value}.jsonl");
-
-    private static int CountExistingLines(string path)
-    {
-        if (!File.Exists(path))
-        {
-            return 0;
-        }
-
-        var count = 0;
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(stream);
-        while (reader.ReadLine() is not null)
-        {
-            count++;
-        }
-
-        return count;
-    }
 
     private static bool ContainsDeliveryId(string path, string deliveryId)
     {
@@ -517,16 +452,4 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
 
         return false;
     }
-
-    private static string ToLifecycleEventType(ProgressKind kind) =>
-        kind switch
-        {
-            ProgressKind.TaskDelegated => "TaskDelegated",
-            ProgressKind.TaskDispatchRecorded => "TaskDispatched",
-            ProgressKind.TaskCompleted => "TaskCompleted",
-            ProgressKind.TaskVerificationRecorded => "TaskVerified",
-            ProgressKind.HumanInputRequested => "GoalEscalated",
-            ProgressKind.GoalPolicyDecision => "GoalLifecycleDecision",
-            _ => kind.ToString()
-        };
 }

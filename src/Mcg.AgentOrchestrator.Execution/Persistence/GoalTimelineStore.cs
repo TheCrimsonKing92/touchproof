@@ -50,6 +50,37 @@ internal sealed class GoalTimelineStore(JsonSerializerOptions options)
 {
     internal const string MarkerProperty = "TimelineInTable";
 
+    // Compare to the authoritative pre-image, including inline legacy documents.
+    // Count occurrences: equal records within a single save are distinct appends.
+    internal async Task<(GoalSnapshot Goal, IReadOnlyList<ProgressEventSnapshot> Added)> PrepareAsync(
+        SqliteConnection connection, GoalSnapshot goal, CancellationToken token)
+    {
+        using var read = connection.CreateCommand();
+        read.CommandText = "SELECT snapshot_json FROM goals WHERE id = $id";
+        read.Parameters.AddWithValue("$id", goal.Id);
+        if (await read.ExecuteScalarAsync(token) is not string text) return (goal, goal.Timeline);
+        using var document = JsonDocument.Parse(text);
+        var stored = await ReadAsync(connection, goal.Id, document.RootElement, token);
+        var existing = stored.Select(item => item.Deserialize<ProgressEventSnapshot>(options)!).ToArray();
+        var counts = existing.GroupBy(Key).ToDictionary(group => group.Key, group => group.Count());
+        var added = new List<ProgressEventSnapshot>();
+        foreach (var entry in goal.Timeline)
+        {
+            var key = Key(entry);
+            if (counts.GetValueOrDefault(key) == 0) added.Add(entry);
+            else counts[key]--;
+        }
+
+        // A second reference can have a stale history even when its own append is new.
+        // Never replace a more recent durable prefix with that older history.
+        if (counts.Values.Any(count => count > 0))
+            goal = goal with { Timeline = [.. existing, .. added] };
+        return (goal, added);
+
+        static (string?, ProgressKind, DateTimeOffset, string) Key(ProgressEventSnapshot entry) =>
+            (entry.TaskId, entry.Kind, entry.OccurredAt, entry.Message);
+    }
+
     // The caller owns the write transaction. Never create the table here: absence means inline.
     internal async Task<(int? MarkerCount, bool Changed)> WriteAsync(SqliteConnection connection,
         GoalSnapshot goal, CancellationToken token)

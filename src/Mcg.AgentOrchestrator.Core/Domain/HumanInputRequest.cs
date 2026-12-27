@@ -563,7 +563,6 @@ internal static class HumanInputSubmission
         refreshGoalStatus();
         var receipt = new ProgressEvent(goal.Id, request.TaskId,
             ProgressKind.HumanInputReceived, answer, answeredAt);
-        eventWriter.AppendTimelineEvent(receipt);
 
         // If persistence throws, the original request and its answer history remain pending.
         request.Complete(answer, answeredAt, deliverableIds, origin, goal.AuthoritativeBrief.Version);

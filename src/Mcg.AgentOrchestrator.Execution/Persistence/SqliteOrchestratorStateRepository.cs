@@ -797,7 +797,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         try
         {
             await WriteSnapshotAsync(conn, kernel, telemetry, terminalGoals, cancellationToken);
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -914,7 +914,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                 }
             }
 
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -1267,7 +1267,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             if (shouldSave)
                 await WriteSnapshotAsync(conn, kernel, telemetry, terminalGoals, cancellationToken);
 
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -1326,7 +1326,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             }
 
             _beforeOutboxCommit?.Invoke();
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -3873,7 +3873,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                     await InsertOutboxMessageAsync(conn, message, cancellationToken);
             }
             beforeCommit?.Invoke();
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -3929,7 +3929,11 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             goal = CompleteTickSnapshot(goal, existing, version - 1);
         }
 
-        var timeline = await new GoalTimelineStore(SerializerOptions).WriteAsync(conn, goal, cancellationToken);
+        var timelineStore = new GoalTimelineStore(SerializerOptions);
+        var (preparedGoal, additions) = await timelineStore.PrepareAsync(conn, goal, cancellationToken);
+        goal = preparedGoal;
+        await QueueTimelineAsync(conn, additions, goal.AcknowledgeTimeline, cancellationToken);
+        var timeline = await timelineStore.WriteAsync(conn, goal, cancellationToken);
         using var measurement = GoalSnapshotByteAccounting.PrepareWriteMeasurement();
         var prepared = TaskHistoryStore.PrepareWrite(goal, timeline.MarkerCount, measurement);
         var json = prepared.Document;
@@ -4069,6 +4073,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         if (commandTimeoutSeconds is { } timeout)
             cmd.CommandTimeout = timeout;
         await cmd.ExecuteNonQueryAsync(cancellationToken);
+        if (sql == "ROLLBACK") TimelineAcknowledgements.Remove(conn);
     }
 
     private static JsonSerializerOptions CreateSerializerOptions()

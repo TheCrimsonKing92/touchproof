@@ -121,6 +121,8 @@ public sealed partial class AgentOrchestratorKernel
     public void ReplaceGoalWithSnapshot(GoalSnapshot snapshot)
     {
         var goal = Goal.FromSnapshot(snapshot);
+        if (_goals.TryGetValue(goal.Id, out var previous))
+            goal.CarryPendingFrom(previous);
         _goals[goal.Id] = goal;
         _knownDependencyGoalStatuses[goal.Id] = goal.Status.ToString();
     }
@@ -229,13 +231,13 @@ public sealed partial class AgentOrchestratorKernel
         var refreshed = 0;
         foreach (var goal in snapshot.Goals.Select(Goal.FromSnapshot))
         {
-            if (!_goals.ContainsKey(goal.Id))
+            if (!_goals.TryGetValue(goal.Id, out var previous))
             {
                 continue;
             }
 
-            if (goal.Status == GoalStatus.Completed ||
-                GoalStatusSemantics.ExcludesFromConductorWorkingSet(goal.Status))
+            if (previous.PendingTimeline.Count == 0 && (goal.Status == GoalStatus.Completed ||
+                GoalStatusSemantics.ExcludesFromConductorWorkingSet(goal.Status)))
             {
                 _goals.Remove(goal.Id);
                 ProviderHoldHistory.Retain(goal, _goals.Values);
@@ -244,6 +246,7 @@ public sealed partial class AgentOrchestratorKernel
                 continue;
             }
 
+            goal.CarryPendingFrom(previous);
             _goals[goal.Id] = goal;
             _knownDependencyGoalStatuses[goal.Id] = goal.Status.ToString();
             refreshed++;

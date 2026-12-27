@@ -165,8 +165,6 @@ internal static partial class GoalRefinementWorkCoordinator
     {
         var attached = false;
         var staleBrief = false;
-        IReadOnlyList<ProgressEventSnapshot> committedRefinementEvents = [];
-        GoalLifecycleEventWriter? committedEventWriter = null;
         var claimed = await repository.TryProcessOutboxMessageAsync(
             MessageId(goalId),
             async (message, claimCancellationToken) =>
@@ -305,8 +303,6 @@ internal static partial class GoalRefinementWorkCoordinator
                                 Timeline = current.Timeline.Concat(refinementEvents)
                                     .OrderBy(entry => entry.OccurredAt).ToArray()
                             };
-                            committedRefinementEvents = refinementEvents;
-                            committedEventWriter = eventWriter;
                             return Task.FromResult((true, merged, true));
                         },
                         claimCancellationToken).ConfigureAwait(false);
@@ -326,9 +322,6 @@ internal static partial class GoalRefinementWorkCoordinator
         // Completion deletes the claimed row; restore revised work only after finalization.
         if (claimed && staleBrief)
             EnsurePendingOutboxOn(repository, goalId);
-
-        if (attached)
-            GoalEventsTimelineMirror.AppendMissing(committedEventWriter!, goalId, committedRefinementEvents, "spec-refinement");
 
         if (claimed)
             ResetFailedClaimEscalation(workspace, goalId);

@@ -5,6 +5,13 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Captures kernel mutation before the loop adds its own disposition telemetry.
 internal static class GoalKernelChange
 {
+    internal static void IncludePendingTimeline(AgentOrchestratorKernel kernel, ISet<GoalId> changedGoalIds)
+    {
+        foreach (var goal in kernel.Goals)
+            if (goal.PendingTimeline.Count > 0)
+                changedGoalIds.Add(goal.Id);
+    }
+
     internal static IReadOnlyDictionary<GoalId, string> CaptureAll(AgentOrchestratorKernel kernel) =>
         kernel.Goals.ToDictionary(goal => goal.Id, Capture);
 

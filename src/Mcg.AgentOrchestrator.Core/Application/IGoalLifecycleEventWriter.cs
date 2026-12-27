@@ -34,7 +34,9 @@ public sealed record ProgressiveReviewGlanceCircuitReceipt(
 
 public interface IGoalLifecycleEventWriter
 {
-    void AppendTimelineEvent(ProgressEvent progressEvent);
+    // Legacy test doubles may still name this member. A live writer must use the save path.
+    void AppendTimelineEvent(ProgressEvent progressEvent) =>
+        throw new InvalidOperationException("Timeline records must be saved with their goal.");
     void AppendGoalCreated(GoalId goalId, string objective);
     void AppendClarificationNeeded(GoalId goalId, string clarificationId);
     void AppendStaleClarificationDetected(GoalId goalId, IReadOnlyList<string> staleTopicKeys, string recoveryCommand);
@@ -97,7 +99,6 @@ public sealed class NullGoalLifecycleEventWriter : IGoalLifecycleEventWriter
 {
     public static NullGoalLifecycleEventWriter Instance { get; } = new();
 
-    public void AppendTimelineEvent(ProgressEvent progressEvent) { }
     public void AppendGoalCreated(GoalId goalId, string objective) { }
     public void AppendClarificationNeeded(GoalId goalId, string clarificationId) { }
     public void AppendStaleClarificationDetected(GoalId goalId, IReadOnlyList<string> staleTopicKeys, string recoveryCommand) { }

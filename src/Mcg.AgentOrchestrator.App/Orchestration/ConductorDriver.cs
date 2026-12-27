@@ -685,8 +685,8 @@ internal sealed partial class ConductorDriver
         _checkpointFindingEvidenceRun = persistCriticalDispatchStart is null
             ? _recordFindingEvidenceRun
             : (goalId, taskId, message) => FindingRoundBatchAccounting.CheckpointRun(kernel.GetGoal(goalId), taskId,
-                message, _utcNow(), () => persistCriticalDispatchStart(kernel, [goalId]), dispatchLifecycleGate.AppendTimelineEvent);
-        WritePostIntegrationFindingEvidenceEvent = dispatchLifecycleGate.AppendTimelineEvent;
+                message, _utcNow(), () => persistCriticalDispatchStart(kernel, [goalId]), _ => { });
+        WritePostIntegrationFindingEvidenceEvent = null;
         CheckpointFindingEvidenceCompletion = persistCriticalDispatchStart is null ? null : goalId => persistCriticalDispatchStart(kernel, [goalId]);
         PreTesterRecorder = new((gid, tid, entry, message) => kernel.RecordFindingEvidenceRequest(gid, tid, entry, message),
             (gid, tid, entry, message) => kernel.RecordFindingEvidenceRun(gid, tid, entry, message));

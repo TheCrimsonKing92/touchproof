@@ -23,10 +23,8 @@ internal static class GoalLifecycleEventOutbox
 
     internal static void AppendForMessage(OrchestratorWorkspace workspace, OrchestratorStateOutboxMessage message)
     {
-        var payload = Deserialize(message);
-        new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch)
-            .AppendIdempotent(new GoalId(payload.GoalId), message.Id,
-                writer => writer.AppendTimelineEvent(payload.Event));
+        // Previously queued projections already have a committed timeline.
+        _ = Deserialize(message);
     }
 
     internal static async Task<OrchestratorStateOutboxProcessingResult> Process(
@@ -79,48 +77,7 @@ internal static class LifecycleProjection
         outcome.ClosureEvents ?? (outcome.CommittedTimelineEvent is { } entry ? [entry] : []);
 
     internal static void Append(CliCommandHandlers.GoalLifecycleTransitionOutcome outcome,
-        OrchestratorWorkspace workspace, GoalStatus committedStatus)
-    {
-        try
-        {
-            AppendTimeline(outcome, workspace);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new CliCommandHandlers.GoalLifecycleProjectionException(
-                $"Goal '{outcome.GoalId.Value[..8]}' is committed {committedStatus}, but lifecycle event projection failed: {ex.Message}", ex);
-        }
-    }
-
-    private static void AppendTimeline(CliCommandHandlers.GoalLifecycleTransitionOutcome outcome, OrchestratorWorkspace workspace)
-    {
-        if (outcome.CommittedTimelineEvent is null)
-            throw new InvalidOperationException("Committed lifecycle outcome is missing its timeline event.");
-
-        var writer = new Mcg.AgentOrchestrator.Infrastructure.GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch);
-        // In-memory commands can already have a kernel writer attached.
-        var path = Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{outcome.GoalId.Value}.jsonl");
-        var events = Events(outcome);
-        if (outcome.ClosureEvents is not null && File.Exists(path))
-        {
-            var missing = events.Select(e => StateLogEntry.FromProgressEvent(e).ExactKey).ToHashSet();
-            foreach (var line in File.ReadLines(path))
-            {
-                try
-                {
-                    if (StateLogDivergenceComparer.ParseLine(line) is { } logged)
-                        missing.Remove(logged.Entry.ExactKey);
-                }
-                catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException)
-                {
-                    // An unreadable line cannot establish prior delivery.
-                }
-            }
-            events = events.Where(e => missing.Contains(StateLogEntry.FromProgressEvent(e).ExactKey)).ToArray();
-        }
-        foreach (var entry in events)
-            writer.AppendTimelineEvent(entry);
-    }
+        OrchestratorWorkspace workspace, GoalStatus committedStatus) { }
 }
 
 internal static class GoalLifecycleBatch
@@ -144,10 +101,6 @@ internal static class GoalLifecycleBatch
     internal static IReadOnlyList<OrchestratorStateOutboxMessage> Messages(
         CliCommandHandlers.GoalLifecycleTransitionOutcome outcome)
     {
-        if (!outcome.ShouldSave) return [];
-        // Recovery orders by creation time, then random id. Break clock ties in timeline order.
-        var start = DateTimeOffset.UtcNow;
-        return LifecycleProjection.Events(outcome).Select((entry, index) =>
-            GoalLifecycleEventOutbox.CreateMessage(entry) with { CreatedAt = start.AddTicks(index) }).ToArray();
+        return [];
     }
 }
