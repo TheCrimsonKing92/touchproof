@@ -1,6 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Fixture = ConductorDriverTestsAttributionPending.Fixture;
+using Fixture = AttributionPendingFixture;
 
 public sealed class AcceptanceLaneRerunAttributionTests
 {

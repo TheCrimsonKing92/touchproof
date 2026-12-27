@@ -45,6 +45,44 @@ public sealed class AuthorOwnRecommendationProcedureTests
         Assert.DoesNotContain("defer", Render(null), StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("planner-brief-amendment")]
+    [InlineData("planner-criterion-rewrite")]
+    [InlineData("worker-file-request")]
+    public void DefectRuleAndFailedConditionLabelsRender(string? forkKind)
+    {
+        var prompt = Render(forkKind);
+
+        Assert.Contains("Before recommending a fallback or withholding approval, quote the offending text from the main proposal and explain the defect.", prompt, StringComparison.Ordinal);
+        Assert.Contains("If you cannot quote a defect, apply the main proposal only if it meets the same checks and all question-specific rules.", prompt, StringComparison.Ordinal);
+        Assert.Contains("when one or more of these conditions fail, state exactly one matching label in question", prompt, StringComparison.Ordinal);
+        Assert.Contains("`bar-not-kept` when the changed criterion weakens the bar, removes a negative control or assigns evidence to a weaker role", prompt, StringComparison.Ordinal);
+        Assert.Contains("`path-ineligible` when an added path is protected or lacks a resolvable citation", prompt, StringComparison.Ordinal);
+        Assert.Contains("`unnamed-reversed-expectation` when a committed test expectation is reversed without naming the test and the goal's stated purpose", prompt, StringComparison.Ordinal);
+        Assert.Contains("If none applies, still escalate as required without a label.", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CriterionRewriteQuotesDefectAndLabelsDifference()
+    {
+        var prompt = Render("planner-criterion-rewrite");
+
+        Assert.Contains("To recommend a fallback or withhold approval, quote the offending text from the main proposal (the proposed criterion text) and explain the defect.", prompt, StringComparison.Ordinal);
+        Assert.Contains("If you cannot quote a defect, apply the main proposal only if every file is eligible and every difference satisfies (a), (b) or (c) and passes all checks above.", prompt, StringComparison.Ordinal);
+        Assert.Contains("When a defined condition fails, put exactly one matching label (`bar-not-kept`, `path-ineligible` or `unnamed-reversed-expectation`) next to the quoted difference", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CriterionRewriteKeepsFallbackProhibitionAndEscalationTriggers()
+    {
+        var prompt = Render("planner-criterion-rewrite").ReplaceLineEndings(" ");
+
+        Assert.Contains("Never apply the fallback text.", prompt, StringComparison.Ordinal);
+        Assert.Contains("Return ask-owner if any file is ineligible or any difference falls outside (a), (b) and (c), removes or " +
+            "weakens an assertion unnamed under (b), changes a number, threshold or bar, or changes what the criterion proves.", prompt, StringComparison.Ordinal);
+    }
+
     private static string Render(string? forkKind)
     {
         var item = new ConductorAuthorItem(OperatorAnswerTargetKind.HumanInput, "item", "goal", "question", forkKind);

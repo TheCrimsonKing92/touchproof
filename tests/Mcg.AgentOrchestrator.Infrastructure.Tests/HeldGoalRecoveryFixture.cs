@@ -6,7 +6,7 @@ using static ConductorDriverSharedHelpers;
 
 internal sealed class HeldGoalRecoveryFixture : IDisposable
 {
-    internal string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+    internal string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
     internal AgentOrchestratorKernel Kernel { get; }
     internal Goal Goal { get; }
     internal ConductorDriver Driver { get; }

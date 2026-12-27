@@ -752,7 +752,7 @@ public sealed class VerificationAndProcessLogTests
     [Xunit.Fact(DisplayName = "RefreshLatestProcess_classifies_middle_log_verification_before_retained_excerpt")]
     public void RefreshLatestProcessClassifiesMiddleLogVerificationBeforeRetainedExcerpt()
 {
-    var worktree = LandingExecutorTests.CreateGitRepository();
+    var worktree = LandingExecutorGitFixture.CreateGitRepository();
     var logRoot = CreateTempDirectory();
     var kernel = new AgentOrchestratorKernel();
     var testerTask = new TaskSpec(TaskId.New(), "Verify existing behavior", AgentRole.Tester);

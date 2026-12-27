@@ -62,7 +62,7 @@ public sealed class PullRequestDeliveryTrackerTests : Xunit.IClassFixture<Isolat
     {
         using var fixture = new PullRequestTrackingTestFixture();
         fixture.Git("merge", "--ff-only", fixture.Delivery.Candidate);
-        LandingExecutorTests.AppendCommit(fixture.Workspace.ExecutionDirectory, "later.txt", "later");
+        LandingExecutorGitFixture.AppendCommit(fixture.Workspace.ExecutionDirectory, "later.txt", "later");
         var tip = fixture.Git("rev-parse", "main");
         fixture.Merged();
         fixture.Tick();

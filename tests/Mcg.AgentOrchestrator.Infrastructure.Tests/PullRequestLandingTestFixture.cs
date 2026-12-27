@@ -7,7 +7,7 @@ internal sealed class PullRequestLandingTestFixture : IDisposable
 {
     public const string Attempt = "solo-gate-attempt";
     public const string Url = "https://github.com/octo/sample/pull/7";
-    public string Repository { get; } = LandingExecutorTests.CreateGitRepository();
+    public string Repository { get; } = LandingExecutorGitFixture.CreateGitRepository();
     public OrchestratorWorkspace Workspace { get; }
     public AgentOrchestratorKernel Kernel { get; }
     public Goal Goal { get; }
@@ -17,7 +17,7 @@ internal sealed class PullRequestLandingTestFixture : IDisposable
 
     public PullRequestLandingTestFixture(WorktreeSetupTemplate? setupTemplate = null)
     {
-        var prepared = LandingExecutorTests.CreateAcceptedCandidate(Repository, "src/delivery.txt", setupTemplate);
+        var prepared = LandingExecutorGitFixture.CreateAcceptedCandidate(Repository, "src/delivery.txt", setupTemplate);
         Workspace = prepared.Workspace with { IsProjectScoped = true, ProjectName = "sample", Delivery = ProjectDelivery.PullRequest };
         Kernel = prepared.Kernel;
         Goal = prepared.Goal;
@@ -51,7 +51,7 @@ internal sealed class PullRequestLandingTestFixture : IDisposable
 
     public LandingResult Land() => LandingExecutor.Execute(Kernel, Goal, Workspace,
         pullRequestPublisher: new GitHubPullRequestPublisher(Forge));
-    public void Dispose() => LandingExecutorTests.TryDeleteDirectory(Repository);
+    public void Dispose() => LandingExecutorGitFixture.TryDeleteDirectory(Repository);
 
     internal sealed class Runner : IForgeProcessRunner
     {

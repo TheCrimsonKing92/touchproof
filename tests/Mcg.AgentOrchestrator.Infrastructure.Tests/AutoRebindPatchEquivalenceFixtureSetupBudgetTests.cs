@@ -15,8 +15,8 @@ public sealed class AutoRebindPatchEquivalenceFixtureSetupBudgetTests
     public void ClassSetup_StaysWithinRealGitLaunchBudget(string merge, int ceiling)
     {
         // The initial repository template can launch init, two configs, add and commit.
-        var (seed, seedLaunches) = Measure("setup: landing seed template", LandingExecutorTests.CreateGitRepository);
-        LandingExecutorTests.TryDeleteDirectory(seed);
+        var (seed, seedLaunches) = Measure("setup: landing seed template", LandingExecutorGitFixture.CreateGitRepository);
+        LandingExecutorGitFixture.TryDeleteDirectory(seed);
         Assert.InRange(seedLaunches.Total, 0, 5);
 
         using var template = new PatchEquivalenceAutoRebindRepositoryTemplate();

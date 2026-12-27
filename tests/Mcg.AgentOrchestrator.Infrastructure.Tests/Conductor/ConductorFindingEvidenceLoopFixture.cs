@@ -59,9 +59,9 @@ END_WORKER_RESULT
         else Kernel.RecordDispatchExecutionResult(Goal.Id, task.Id, verification);
     }
 
-    internal ConductorDriver CreateDriver(bool recordReceipt = true) => ConductorDriverTests.MakeDriver(
+    internal ConductorDriver CreateDriver(bool recordReceipt = true) => ConductorDriverFixture.MakeDriver(
         getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
-        getPreReviewEvidenceContext: _ => ConductorDriverTests.NoPreReviewContext(CurrentCandidate),
+        getPreReviewEvidenceContext: _ => ConductorDriverFixture.NoPreReviewContext(CurrentCandidate),
         getFindingEvidenceEngineSettings: _ => new AcceptanceGateEngineSettings
         {
             MtpInvocations = [new AcceptanceMtpInvocation { Project = CliProject }]

@@ -224,7 +224,7 @@ public sealed class ConductorDriverTestsTimedOutSelectionRerun
     {
         internal static readonly CandidateIdentity Candidate = new("patch", "base", "manifest");
         private readonly FixtureClock _clock = new();
-        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly string _root = ConductorDriverFixture.CreateTempDirectory();
         private readonly TaskId _testerId;
         private readonly TaskId _ownerId;
         private readonly GoalId _goalId;

@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverSharedHelpers;
-using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 // Parallel-safe: private files/kernel/attempts; launches and topology are seamed.
 public sealed class PreTesterCoupledClassWiringTests
@@ -166,7 +166,7 @@ public sealed class PreTesterCoupledClassWiringTests
                 runFocusedEvidence: (_, request) =>
                 {
                     Requests.Add(request);
-                    return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
+                    return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
                 },
                 dispatchAndStart: _ => { DispatchStarts++; return DispatchStartOutcome.Started(); },
                 recordFindingEvidenceRequest: (goalId, taskId, message) => Kernel.RecordFindingEvidenceRequest(goalId, taskId, message),

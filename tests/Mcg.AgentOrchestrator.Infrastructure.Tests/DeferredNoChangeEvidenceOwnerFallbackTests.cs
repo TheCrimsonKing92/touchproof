@@ -125,7 +125,7 @@ public sealed class DeferredNoChangeEvidenceOwnerFallbackTests
                 runFocusedEvidence: (_, request) =>
                 {
                     Requests.Add(request);
-                    return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, Candidate);
+                    return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, Candidate);
                 },
                 dispatchAndStart: goal =>
                 {

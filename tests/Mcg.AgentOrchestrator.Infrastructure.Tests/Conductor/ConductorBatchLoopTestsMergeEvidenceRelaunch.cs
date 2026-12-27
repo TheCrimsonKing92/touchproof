@@ -19,7 +19,7 @@ public sealed class ConductorBatchLoopTestsMergeEvidenceRelaunch(ITestOutputHelp
     public async Task Sweep_IntegrateCommit_RecordsDecisionAndRunsMatchingCanary(
         bool engine, bool hasWorkspace, bool relaunchEnabled)
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var kernel = new AgentOrchestratorKernel();
@@ -28,7 +28,7 @@ public sealed class ConductorBatchLoopTestsMergeEvidenceRelaunch(ITestOutputHelp
             kernel.SetEventWriter(new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory));
             var integrate = Integrate(root, goal, engine ? EnginePath : DocsPath);
             // Later main changes must not participate in the recovered landing's classification.
-            LandingExecutorTests.AppendCommit(root, engine ? DocsPath : EnginePath, "later main");
+            LandingExecutorGitFixture.AppendCommit(root, engine ? DocsPath : EnginePath, "later main");
             await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel);
             var canaryRuns = 0;
             var relaunchCalls = 0;
@@ -77,7 +77,7 @@ public sealed class ConductorBatchLoopTestsMergeEvidenceRelaunch(ITestOutputHelp
     [Trait("Category", "CrossTick")]
     public async Task Sink_ThenMergeEvidenceSweep_HandlesGoalOnlyOnce()
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var kernel = new AgentOrchestratorKernel();
@@ -134,7 +134,7 @@ public sealed class ConductorBatchLoopTestsMergeEvidenceRelaunch(ITestOutputHelp
     [Fact]
     public void RecoveredDiff_UnknownCommit_ReturnsUnavailable()
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             Assert.Null(LandingExecutor.TryResolveRecoveredChangedFiles(root, null, new string('f', 40)));
@@ -145,10 +145,10 @@ public sealed class ConductorBatchLoopTestsMergeEvidenceRelaunch(ITestOutputHelp
     private static string Integrate(string root, Goal goal, string path)
     {
         var branch = GoalWorktrees.BranchName(goal.Id);
-        LandingExecutorTests.AddGoalBranchCommit(root, branch, path, "landed behavior");
+        LandingExecutorGitFixture.AddGoalBranchCommit(root, branch, path, "landed behavior");
         var merge = GitCli.Run(root, "merge", "--no-ff", branch, "-m", $"Integrate {branch}");
         Assert.True(merge.Succeeded, merge.Error);
-        return LandingExecutorTests.ReadGit(root, "rev-parse", "HEAD");
+        return LandingExecutorGitFixture.ReadGit(root, "rev-parse", "HEAD");
     }
 
     private static PostLandingCanaryCoordinator Canary(string root, Action<PostLandingCanaryRequest> observe)

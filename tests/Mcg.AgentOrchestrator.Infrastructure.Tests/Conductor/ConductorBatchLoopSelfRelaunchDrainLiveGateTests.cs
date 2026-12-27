@@ -172,11 +172,11 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
             TaskDispatchRecord? originalBusyDispatch = null;
             var walked = new List<GoalId>();
             var followUps = new List<FollowUp>();
-            var initialEvidenceContext = ConductorDriverTests.FocusedPreReviewContext("idle-drain-sha");
+            var initialEvidenceContext = ConductorDriverFixture.FocusedPreReviewContext("idle-drain-sha");
             var evidenceContexts = new Dictionary<GoalId, PreReviewEvidenceContext>();
             var staleEvidenceAttempts = new Dictionary<GoalId, string>();
 
-            var driver = ConductorDriverTests.MakeDriver(
+            var driver = ConductorDriverFixture.MakeDriver(
                 getFacts: goal => new GoalLifecycleFacts(WorkspaceExists: true,
                     IsMerged: landed && goal.Id == landing.Id, IsRecorded: landed && goal.Id == landing.Id,
                     IsCleanedUp: landed && goal.Id == landing.Id),
@@ -191,7 +191,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 getLandingFileScopes: _ => ["src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs"],
                 focusedEvidenceAttemptCoordinator: focused,
                 getPreReviewEvidenceContext: goal => evidenceContexts.GetValueOrDefault(goal.Id, initialEvidenceContext),
-                runFocusedEvidence: (_, request) => ConductorDriverTests.PassingPreReviewEvidence(request),
+                runFocusedEvidence: (_, request) => ConductorDriverFixture.PassingPreReviewEvidence(request),
                 recordPreReviewEvidence: (goalId, taskId, receipt) => kernel.RecordPreReviewEvidence(goalId, taskId, receipt),
                 dispatchAndStart: goal =>
                 {
@@ -286,7 +286,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                                     {
                                         FocusedRequest = $"Infrastructure.Tests: FullyQualifiedName~{nameof(ConductorBatchLoopSelfRelaunchDrainLiveGateTests)}",
                                         SelectedFocusedTests = initialEvidenceContext.SelectedFocusedTests.Select(test => test.Replace(
-                                            nameof(ConductorDriverTests), nameof(ConductorBatchLoopSelfRelaunchDrainLiveGateTests),
+                                            "ConductorDriverTests", nameof(ConductorBatchLoopSelfRelaunchDrainLiveGateTests),
                                             StringComparison.Ordinal)).ToArray()
                                     });
                                 }

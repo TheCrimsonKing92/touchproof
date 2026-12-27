@@ -106,10 +106,10 @@ public sealed class MergeTrainRecheckFixtureTemplateTests(ITestOutputHelper outp
                     Assert.Empty(RunGitOutput(worktree, "status", "--porcelain"));
                     // Product Git inherits host config; fixture probes intentionally exclude it.
                     // Both newline policies must see the same clean checkout and tracked bytes.
-                    var sharedPath = Path.Combine(worktree, MergeTrainFocusedRecheckTests.SharedPath);
+                    var sharedPath = Path.Combine(worktree, MergeTrainFocusedRecheckPaths.SharedPath);
                     File.Delete(sharedPath);
                     var checkout = GitCli.Run(worktree, "-c", "core.autocrlf=true", "checkout-index", "--force", "--",
-                        MergeTrainFocusedRecheckTests.SharedPath);
+                        MergeTrainFocusedRecheckPaths.SharedPath);
                     Assert.True(checkout.Succeeded, checkout.Error);
                     Assert.Empty(RunGitOutput(worktree, "status", "--porcelain"));
                     foreach (var autoCrlf in new[] { "false", "true" })
@@ -118,7 +118,7 @@ public sealed class MergeTrainRecheckFixtureTemplateTests(ITestOutputHelper outp
                         Assert.True(status.Succeeded, status.Error);
                         Assert.Empty(status.Output);
                     }
-                    Assert.Equal(RunGitOutput(worktree, "show", "HEAD:" + MergeTrainFocusedRecheckTests.SharedPath),
+                    Assert.Equal(RunGitOutput(worktree, "show", "HEAD:" + MergeTrainFocusedRecheckPaths.SharedPath),
                         File.ReadAllText(sharedPath).Trim());
                     Assert.Equal(member.Revision, RunGitOutput(worktree, "rev-parse", "HEAD").Trim());
                 }

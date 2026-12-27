@@ -49,7 +49,7 @@ public sealed class ConductorDriverTestsApparatusRedFailureLine
 
     private static ConductorAdvanceOutcome Advance(string outputTail, bool exhaustCap = false)
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var directory = Path.Combine(root, "tests", "Sample.Tests");

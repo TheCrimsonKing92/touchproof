@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 // Parallel-safe: source fixtures are private; no processes or shared stores.
 public sealed class ReverseDependencyEvidenceCostRoutingTests

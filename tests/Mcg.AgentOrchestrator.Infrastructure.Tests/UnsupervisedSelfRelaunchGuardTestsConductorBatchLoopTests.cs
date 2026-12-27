@@ -61,7 +61,7 @@ public sealed class UnsupervisedSelfRelaunchGuardTestsConductorBatchLoopTests : 
                 Assert.Equal("self-relaunch-handoff", summary.StopReason);
                 Assert.True(artifact.RestartRequested);
                 var checkpoint = Assert.IsType<string>(artifact.ResolverObservationHandoff);
-                var path = PreTesterResolverObservationTests.CorpusPath(fixture.Root, windowId);
+                var path = PreTesterResolverCorpusFiles.CorpusPath(fixture.Root, windowId);
                 Assert.False(File.Exists(path + ".receipt.json"));
                 now = now.AddHours(1);
                 using var next = PreTesterResolverObservationTests.Window(fixture.Root, handoff: checkpoint);
@@ -69,7 +69,7 @@ public sealed class UnsupervisedSelfRelaunchGuardTestsConductorBatchLoopTests : 
                     tick.Complete();
                 now = PreTesterResolverObservationTests.Start + PreTesterReverseDependencyObservation.Duration;
                 Assert.Null(next.BeginTick(windowId, () => now));
-                var seal = PreTesterResolverObservationTests.Receipt(path);
+                var seal = PreTesterResolverCorpusFiles.Receipt(path);
                 var corpus = PreTesterResolverCorpus.Read(path, seal.Sha256!);
                 Assert.Equal(now, corpus.Header.Deadline);
                 Assert.Equal(2, corpus.Producers.Select(producer => producer.SessionId).Distinct().Count());

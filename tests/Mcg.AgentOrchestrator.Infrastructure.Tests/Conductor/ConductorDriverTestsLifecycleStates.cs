@@ -12,7 +12,7 @@ using static ConductorDriverSharedHelpers;
 [Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed partial class ConductorDriverTestsLifecycleStates
 {
-    private static string CreateTempDirectory() => ConductorDriverTests.CreateTempDirectory();
+    private static string CreateTempDirectory() => ConductorDriverFixture.CreateTempDirectory();
 
     // ── Created state ─────────────────────────────────────────────────────
 

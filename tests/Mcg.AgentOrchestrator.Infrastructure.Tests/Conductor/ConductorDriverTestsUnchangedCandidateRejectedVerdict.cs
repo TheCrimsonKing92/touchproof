@@ -12,7 +12,7 @@ public sealed class ConductorDriverTestsUnchangedCandidateRejectedVerdict
         var kernel = new AgentOrchestratorKernel();
         var task = new TaskSpec(TaskId.New(), "Verify candidate", role);
         var goal = kernel.CreateGoal("Reject a blocking finding", [task]);
-        kernel.ActivateGoal(goal.Id, ConductorDriverTests.DefaultAgents());
+        kernel.ActivateGoal(goal.Id, ConductorDriverFixture.DefaultAgents());
         var identity = new CandidateIdentity("patch", "base", "manifest");
         const string selection = "Infrastructure.Tests: FullyQualifiedName~GoalWorktreeTests";
         const string sha = "same-sha";
@@ -40,14 +40,14 @@ public sealed class ConductorDriverTestsUnchangedCandidateRejectedVerdict
         Xunit.Assert.Null(UnchangedCandidateRule.Evaluate(goal, task, identity));
         var dispatches = 0;
         var evidenceRuns = 0;
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             getPreReviewEvidenceContext: _ => new PreReviewEvidenceContext(
                 sha, [selection], selection, "same focused tests", false, false),
             runFocusedEvidence: (_, _) =>
             {
                 evidenceRuns++;
-                return ConductorDriverTests.PassingPreReviewEvidence(selection);
+                return ConductorDriverFixture.PassingPreReviewEvidence(selection);
             },
             recordPreReviewEvidence: (goalId, taskId, receipt) =>
                 kernel.RecordPreReviewEvidence(goalId, taskId, receipt),

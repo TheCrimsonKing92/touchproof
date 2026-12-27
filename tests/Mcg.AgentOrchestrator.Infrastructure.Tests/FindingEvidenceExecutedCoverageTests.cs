@@ -117,7 +117,7 @@ public sealed class FindingEvidenceExecutedCoverageTests
                 runFocusedEvidence: (_, request) =>
                 {
                     executions.Add(request);
-                    var evidence = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                    var evidence = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                         artifactRoot, request, candidateSha);
                     if (executions.Count != 1 && !exhaustRemainder) return evidence;
                     var candidate = evidence.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);

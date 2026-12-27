@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
 [Xunit.Trait("Isolation", "DotnetBuildSlots")]

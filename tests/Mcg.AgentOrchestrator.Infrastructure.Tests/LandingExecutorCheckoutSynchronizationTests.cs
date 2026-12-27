@@ -11,15 +11,15 @@ public sealed class LandingExecutorCheckoutSynchronizationTests
     [InlineData(true)]
     public async Task Execute_PostAdvanceBookkeeping_LeavesCheckoutAtMain(bool failFact)
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, "src/synchronization.txt");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, "src/synchronization.txt");
             goal = AddMismatchedDuty(kernel, goal);
             var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
             await repository.SaveAsync(kernel);
             if (failFact) ForceFactFailure(workspace.SqliteStatePath);
-            var before = LandingExecutorTests.ReadGit(root, "rev-parse", "main");
+            var before = LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main");
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
 
             if (failFact)
@@ -35,7 +35,7 @@ public sealed class LandingExecutorCheckoutSynchronizationTests
                 var duty = Assert.Single(goal.UnpublishedPostLandingDuties);
                 Assert.Contains(duty.Id, result.Message, StringComparison.Ordinal);
             }
-            Assert.NotEqual(before, LandingExecutorTests.ReadGit(root, "rev-parse", "main"));
+            Assert.NotEqual(before, LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main"));
             AssertCheckoutAtMain(root);
         }
         finally { SharedTestSupport.RemoveTempDirectory(root); }
@@ -74,7 +74,7 @@ public sealed class LandingExecutorCheckoutSynchronizationTests
 
     internal static void AssertCheckoutAtMain(string root)
     {
-        Assert.Equal("main", LandingExecutorTests.ReadGit(root, "branch", "--show-current"));
+        Assert.Equal("main", LandingExecutorGitFixture.ReadGit(root, "branch", "--show-current"));
         Assert.Equal(0, GitCli.Run(root, "diff", "--cached", "--quiet", "main", "--").ExitCode);
         Assert.Equal(0, GitCli.Run(root, "diff", "--quiet", "--").ExitCode);
     }

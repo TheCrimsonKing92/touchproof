@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverSharedHelpers;
-using ExitScenario = ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.Scenario;
+using ExitScenario = PreTesterDeferredEvidenceExitScenario;
 
 public sealed class PreTesterSelectionMemoTests
 {

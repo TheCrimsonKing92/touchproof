@@ -56,7 +56,7 @@ public sealed class PullRequestDeliveryTrackerOutcomeTests : Xunit.IClassFixture
     public void Local_update_failure_still_lands_with_one_reconcile_item(string failure)
     {
         using var fixture = new PullRequestTrackingTestFixture();
-        if (failure == "divergence") LandingExecutorTests.AppendCommit(fixture.Workspace.ExecutionDirectory, "local.txt", "local");
+        if (failure == "divergence") LandingExecutorGitFixture.AppendCommit(fixture.Workspace.ExecutionDirectory, "local.txt", "local");
         if (failure == "guard") File.AppendAllText(Path.Combine(fixture.Workspace.ExecutionDirectory, "README.md"), "dirty");
         var tip = fixture.Git("rev-parse", "main");
         var runner = LandingExecutor.GitRunner;

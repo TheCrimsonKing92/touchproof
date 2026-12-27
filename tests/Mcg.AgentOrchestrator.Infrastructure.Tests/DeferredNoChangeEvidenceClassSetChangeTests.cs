@@ -249,7 +249,7 @@ public sealed class DeferredNoChangeEvidenceClassSetChangeTests
                 {
                     Requests.Add(request);
                     return run?.Invoke(request) ??
-                        ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, Candidate);
+                        RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, Candidate);
                 },
                 dispatchAndStart: goal =>
                 {

@@ -9,10 +9,10 @@ public sealed class ConductorDriverTestsSharedApparatusInvalidation
     [Xunit.Fact]
     public void TypedSharedApparatusInvalidation_HoldsCandidateWithoutReopeningWorkers()
     {
-        var (kernel, goal) = ConductorDriverTests.SoftwareGoal("Shared apparatus invalidation");
+        var (kernel, goal) = ConductorDriverFixture.SoftwareGoal("Shared apparatus invalidation");
         foreach (var task in goal.Tasks)
         {
-            ConductorDriverTests.PassVerification(kernel, goal, task);
+            ConductorDriverFixture.PassVerification(kernel, goal, task);
         }
 
         var retryCalls = 0;
@@ -29,7 +29,7 @@ public sealed class ConductorDriverTestsSharedApparatusInvalidation
             FailedChecks: [failure.Name],
             BranchHeadSha: "candidate-before-loss",
             MainHeadSha: "main-before-loss");
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => GoalLifecycleFacts.None,
             runAcceptanceSummary: _ => acceptance,
             retryTask: (goalId, taskId, message) =>

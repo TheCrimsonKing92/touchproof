@@ -63,7 +63,7 @@ public sealed class ConductorDriverTestsStaleFindingNoChangeRecheck
 
     private sealed class Scenario : IDisposable
     {
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }
         public TaskSpec Developer { get; }
@@ -160,7 +160,7 @@ public sealed class ConductorDriverTestsStaleFindingNoChangeRecheck
                 focusedEvidenceAttemptCoordinator: new ConductorParallelAcceptanceAttemptCoordinator(
                     Path.Combine(Root, "attempts"), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null),
                 runFocusedEvidence: (_, request) =>
-                    ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, _candidate),
+                    RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, _candidate),
                 dispatchAndStart: goal =>
                 {
                     var task = goal.Tasks.First(task => task.Status == WorkTaskStatus.Assigned);

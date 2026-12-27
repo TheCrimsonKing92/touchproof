@@ -388,7 +388,7 @@ public sealed class StaleCheckpointTesterRoundHistoryTests(WorkerBuildScopeDispa
                 "developer-completion structural pre-check passed: source size ratchet and acceptance manifest lane consistency checks passed\n" +
                 MainDriftDeveloperRoute.NoDispatchedMainDiagnostic or
                 "pre-tester-deferred-evidence skipped: exit=no-test-class-changed prior=<none> parsed=<none> not_run=<none>" +
-                ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.Scenario.EmptySelectionReason);
+                PreTesterDeferredEvidenceExitScenario.EmptySelectionReason);
 
         private StateLogLine[] Log => File.ReadLines(writer.EventFilePath(fixture.GoalId))
             .Select(StateLogDivergenceComparer.ParseLine).OfType<StateLogLine>().ToArray();

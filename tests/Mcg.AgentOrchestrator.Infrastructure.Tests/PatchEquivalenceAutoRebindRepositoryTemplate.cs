@@ -46,7 +46,7 @@ public sealed class PatchEquivalenceAutoRebindRepositoryTemplate : IDisposable
         }
         catch
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
             throw;
         }
     }

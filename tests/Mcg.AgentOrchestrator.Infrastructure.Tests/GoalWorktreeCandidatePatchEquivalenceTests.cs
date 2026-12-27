@@ -59,7 +59,7 @@ public sealed class GoalWorktreeCandidatePatchEquivalenceTests : HostCapacityBou
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repository);
+            LandingExecutorGitFixture.TryDeleteDirectory(repository);
         }
     }
 

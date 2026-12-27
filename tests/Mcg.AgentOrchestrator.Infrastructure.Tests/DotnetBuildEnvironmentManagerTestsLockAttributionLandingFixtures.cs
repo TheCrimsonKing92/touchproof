@@ -834,7 +834,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsLockAttributionLandingFixt
     public void DotnetBuildEnvironmentManagerLandingFixtureCreationPathRegistersRoot()
     {
         var environment = RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 0);
-        var fixtureRoot = LandingExecutorTests.CreateGitRepository();
+        var fixtureRoot = LandingExecutorGitFixture.CreateGitRepository();
         var lockedPath = CreateLandingFixtureLockPath(fixtureRoot);
         var prepareAttempts = 0;
         using var prepareArtifactsDirectoryScope = DotnetBuildEnvironmentManager.UsePrepareArtifactsDirectory(current =>

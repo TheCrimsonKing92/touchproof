@@ -1,7 +1,6 @@
 using System.Text;
-using Mcg.AgentOrchestrator.Infrastructure;
 
-namespace Mcg.AgentOrchestrator.App.Orchestration;
+namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Proves equality only over the branch's changed paths, using immutable revisions.
 internal static class GoalBranchTreeContentDetector

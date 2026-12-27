@@ -104,14 +104,14 @@ public sealed class WorktreeSetupTemplateEquivalenceTests : GoalWorktreeTestBase
     public void LandingCandidateCopies_MatchHandBuiltBranchAndCreateRealWorktrees(bool changeTimestamp)
     {
         using var template = new WorktreeSetupTemplate();
-        var reference = LandingExecutorTests.CreateGitRepository();
-        var first = LandingExecutorTests.CreateGitRepository();
-        var second = LandingExecutorTests.CreateGitRepository();
+        var reference = LandingExecutorGitFixture.CreateGitRepository();
+        var first = LandingExecutorGitFixture.CreateGitRepository();
+        var second = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var goal = GoalId.New();
             var branch = GoalWorktrees.BranchName(goal);
-            LandingExecutorTests.AddGoalBranchCommit(reference, branch, "src/delivery.txt", "goal work");
+            LandingExecutorGitFixture.AddGoalBranchCommit(reference, branch, "src/delivery.txt", "goal work");
             template.AddLandingCandidate(first, goal);
             if (changeTimestamp)
             {
@@ -154,7 +154,7 @@ public sealed class WorktreeSetupTemplateEquivalenceTests : GoalWorktreeTestBase
         var reference = Directory.CreateTempSubdirectory("bare-reference-").FullName;
         var first = Directory.CreateTempSubdirectory("bare-copy-").FullName;
         var second = Directory.CreateTempSubdirectory("bare-copy-").FullName;
-        var client = LandingExecutorTests.CreateGitRepository();
+        var client = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             RunGit(reference, "init", "--bare");

@@ -14,7 +14,7 @@ public sealed class ConductorDriverTestsUnusableBaselineCandidateRerun
     public void ApparatusFailureRerunsCandidateOnceAndRoutesByConfirmedOutcome(bool rerunGreen)
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SoftwareGoal();
@@ -44,7 +44,7 @@ public sealed class ConductorDriverTestsUnusableBaselineCandidateRerun
                     runs++;
                     if (runs == 3 && rerunGreen)
                     {
-                        var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                        var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                             root, request, candidateSha, ["ConductorDriverTests", "FindingEvidenceRoundPlannerTests"]);
                         return green with
                         {
@@ -141,7 +141,7 @@ public sealed class ConductorDriverTestsUnusableBaselineCandidateRerun
     public void UsableGreenBaselineStillRoutesCandidateRedToDeveloper()
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SoftwareGoal();

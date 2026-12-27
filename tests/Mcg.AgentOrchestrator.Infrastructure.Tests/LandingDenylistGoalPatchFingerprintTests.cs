@@ -2,7 +2,7 @@ using System.Text;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 using static Mcg.AgentOrchestrator.Infrastructure.Tests.LandingExecutorTestsDenylistOwnerHold;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;

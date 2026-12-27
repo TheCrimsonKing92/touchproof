@@ -238,7 +238,7 @@ public sealed class ConductorDriverTestsApparatusDispositionDecision
 
     private sealed class TempRoot : IDisposable
     {
-        internal string Path { get; } = ConductorDriverTests.CreateTempDirectory();
+        internal string Path { get; } = ConductorDriverFixture.CreateTempDirectory();
         public void Dispose() => Directory.Delete(Path, recursive: true);
     }
 }

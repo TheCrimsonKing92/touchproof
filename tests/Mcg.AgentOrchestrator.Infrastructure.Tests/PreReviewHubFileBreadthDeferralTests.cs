@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverSharedHelpers;
-using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 // Parallel-safe: isolated fixture directories, in-memory goals, and injected evidence and dispatch.
 public sealed class PreReviewHubFileBreadthDeferralTests

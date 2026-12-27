@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverSharedHelpers;
 using static ConductorDriverTestsFindingEvidenceReuse;
+using static RetainedFindingEvidenceResults;
 
 public sealed class FindingEvidenceExactIdentityTests
 {

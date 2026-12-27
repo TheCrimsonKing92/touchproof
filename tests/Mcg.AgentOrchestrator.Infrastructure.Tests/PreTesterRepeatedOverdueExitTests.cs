@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverSharedHelpers;
-using Scenario = ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.Scenario;
+using Scenario = PreTesterDeferredEvidenceExitScenario;
 
 public sealed class PreTesterRepeatedOverdueExitTests
 {
@@ -173,7 +173,7 @@ public sealed class PreTesterRepeatedOverdueExitTests
             var candidate = ConductorParallelAcceptanceCandidate.Create(_scenario.Goal, 0, [], branchHeadSha: _scenario.Candidate);
             _coordinator.RunAttemptForTests(attempt, candidate, ConductorAutonomyPolicy.Conservative,
                 (current, _, _, _, _) => ConductorParallelAcceptanceRunResult.Focused(current,
-                    ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                    RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                         _scenario.Root, attempt.FocusedEvidenceRequest!, _scenario.Candidate)));
             Assert.True(File.Exists(attempt.ResultPath));
         }

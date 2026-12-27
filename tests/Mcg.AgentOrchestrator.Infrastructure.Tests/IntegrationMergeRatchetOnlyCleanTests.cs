@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverSharedHelpers;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Each case owns its temporary Git repository and kernel; no process-global state is changed.
 public sealed class IntegrationMergeRatchetOnlyCleanTests : HostCapacityBoundTestBase

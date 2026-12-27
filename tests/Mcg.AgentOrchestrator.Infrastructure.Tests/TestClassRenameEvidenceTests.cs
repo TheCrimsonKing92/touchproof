@@ -143,7 +143,7 @@ public sealed class TestClassRenameEvidenceTests
             [Fact] public void Check() { }
             [Fact] public void Second() { }
         }
-        """ + "\n";
+        """.ReplaceLineEndings("\n") + "\n";
 
     internal static void Write(string root, string path, string content)
     {
@@ -212,6 +212,6 @@ public sealed class TestClassRenameEvidenceTests
             if (!oldOnMain) AddOld(Root);
         }
 
-        public void Dispose() => LandingExecutorTests.TryDeleteDirectory(Root);
+        public void Dispose() => LandingExecutorGitFixture.TryDeleteDirectory(Root);
     }
 }

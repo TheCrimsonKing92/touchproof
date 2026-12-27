@@ -192,7 +192,7 @@ public sealed class GoalSupervisorUndispatchedAdvisoryTests
 
     private sealed class Scenario : IDisposable
     {
-        internal readonly string Root = LandingExecutorTests.CreateGitRepository();
+        internal readonly string Root = LandingExecutorGitFixture.CreateGitRepository();
         internal readonly FixtureClock Clock = new();
         internal readonly AgentOrchestratorKernel Kernel;
         internal readonly Goal Goal;

@@ -66,7 +66,7 @@ public sealed class ConductorBatchLoopTestsStaleProcessReconcile : ConductorBatc
             goal = kernel.GetGoal(goal.Id);
             task = kernel.GetTask(goal.Id, task.Id);
             var preparationObserved = false;
-            var driver = ConductorDriverTests.MakeDriver(
+            var driver = ConductorDriverFixture.MakeDriver(
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 reconcileExitedDispatch: (_, _) => throw new Xunit.Sdk.XunitException(
                     "The batch-loop reconciler must apply the completed result before dispatch preparation."),

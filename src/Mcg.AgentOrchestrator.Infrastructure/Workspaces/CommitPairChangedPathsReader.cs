@@ -1,16 +1,6 @@
 using System.Text;
-using Mcg.AgentOrchestrator.Infrastructure;
 
-namespace Mcg.AgentOrchestrator.App.Orchestration;
-
-internal enum CommitPairRenameHandling { Default, NoRenames }
-internal enum CommitPairListingFormat { Newline, Nul }
-internal enum CommitPairPathFilter { All, Added }
-internal enum CommitPairDecline
-{
-    RevisionNotCommit, UnreadableTree, Gitlink, Symlink, NewlineQuoting,
-    UnsupportedPathEncoding, RenameDetectionRequired
-}
+namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class CommitPairChangedPathsReader
 {

@@ -197,9 +197,9 @@ public sealed class DependencyHoldOwnershipTests
             var trainReason = $"merge train {trainKey} is in flight and goal {trainGoal.Id.Value[..8]} is not a member; landing waits for the train to settle";
             var expectedReason = $"Landing held at mutation boundary: {trainReason}";
             Assert.Equal(expectedReason, trainHold.Reason);
-            var decision = ConductorDriverTestsLandingCompletionDecision.AssertDecisionAndPayload(
+            var decision = LandingCompletionDecisionAssertions.AssertDecisionAndPayload(
                 trainHold, "landing-completion", "Hold", 8, "landing-mutation-boundary-hold", expectedReason, "Verified", null);
-            ConductorDriverTestsLandingCompletionDecision.AssertFact(decision, "mutationBlockReason", trainReason);
+            LandingCompletionDecisionAssertions.AssertFact(decision, "mutationBlockReason", trainReason);
 
             var (blockedKernel, blockedGoal) = SimpleGoal();
             PassVerification(blockedKernel, blockedGoal, blockedGoal.Tasks.Single());

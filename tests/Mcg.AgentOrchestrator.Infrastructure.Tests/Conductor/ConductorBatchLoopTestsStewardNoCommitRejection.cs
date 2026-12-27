@@ -83,13 +83,13 @@ public sealed class ConductorBatchLoopTestsStewardNoCommitRejection
     public void Deferred_no_change_completion_followed_by_red_does_not_dispatch_steward()
     {
         using var harness = new StewardHarness("A");
-        var (kernel, goal) = ConductorDriverTests.SoftwareGoal("Deferred no-change candidate");
+        var (kernel, goal) = ConductorDriverFixture.SoftwareGoal("Deferred no-change candidate");
         var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
         var tester = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
         foreach (var predecessor in goal.Tasks.TakeWhile(task => task.Id != developer.Id))
-            ConductorDriverTests.PassVerification(kernel, goal, predecessor);
+            ConductorDriverFixture.PassVerification(kernel, goal, predecessor);
         kernel.RetryTask(goal.Id, developer.Id, "Retry the unchanged candidate.");
-        ConductorDriverTests.DispatchTask(kernel, goal, developer, baseCommit: StewardHarness.Sha);
+        ConductorDriverFixture.DispatchTask(kernel, goal, developer, baseCommit: StewardHarness.Sha);
         var output = "NO_CHANGE: the candidate already contains the repair.\n" +
             "WORKER_RESULT:\nfiles: none\ncommands: none\n" +
             "tests: deferred - ExampleTests\ncommit: none\nblockers: none\n" +
@@ -101,7 +101,7 @@ public sealed class ConductorBatchLoopTestsStewardNoCommitRejection
                     "The candidate already contains the repair.").FormatMarker(),
                 DateTimeOffset.UtcNow, WorkerResultPresent: true, HasCommittedChanges: false));
         Xunit.Assert.Equal(WorkTaskStatus.Completed, developer.Status);
-        ConductorDriverTests.DispatchTask(kernel, goal, tester, baseCommit: StewardHarness.Sha);
+        ConductorDriverFixture.DispatchTask(kernel, goal, tester, baseCommit: StewardHarness.Sha);
         kernel.RecordTaskVerification(goal.Id, tester.Id,
             new TaskVerificationRecord("test.exe", "C:\\tmp", 1, "candidate RED", "",
                 DateTimeOffset.UtcNow, FindingEvidenceReceipts: [RedReceipt()]));

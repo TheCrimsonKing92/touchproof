@@ -16,7 +16,7 @@ public sealed class ConductorDriverTestsCandidateRerunFlake
     [Fact]
     public void PassingRerunRegatesWithoutWorkerAndRecordsCrossGoalOccurrence()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteSource(root, "UnchangedTests");
@@ -66,7 +66,7 @@ public sealed class ConductorDriverTestsCandidateRerunFlake
     [InlineData(true)]
     public void RepeatedFailureRoutesWorkerEvenWhenAnotherIdentityPassed(bool mixed)
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteSource(root, "UnchangedTests");
@@ -119,7 +119,7 @@ public sealed class ConductorDriverTestsCandidateRerunFlake
     [InlineData(true)]
     public void AllFlakyWithoutUsableApparatusDispositionTakesRetryPath(bool gatePresent)
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SimpleGoal();
@@ -154,7 +154,7 @@ public sealed class ConductorDriverTestsCandidateRerunFlake
     [Fact]
     public void PassingRerunUsesExistingRegateCap()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteSource(root, "UnchangedTests");

@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static Mcg.AgentOrchestrator.App.Orchestration.PreTesterReverseDependencyObservation;
 using static PreTesterResolverObservationTests;
+using static PreTesterResolverCorpusFiles;
 
 public sealed class PreTesterResolverCorpusTests(ITestOutputHelper output)
 {

@@ -76,7 +76,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidenceDecline
 
     private sealed class Scenario : IDisposable
     {
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }
         public TaskSpec Developer { get; }

@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 using static ConductorDriverSharedHelpers;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 [Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class SatisfiedAcceptancePatchCarryTests : HostCapacityBoundTestBase

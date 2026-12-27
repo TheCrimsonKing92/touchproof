@@ -8,7 +8,7 @@ public sealed class PreTesterDiffTestClassesTests
     [Fact]
     public void CandidateDiffUsesAddedModifiedAndMovedFilesAndAllTheirTestClasses()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             Git(root, "init", "--template=");
@@ -52,7 +52,7 @@ public sealed class PreTesterDiffTestClassesTests
     [Fact]
     public void SameNamedClassesKeepTheirConfiguredExtractedProjectOwners()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             Git(root, "init", "--template=");
@@ -92,7 +92,7 @@ public sealed class PreTesterDiffTestClassesTests
     [Fact]
     public void IgnoredGlobalAliasCannotOverrideCandidateTestAttributes()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             Git(root, "init", "--template=");
@@ -121,7 +121,7 @@ public sealed class PreTesterDiffTestClassesTests
     [Fact]
     public void HiddenWorktreeEditsCannotReplaceCandidateClassOrGlobalAlias()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             Git(root, "init", "--template=");

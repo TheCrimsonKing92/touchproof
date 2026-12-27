@@ -89,7 +89,7 @@ public sealed class ConductorDriverTestsPreTesterStaleCandidate
         private readonly ManualResetEventSlim _runnerReleased = new();
         private bool _holdRunner;
 
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }
         public TaskSpec Tester { get; }
@@ -162,7 +162,7 @@ public sealed class ConductorDriverTestsPreTesterStaleCandidate
                     if (_holdRunner && RunCandidates.Count == 1 && !_runnerReleased.Wait(TimeSpan.FromSeconds(30)))
                         throw new Xunit.Sdk.XunitException("Runner release event was not signalled after the head move.");
                     afterRunnerEntered?.Invoke();
-                    return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                    return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                         Root, request, candidate);
                 },
                 dispatchAndStart: goal =>

@@ -54,7 +54,7 @@ public sealed class ConductorDriverTestsPreTesterAlwaysRunGuards
         using var scenario = new Scenario();
         var identity = GuardNames[0] + ".FailsOnCandidate";
         var trxPath = Path.Combine(scenario.Root, "guard-failure.trx");
-        ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trxPath, identity);
+        ActionableRedFailureTrx.WriteFailureTrx(trxPath, identity);
         var roles = new List<AgentRole>();
         var feedback = new List<string>();
         var runs = 0;
@@ -277,7 +277,7 @@ public sealed class ConductorDriverTestsPreTesterAlwaysRunGuards
         var driver = scenario.Driver(request =>
         {
             runs++;
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, CandidateSha, ["DeclaredCoreTests"]);
         }, _ => { });
 
@@ -352,7 +352,7 @@ public sealed class ConductorDriverTestsPreTesterAlwaysRunGuards
         scenario.Declare("CliServedFormsSqliteStoreEffectsTests");
         const string identity = "ExtraNewSourceGuardTests.FailsOnCandidate";
         var trxPath = Path.Combine(scenario.Root, "extra-guard-failure.trx");
-        ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trxPath, identity);
+        ActionableRedFailureTrx.WriteFailureTrx(trxPath, identity);
         var roles = new List<AgentRole>();
         var feedback = new List<string>();
         var requests = new List<string>();
@@ -551,7 +551,7 @@ public sealed class ConductorDriverTestsPreTesterAlwaysRunGuards
 
     private sealed class Scenario : IDisposable
     {
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }
         public TaskSpec Developer { get; }
@@ -608,7 +608,7 @@ public sealed class ConductorDriverTestsPreTesterAlwaysRunGuards
             acquireStableSlotLease: (_, _) => null);
 
         public FocusedEvidenceRunResult Green(string request) =>
-            ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
+            RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
 
         public ConductorDriver Driver(
             Func<string, FocusedEvidenceRunResult> run,

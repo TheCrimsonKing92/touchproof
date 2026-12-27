@@ -138,12 +138,12 @@ public sealed class ScopedRemoteGitMirrorSeamTests
     [Fact]
     public void Defaults_ResolveRealBranchAndDeferFailedPushByOneMinute()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (kernel, goal) = LandingExecutorTests.CreateVerifiedGoal(repo);
+            var (kernel, goal) = LandingExecutorGitFixture.CreateVerifiedGoal(repo);
             var branch = GoalWorktrees.BranchName(goal.Id);
-            LandingExecutorTests.AddGoalBranchCommit(repo, branch, "mirror.txt", "mirror default");
+            LandingExecutorGitFixture.AddGoalBranchCommit(repo, branch, "mirror.txt", "mirror default");
             var expected = GitCli.Run(repo, "rev-parse", branch);
             Assert.True(expected.Succeeded, expected.Error);
             var actual = RemoteGitMirror.GitRunner(repo, ["rev-parse", branch]);
@@ -152,7 +152,7 @@ public sealed class ScopedRemoteGitMirrorSeamTests
 
             var missingRemote = Path.Combine(repo, "missing-mirror.git");
             Assert.False(Directory.Exists(missingRemote));
-            LandingExecutorTests.ReadGit(repo, "remote", "add", "mirror", missingRemote);
+            LandingExecutorGitFixture.ReadGit(repo, "remote", "add", "mirror", missingRemote);
             Directory.CreateDirectory(Path.Combine(repo, "config"));
             File.WriteAllText(Path.Combine(repo, "config", "mirror.json"), """
                 { "enabled": true, "remotes": ["mirror"],

@@ -14,7 +14,7 @@ public sealed class ConductorDriverTestsWithinAttemptRerunApparatus
     public void PassingWithinAttemptRerunRegatesWithoutWorkerRetry(
         bool aggregate, bool workerRetriesExhausted)
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SimpleGoal();
@@ -88,7 +88,7 @@ public sealed class ConductorDriverTestsWithinAttemptRerunApparatus
     [Fact]
     public void ExhaustedApparatusBudgetEscalatesWithInfrastructureEvidence()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SimpleGoal();

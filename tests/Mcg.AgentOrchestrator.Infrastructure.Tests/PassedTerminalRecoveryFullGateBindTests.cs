@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Parallel-safe: each test uses its own git repository and state stores.
 public sealed class PassedTerminalRecoveryFullGateBindTests : IClassFixture<IsolatedDotnetRootFixture>

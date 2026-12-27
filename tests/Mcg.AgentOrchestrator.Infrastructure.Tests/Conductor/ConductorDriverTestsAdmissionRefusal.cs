@@ -18,7 +18,7 @@ public sealed class ConductorDriverTestsAdmissionRefusal
             Goal goal,
             TaskSpec task)
     {
-        var workspace = OrchestratorWorkspace.ForDirectory(ConductorDriverTests.CreateTempDirectory());
+        var workspace = OrchestratorWorkspace.ForDirectory(ConductorDriverFixture.CreateTempDirectory());
         _ = StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         var fingerprint = new RetryContextFingerprint(

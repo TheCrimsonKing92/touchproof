@@ -15,10 +15,10 @@ public sealed class PostLandingWaitLandingAcceptanceTests : Xunit.IClassFixture<
     public void Build_CurrentPassedCandidate_ExcludesOnlyRecordedPostLandingEvidence(
         string? availability, bool accepted)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (_, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/acceptance-follow-up.txt");
+            var (_, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/acceptance-follow-up.txt");
             Assert.Equal(GoalStatus.Verified, goal.Status);
             var baseline = GoalAcceptanceStatusProjector.Build(kernel, goal, repo, TrunkBranchName.Default);
             Assert.True(baseline.IsAccepted, baseline.AcceptanceHoldDescription);
@@ -46,7 +46,7 @@ public sealed class PostLandingWaitLandingAcceptanceTests : Xunit.IClassFixture<
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 }

@@ -62,22 +62,22 @@ public sealed class ConductorDriverTestsPreReviewRepeatedFailingSet
     [Xunit.Fact]
     public void OperatorDeveloperRetryClearsStaleHoldForLaterTesterFinding()
     {
-        var (kernel, goal) = ConductorDriverTests.SoftwareGoal();
+        var (kernel, goal) = ConductorDriverFixture.SoftwareGoal();
         var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
         var tester = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
         var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
-        ConductorDriverTests.PassVerification(kernel, goal, developer, hasCommittedChanges: true);
-        ConductorDriverTests.PassVerification(kernel, goal, tester);
+        ConductorDriverFixture.PassVerification(kernel, goal, developer, hasCommittedChanges: true);
+        ConductorDriverFixture.PassVerification(kernel, goal, tester);
         var recordedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
         foreach (var sha in new[] { "sha-1", "sha-2", "sha-3" })
             kernel.RecordPreReviewEvidence(goal.Id, reviewer.Id,
                 Receipt(sha, RepeatedTests) with { GoalId = goal.Id.Value, RecordedAt = recordedAt });
 
         kernel.RetryTask(goal.Id, tester.Id, "Check the current finding.");
-        ConductorDriverTests.FailTesterBlocker(kernel, goal, tester, "Developer repair needed.");
+        ConductorDriverFixture.FailTesterBlocker(kernel, goal, tester, "Developer repair needed.");
         var retried = new List<TaskId>();
         var escalations = new List<string>();
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => GoalLifecycleFacts.None,
             retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
             {
@@ -91,9 +91,9 @@ public sealed class ConductorDriverTestsPreReviewRepeatedFailingSet
         Assert.Contains(escalations, message => message.Contains("PRE_REVIEW_REPEATED_FAILING_SET", StringComparison.Ordinal));
 
         kernel.RetryTask(goal.Id, developer.Id, "Operator guidance for another attempt", invalidateDownstream: false);
-        ConductorDriverTests.PassVerification(kernel, goal, developer, hasCommittedChanges: true);
+        ConductorDriverFixture.PassVerification(kernel, goal, developer, hasCommittedChanges: true);
         kernel.RetryTask(goal.Id, tester.Id, "Check the new Developer result.");
-        ConductorDriverTests.FailTesterBlocker(kernel, goal, tester, "Developer repair still needed.");
+        ConductorDriverFixture.FailTesterBlocker(kernel, goal, tester, "Developer repair still needed.");
         escalations.Clear();
 
         driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
@@ -108,18 +108,18 @@ public sealed class ConductorDriverTestsPreReviewRepeatedFailingSet
         string[] currentTests,
         string? trxPath = null)
     {
-        var (kernel, goal) = ConductorDriverTests.SoftwareGoal();
+        var (kernel, goal) = ConductorDriverFixture.SoftwareGoal();
         var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
         var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
         foreach (var task in goal.Tasks.TakeWhile(task => task.Id != reviewer.Id))
-            ConductorDriverTests.PassVerification(kernel, goal, task);
+            ConductorDriverFixture.PassVerification(kernel, goal, task);
         foreach (var receipt in prior)
             kernel.RecordPreReviewEvidence(goal.Id, reviewer.Id, receipt with { GoalId = goal.Id.Value });
 
-        var context = ConductorDriverTests.FocusedPreReviewContext(currentSha);
+        var context = ConductorDriverFixture.FocusedPreReviewContext(currentSha);
         var retried = new List<TaskId>();
         string? escalation = null;
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             getPreReviewEvidenceContext: _ => context,
             runFocusedEvidence: (_, request) => new FocusedEvidenceRunResult(

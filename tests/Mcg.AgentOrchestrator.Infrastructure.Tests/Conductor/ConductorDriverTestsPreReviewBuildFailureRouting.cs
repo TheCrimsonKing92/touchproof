@@ -8,17 +8,17 @@ public sealed class ConductorDriverTestsPreReviewBuildFailureRouting
     [Xunit.Fact]
     public void PreReview_IdenticalBuildFailure_EscalatesWithoutRedispatch()
     {
-        var (kernel, goal) = ConductorDriverTests.SoftwareGoal();
+        var (kernel, goal) = ConductorDriverFixture.SoftwareGoal();
         var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
         var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
         foreach (var task in goal.Tasks.TakeWhile(task => task.Id != reviewer.Id))
         {
-            ConductorDriverTests.PassVerification(kernel, goal, task);
+            ConductorDriverFixture.PassVerification(kernel, goal, task);
         }
 
         const string sha = "unchanged-build-red-sha";
         const string diagnostic = "error MSB1009: Project file does not exist.";
-        var context = ConductorDriverTests.FocusedPreReviewContext(sha);
+        var context = ConductorDriverFixture.FocusedPreReviewContext(sha);
         kernel.RecordPreReviewEvidence(goal.Id, reviewer.Id, new PreReviewEvidenceReceipt(
             goal.Id.Value,
             1,
@@ -34,7 +34,7 @@ public sealed class ConductorDriverTestsPreReviewBuildFailureRouting
             DateTimeOffset.UtcNow));
         var retriedTaskIds = new List<TaskId>();
         string? escalation = null;
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             getPreReviewEvidenceContext: _ => context,
             runFocusedEvidence: (_, request) => new FocusedEvidenceRunResult(

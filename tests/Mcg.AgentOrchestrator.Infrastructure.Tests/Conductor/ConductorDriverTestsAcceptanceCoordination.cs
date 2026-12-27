@@ -12,7 +12,7 @@ using static ConductorDriverSharedHelpers;
 [Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed partial class ConductorDriverTestsAcceptanceCoordination
 {
-    private static string CreateTempDirectory() => ConductorDriverTests.CreateTempDirectory();
+    private static string CreateTempDirectory() => ConductorDriverFixture.CreateTempDirectory();
 
     // ── Empty-batch escalation diagnostics ───────────────────────────────
 

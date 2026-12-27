@@ -9,7 +9,7 @@ public sealed class ConductorDriverTestsUnchangedCandidate
     {
         var (goal, task, identity) = RetriedGoal();
         var calls = 0;
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             dispatchAndStart: _ => { calls++; return DispatchStartOutcome.Started(); });
         driver.OverrideCandidateIdentityResolverForTests(_ => identity);
@@ -27,7 +27,7 @@ public sealed class ConductorDriverTestsUnchangedCandidate
     {
         var (goal, _, _) = RetriedGoal();
         var calls = 0;
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             dispatchAndStart: _ => { calls++; return DispatchStartOutcome.Started(); });
         driver.OverrideCandidateIdentityResolverForTests(_ => new CandidateIdentity("different", "base", "manifest"));
@@ -44,7 +44,7 @@ public sealed class ConductorDriverTestsUnchangedCandidate
         var kernel = new AgentOrchestratorKernel();
         var reviewer = new TaskSpec(TaskId.New(), "Review the change", AgentRole.Reviewer);
         var goal = kernel.CreateGoal("Review the candidate", [reviewer]);
-        kernel.ActivateGoal(goal.Id, ConductorDriverTests.DefaultAgents());
+        kernel.ActivateGoal(goal.Id, ConductorDriverFixture.DefaultAgents());
         var identity = new CandidateIdentity("patch", "base", "manifest");
         const string selection = "Infrastructure.Tests: FullyQualifiedName~GoalWorktreeTests";
         const string sha = "same-sha";
@@ -62,14 +62,14 @@ public sealed class ConductorDriverTestsUnchangedCandidate
 
         var dispatches = 0;
         var evidenceRuns = 0;
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             getPreReviewEvidenceContext: _ => new PreReviewEvidenceContext(
                 sha, [selection], selection, "same focused tests", false, false),
             runFocusedEvidence: (_, _) =>
             {
                 evidenceRuns++;
-                return ConductorDriverTests.PassingPreReviewEvidence(selection);
+                return ConductorDriverFixture.PassingPreReviewEvidence(selection);
             },
             recordPreReviewEvidence: (goalId, taskId, receipt) =>
                 kernel.RecordPreReviewEvidence(goalId, taskId, receipt),
@@ -87,10 +87,10 @@ public sealed class ConductorDriverTestsUnchangedCandidate
 
     private static (Goal Goal, TaskSpec Task, CandidateIdentity Identity) RetriedGoal()
     {
-        var (kernel, goal) = ConductorDriverTests.SimpleGoal();
+        var (kernel, goal) = ConductorDriverFixture.SimpleGoal();
         var task = Xunit.Assert.Single(goal.Tasks);
         var identity = new CandidateIdentity("patch", "base", "manifest");
-        ConductorDriverTests.DispatchTask(kernel, goal, task);
+        ConductorDriverFixture.DispatchTask(kernel, goal, task);
         kernel.RecordTaskVerification(goal.Id, task.Id,
             new TaskVerificationRecord("test.exe", "C:\\tmp", 0, "ok", "", DateTimeOffset.UtcNow,
                 WorkerResultPresent: true, CandidateIdentity: identity));

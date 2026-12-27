@@ -17,7 +17,7 @@ public sealed class ConductorDriverTestsMixedApparatusRegate
     [Fact]
     public void MixedWithinAttemptRerunAndCandidateRerunPassRegatesWithoutWorkerRetry()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteTestSource(root);
@@ -79,7 +79,7 @@ public sealed class ConductorDriverTestsMixedApparatusRegate
     [Fact]
     public void MixedRegateUsesSharedPerGoalBound()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteTestSource(root);
@@ -118,7 +118,7 @@ public sealed class ConductorDriverTestsMixedApparatusRegate
 
     private static void AssertRetriesDeveloper(Variant variant)
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteTestSource(root);

@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 // Parallel-safe: each test creates its own repository and project inventory.
 public sealed class AcceptanceImpactUnprovenCoverageFallbackTests

@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverSharedHelpers;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Parallel-safe: every case owns its repository and kernel and changes no process-global state.
 public sealed class BoundCandidateContainedMergeCarryTests : HostCapacityBoundTestBase

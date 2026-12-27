@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 public sealed class LandingExecutorTestsRootCheckout : Xunit.IClassFixture<IsolatedDotnetRootFixture>
 {

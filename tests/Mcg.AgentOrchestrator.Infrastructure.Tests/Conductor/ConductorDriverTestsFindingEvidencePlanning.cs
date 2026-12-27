@@ -144,7 +144,7 @@ public sealed class ConductorDriverTestsFindingEvidencePlanning : IDisposable
             Assert.True(pendingObserved);
             var selections = ExecuteFixtureSelections(request);
             foreach (var selection in selections) counts[selection]++;
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 _artifacts, request, Candidate, selections.Select(selection => selection.Split(':')[1]).ToArray());
         }, onPlan: decisions =>
         {
@@ -191,7 +191,7 @@ public sealed class ConductorDriverTestsFindingEvidencePlanning : IDisposable
             runs++;
             var selections = ExecuteFixtureSelections(request);
             foreach (var selection in selections) counts[selection]++;
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 _artifacts, request, Candidate, selections.Select(selection => selection.Split(':')[1]).ToArray());
         }).AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
 
@@ -223,7 +223,7 @@ public sealed class ConductorDriverTestsFindingEvidencePlanning : IDisposable
             runs++;
             var selections = ExecuteFixtureSelections(request);
             foreach (var selection in selections) counts[selection]++;
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 _artifacts, request, Candidate, selections.Select(selection => selection.Split(':')[1]).ToArray());
         }).AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
 
@@ -313,7 +313,7 @@ public sealed class ConductorDriverTestsFindingEvidencePlanning : IDisposable
     {
         var selected = Expected.Where(selection => selection.TestProject == "Core.Tests").ToArray();
         var request = new FindingEvidenceRequest(filter is null ? selected : [new("Core.Tests", filter)]);
-        var result = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+        var result = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
             _artifacts, string.Join("; ", selected.Select(selection => $"{selection.TestProject}:{selection.TestClass}")), Candidate,
             omitted ? ["DispatchExecutionTests"] : ["DispatchExecutionTests", "TaskProcessTests"]);
         Assert.True(WorkerResultBlockers.TryFindReviewFindingRound(reviewer.LastVerification, out var round, out _));
@@ -344,7 +344,7 @@ public sealed class ConductorDriverTestsFindingEvidencePlanning : IDisposable
         Driver(kernel, (_, request) =>
         {
             runs.Add(request);
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_artifacts, request, Candidate);
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_artifacts, request, Candidate);
         }).AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
         // A RED subset cannot be promoted to a passing union. Without a reusable complete
         // request receipt the union must still execute all its classes.
@@ -405,7 +405,7 @@ public sealed class ConductorDriverTestsFindingEvidencePlanning : IDisposable
         Driver(kernel, (_, request) =>
         {
             runs.Add(request);
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_artifacts, request, Candidate);
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_artifacts, request, Candidate);
         }).AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
         Assert.Equal(8, Assert.Single(runs).Split(';').Length);
     }
@@ -420,7 +420,7 @@ public sealed class ConductorDriverTestsFindingEvidencePlanning : IDisposable
         Driver(kernel, (_, request) =>
         {
             runs.Add(request);
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_artifacts, request, next);
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_artifacts, request, next);
         }, candidate: next).AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
         Assert.Equal(8, Assert.Single(runs).Split(';').Length);
         var decisions = reviewer.VerificationHistory.Last().FindingEvidenceRequestDispositions!;

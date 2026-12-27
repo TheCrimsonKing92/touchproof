@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverSharedHelpers;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 [Xunit.Collection("IsolatedProcessSpawningRemainderB")]
 [Xunit.Trait("Isolation", "ProcessSpawning")]

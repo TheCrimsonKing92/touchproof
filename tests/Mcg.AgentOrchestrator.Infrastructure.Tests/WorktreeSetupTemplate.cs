@@ -103,8 +103,8 @@ public sealed class WorktreeSetupTemplate : IDisposable
             }
 
             CopyBareOrigin(origin);
-            LandingExecutorTests.ReadGit(repository, "remote", "add", "origin", origin);
-            LandingExecutorTests.ReadGit(repository, "push", "origin", "main");
+            LandingExecutorGitFixture.ReadGit(repository, "remote", "add", "origin", origin);
+            LandingExecutorGitFixture.ReadGit(repository, "push", "origin", "main");
             var tracking = Path.Combine(git, "refs", "remotes", "origin", "main");
             // Cache only the bytes actually produced by a real push, and only when the
             // config transformation round-trips exactly (including Git's URL escaping).
@@ -142,7 +142,7 @@ public sealed class WorktreeSetupTemplate : IDisposable
             {
                 source = Path.Combine(root, Guid.NewGuid().ToString("n"));
                 CopyFiles(repository, source, excludeStores: true);
-                LandingExecutorTests.AddGoalBranchCommit(source,
+                LandingExecutorGitFixture.AddGoalBranchCommit(source,
                     GoalWorktrees.BranchName(GoalBranchScenarioTemplate.TemplateGoalId), "src/delivery.txt", "goal work");
                 recipes.Add(key, source);
             }

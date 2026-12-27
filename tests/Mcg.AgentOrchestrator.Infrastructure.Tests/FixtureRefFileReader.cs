@@ -8,7 +8,7 @@ internal static class FixtureRefFileReader
         !GitPathQuery.RefusingEnvironmentVariables.Any(name => Environment.GetEnvironmentVariable(name) is not null) &&
         TryRead(repository, revision, out var value)
             ? value
-            : LandingExecutorTests.ReadGit(repository, "rev-parse", revision);
+            : LandingExecutorGitFixture.ReadGit(repository, "rev-parse", revision);
 
     internal static bool TryRead(string repository, string revision, out string value)
     {

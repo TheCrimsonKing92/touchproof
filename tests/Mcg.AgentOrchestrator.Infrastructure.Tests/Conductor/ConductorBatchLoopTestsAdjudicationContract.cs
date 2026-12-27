@@ -87,7 +87,7 @@ public sealed class ConductorBatchLoopTestsAdjudicationContract : ConductorBatch
         Directory.CreateDirectory(root);
         try
         {
-            var (kernel, goal) = ConductorDriverTests.SoftwareGoal();
+            var (kernel, goal) = ConductorDriverFixture.SoftwareGoal();
             var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
             kernel.RecordPreReviewEvidence(goal.Id, reviewer.Id, new PreReviewEvidenceReceipt(
                 goal.Id.Value, 1, "candidate-sha", [], PreReviewEvidenceDisposition.Green,
