@@ -66,7 +66,6 @@ public sealed class GitMetadataLookupSeamFallbackTests
     [InlineData("ambiguous")]
     [InlineData("full-ambiguous")]
     [InlineData("missing")]
-    [InlineData("expression")]
     public void UnprovedRevisions_PreserveGitOutputAndWarnings(string shape)
     {
         using var fixture = new GitMetadataLookupFixture();
@@ -78,14 +77,12 @@ public sealed class GitMetadataLookupSeamFallbackTests
         {
             "abbreviated" or "ambiguous" => "main",
             "full-ambiguous" => "refs/heads/main",
-            "missing" => "refs/heads/missing",
-            _ => "HEAD^{commit}"
+            _ => "refs/heads/missing"
         };
         var expected = GitCli.RunDirect(fixture.Linked, "rev-parse", "--verify", revision);
         if (shape.Contains("ambiguous", StringComparison.Ordinal)) Assert.Contains("ambiguous", expected.Error);
-        // The helper already resolves peel expressions; the production seam must still launch git.
         GitMetadataLookupFixture.Fallback(fixture.Linked, ["rev-parse", "--verify", revision],
-            checkHelper: shape != "expression");
+            checkHelper: true);
     }
 
     [Fact]

@@ -114,7 +114,8 @@ internal static class GitMetadataLookup
     {
         answer = default;
         if (arguments is ["rev-parse", var revision] && !revision.StartsWith('-') ||
-            arguments is ["rev-parse", "--verify", _] || IsQuietReference(arguments))
+            arguments is ["rev-parse", "--verify", _] ||
+            arguments is ["rev-parse", "--verify", "--quiet", var candidate] && !candidate.StartsWith('-'))
         {
             if (HasRefEnvironmentOverride(environment))
             {
@@ -122,7 +123,8 @@ internal static class GitMetadataLookup
                 return false;
             }
             var operand = arguments[^1];
-            if (TryAnswerRevision(directory, operand, verify: arguments.Count >= 3, quiet: arguments.Count == 4,
+            if ((arguments.Count != 4 || IsQuietReference(arguments)) &&
+                TryAnswerRevision(directory, operand, verify: arguments.Count >= 3, quiet: arguments.Count == 4,
                 environment, out answer))
                 return true;
             reason = RevisionDecline(directory, operand, environment);
@@ -147,6 +149,8 @@ internal static class GitMetadataLookup
                 reason = "environment_override";
             else if (File.Exists(Path.Combine(directory, ".git")))
                 reason = "worktree_gitdir_indirection";
+            else if (!GitRevisionReader.TryLocateRefStore(directory, environment, out _, out _))
+                reason = "layout_unproven";
             return false;
         }
         if (!HasProvenPathOutput(directory, path))
@@ -162,16 +166,31 @@ internal static class GitMetadataLookup
         GitPathQuery.RefusingEnvironmentVariables.Any(name => environment(name) is not null) ||
         environment("GIT_REPLACE_REF_BASE") is not null || environment("GIT_NO_REPLACE_OBJECTS") is not null;
 
+    private static bool IsPeel(string revision) =>
+        revision.EndsWith("^{commit}", StringComparison.Ordinal) ||
+        revision.EndsWith("^{tree}", StringComparison.Ordinal);
+
+    private static bool IsVerifiablePeel(string revision)
+    {
+        if (!IsPeel(revision)) return false;
+        var basis = revision[..revision.LastIndexOf('^')];
+        return basis == "HEAD" || GitRefStoreReader.IsFullReference(basis);
+    }
+
     private static string RevisionDecline(string directory, string reference, Func<string, string?> environment)
     {
-        if (reference != "HEAD" && !GitRefStoreReader.IsFullReference(reference)) return "unsupported_shape";
+        if (reference.StartsWith('-')) return "unsupported_shape";
+        var peel = IsPeel(reference);
+        if (!peel && reference != "HEAD" && !GitRefStoreReader.IsFullReference(reference))
+            return reference.IndexOfAny(['^', '~', ':', '@']) >= 0 ? "revision_expression" : "abbreviated_name";
         if (!GitRevisionReader.TryLocateRefStore(directory, environment, out _, out var common))
-            return File.Exists(Path.Combine(directory, ".git")) ? "worktree_gitdir_indirection" : "unsupported_shape";
+            return File.Exists(Path.Combine(directory, ".git")) ? "worktree_gitdir_indirection" : "layout_unproven";
+        if (peel) return "peel_unproven";
         if (reference != "HEAD" && GitRevisionReader.TryProbeLooseRef(common, reference, out var exists, out var path) &&
             !exists && !File.Exists(path + ".lock") && GitRevisionReader.TryReadPackedRefs(common, out var packed) &&
             !packed.Any(entry => string.Equals(entry.Name, reference, StringComparison.OrdinalIgnoreCase)))
             return "ref_not_found";
-        return "unsupported_shape";
+        return "ref_unproven";
     }
 
     internal static bool HasProvenPathOutput(string directory, string path)
@@ -235,7 +254,7 @@ internal static class GitMetadataLookup
         Func<string, string?> environment, out Answer answer)
     {
         answer = default;
-        var resolved = verify
+        var resolved = verify && (quiet || !IsVerifiablePeel(revision))
             ? GitRefFileResolver.TryResolveFullReference(directory, revision, out var id, environment)
             : GitRefFileResolver.TryResolve(directory, revision, out id, environment);
         if (resolved)
