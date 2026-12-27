@@ -1,10 +1,72 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Mcg.AgentOrchestrator.Core;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 // Parallel-safe: each replay owns its checkout and scopes both source-analysis stores.
 public sealed class SelectionComputationParityTests
 {
+    [Fact]
+    public void LiveSelection_ReturnsTwoHopSelectionAndLoadsLegacyWideningLanePlan()
+    {
+        using var fixture = new Fixture();
+        fixture.Write("config/acceptance-manifest.json", """
+            {
+              "engine": { "laneTestSourceRoots": ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests"] },
+              "checks": [
+                { "name": "infra", "type": "dotnet-test", "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj" }
+              ]
+            }
+            """);
+        fixture.Write(Fixture.Source, "public class NewContract { }");
+        fixture.Write("src/Mcg.AgentOrchestrator.Core/First.cs", "public class First { NewContract input; }");
+        fixture.Write("src/Mcg.AgentOrchestrator.Core/Second.cs", "public class Second { First input; }");
+        fixture.Test("DirectTests", "NewContract");
+        fixture.Test("FirstTests", "First");
+        fixture.Test("ThirdHopTests", "Second");
+
+        var input = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [Fixture.Source]);
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, input.Selection.Outcome);
+        Assert.Contains(input.Classes, item => item.FullName == "ThirdHopTests");
+        Assert.Equal(["DirectTests", "FirstTests"], input.Selection.TestClassNames.Order(StringComparer.Ordinal));
+        Assert.DoesNotContain("ThirdHopTests", input.Selection.TestClassNames);
+
+        var plan = AcceptanceSelectedExecutionProjectFixture.Observe(AcceptanceSelectedExecutionProjectFixture.Session());
+        var legacy = JsonNode.Parse(plan.ToJson())!;
+        legacy["selectedExecution"]!["unprovenCoverageWidening"] = JsonNode.Parse("""
+            {"boundaryTypeNames":["Second"],"addedClassNames":["ThirdHopTests"],"addedClassCount":1}
+            """);
+        var loaded = AcceptanceGateOutcomeLedger.ParseSelection(legacy.ToJsonString(), plan.AttemptId);
+        Assert.NotNull(loaded);
+        Assert.Equal(plan.SelectedExecution!.ExecutedClassCount, loaded.ExecutedClassCount);
+        Assert.Equal(StableSelection(plan.SelectedExecution), StableSelection(loaded));
+        Assert.DoesNotContain("unprovenCoverageWidening", JsonSerializer.Serialize(loaded, AcceptanceGateLanePlan.JsonOptions));
+    }
+
+    [Fact]
+    public void RepositorySource_NamesNoRemovedWideningType()
+    {
+        var root = VerifiedRepositoryRoot.Find();
+        string[] forbidden = ["Unproven" + "CoverageClassWidening", "Unproven" + "CoverageWideningEvidence"];
+        foreach (var directory in new[] { "src", "tests" })
+        {
+            var tree = Path.Combine(root, directory);
+            Assert.True(Directory.Exists(tree), $"Missing source directory: {tree}");
+            var files = Directory.EnumerateFiles(tree, "*.cs", SearchOption.AllDirectories)
+                .Where(path => !Path.GetRelativePath(tree, path).Split(Path.DirectorySeparatorChar)
+                    .Any(segment => segment is "bin" or "obj")).ToArray();
+            Assert.NotEmpty(files);
+            foreach (var file in files)
+            {
+                var source = File.ReadAllText(file);
+                foreach (var name in forbidden)
+                    Assert.False(source.Contains(name, StringComparison.Ordinal), $"{file} references {name}");
+            }
+        }
+    }
+
     [Theory]
     [InlineData("e86739bfa5875e54218538fa76821144266662a8", "35a3c3162521806e581ce3e5e6ad0c09c75dd1e2", "Abandoned")]
     [InlineData("9ead607f5a9b4d35ba2d92db3e3ba4df01111655", "97bae3993440576e54534b59c8d8fc50651425df", "Resolved")]
@@ -84,7 +146,6 @@ public sealed class SelectionComputationParityTests
         JsonSerializer.Serialize(record with
         {
             SelectionMilliseconds = 0,
-            UnprovenCoverageWidening = null,
             Lanes = record.Lanes.Select(lane => lane with
             {
                 SelectedClasses = lane.SelectedClasses.Order(StringComparer.Ordinal).ToArray(),
