@@ -859,7 +859,11 @@ internal sealed partial class ConductorConflictIntegration(
              reference == integrationBranch) &&
             (resolveRevision ?? ResolveRevision)(worktree, reference) is { } resolved)
             return resolved;
-        var result = GitCli.Run(worktree, "rev-parse", "--verify", "--quiet", reference);
+        string[] arguments = ["rev-parse", "--verify", "--quiet", reference];
+        // An injected resolver miss explicitly requests the process fallback.
+        var result = resolveRevision is null
+            ? GitMetadataLookup.Run(worktree, arguments, GitCli.Run)
+            : GitCli.RunDirect(worktree, arguments);
         if (result.Succeeded && !result.DrainTimedOut) return result.Output.Trim();
         if (result.ExitCode == 1 && !result.DrainTimedOut) return null;
         throw new InvalidOperationException("Could not read git reference " + reference + ": " + result.Error);
