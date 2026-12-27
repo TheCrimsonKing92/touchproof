@@ -100,6 +100,144 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal void UseBypassSeniority(SoloRepairBypassSeniority seniority) => _bypassSeniority = seniority;
 
+    private Guid _observedPass;
+    private readonly List<Goal> _dueChecks = [];
+    private readonly HashSet<string> _observedRevisions = [];
+    private readonly Dictionary<SoloRepairAttributionPair, SoloRepairAttributionTransitionOutcome> _observedAttributions = [];
+    private readonly Dictionary<GoalId, ConductorHoldOwner> _queuedChecks = [];
+    private bool _checksConsidered;
+
+    // BeginTick owns the snapshot even on drain and census failure. Admission can later
+    // supply capacity for this same snapshot without observing any new waits.
+    internal IReadOnlyDictionary<GoalId, ConductorHoldOwner> ObserveDue(Guid pass, ConductorAutonomyPolicy? policy = null,
+        bool acceptanceWidthFull = false, Func<Goal, GateReadyCandidateRevisionPair?>? readWaitRevisions = null,
+        Func<Goal, ConductorAutonomyPolicy, GoalLifecycleState, bool>? canPrepare = null,
+        IReadOnlySet<GoalId>? eligibleGoalIds = null)
+    {
+        if (pass == Guid.Empty) throw new ArgumentOutOfRangeException(nameof(pass));
+        lock (_dueChecks)
+        {
+            if (_observedPass != pass)
+            {
+                _dueChecks.Clear();
+                _observedRevisions.Clear();
+                _observedAttributions.Clear();
+                _queuedChecks.Clear();
+                _checksConsidered = false;
+                var revisions = SoloBaselineRepairTransitions.OpenRevisionGoals(_store);
+                var attributions = SoloBaselineRepairTransitions.OpenAttributions(_store);
+                _observedPass = pass;
+                foreach (var id in revisions)
+                    ObserveSafely(id, () => ObserveRevision(id, pass, readWaitRevisions ?? readCurrentRevisions));
+                foreach (var wait in attributions)
+                    ObserveSafely(wait.Pair.Goal, () => ObserveStoredAttribution(wait, pass));
+            }
+
+            if (policy is null || !acceptanceWidthFull || _checksConsidered) return _queuedChecks;
+            _checksConsidered = true;
+            foreach (var goal in _dueChecks.DistinctBy(item => item.Id))
+            {
+                if (eligibleGoalIds?.Contains(goal.Id) == false) continue;
+                ObserveSafely(goal.Id.Value, () =>
+                {
+                    if (goal.Status is not (GoalStatus.AcceptanceFailed or GoalStatus.Verified or GoalStatus.Verifying))
+                        return;
+                    var state = GoalLifecycle.ResolveState(goal, getFacts(goal));
+                    if (!SoloRepairTickObservation.IsSoloRepairState(state) ||
+                        canPrepare?.Invoke(goal, policy, state) == false || HasLiveRechecks(goal))
+                        return;
+                    if (CountLiveCheckAttempts() >= policy.MaxConcurrentSoloRepairChecks)
+                        _queuedChecks[goal.Id] = ConductorHoldOwner.AcceptanceQueue;
+                    else
+                        TryAdvanceOnPass(goal, goal.Id.Value[..8], policy, pass, readCurrentRevisions);
+                });
+            }
+            return _queuedChecks;
+        }
+    }
+
+    private static void ObserveSafely(string goal, Action observe)
+    {
+        try { observe(); }
+        catch (Exception error) when (error is not (OperationCanceledException or ProviderCliTestHostLaunchException))
+        {
+            ConductorBatchLoop.EmitProgress($"Solo repair observation for {goal} deferred until next tick: {error.Message}");
+        }
+    }
+
+    private void ObserveRevision(string id, Guid pass, Func<Goal, GateReadyCandidateRevisionPair?> readRevisions)
+    {
+        var goal = FindRepairGoal(new GoalId(id));
+        if (goal is null) return;
+        if (goal.Status is GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded)
+        {
+            SoloBaselineRepairTransitions.Apply(_store, new SoloRepairRevisionWaitEvent.Withdrawn(
+                id, pass, goal.Status.ToString(), (clock ?? TimeProvider.System).GetUtcNow().UtcTicks));
+            return;
+        }
+
+        var current = readRevisions(goal);
+        var missing = SoloRepairMissingRevisions.None;
+        if (current?.BranchRevision is null) missing |= SoloRepairMissingRevisions.Candidate;
+        if (current?.MainRevision is null) missing |= SoloRepairMissingRevisions.Integration;
+        if (missing == SoloRepairMissingRevisions.None)
+        {
+            SoloBaselineRepairTransitions.Apply(_store, new SoloRepairRevisionWaitEvent.Resolved(id, pass));
+            _dueChecks.Add(goal);
+        }
+        else
+        {
+            // Without a complete pair every focused retirement needs rechecking.
+            var (active, focusedRetired) = _store.ReadRepairCandidates(id);
+            if (active.Count == 0 && focusedRetired.Count == 0 &&
+                !CurrentIntroduced(_store, goal, _store.ReadFindings(id, introduced: true),
+                    current?.BranchRevision, current?.MainRevision).Any(finding => finding.Reason is not null))
+                return;
+            SoloBaselineRepairTransitions.Apply(_store, new SoloRepairRevisionWaitEvent.MissingObserved(id, pass, missing));
+        }
+        _observedRevisions.Add(id);
+    }
+
+    private void ObserveStoredAttribution(SoloBaselineRepairTransitions.OpenAttribution wait, Guid pass)
+    {
+        var pair = wait.Pair;
+        var goal = FindRepairGoal(new GoalId(pair.Goal));
+        if (goal is null) return;
+        var time = clock ?? TimeProvider.System;
+        if (goal.Status is GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded)
+        {
+            SoloBaselineRepairTransitions.Apply(_store,
+                new SoloRepairAttributionEvent.Withdrawn(pair, pass, goal.Status.ToString()), time);
+            return;
+        }
+
+        var finding = _store.ReadFindings(pair.Goal).Concat(_store.ReadFindings(pair.Goal, introduced: true))
+            .FirstOrDefault(item => SoloBaselineRepairStore.AttributionFindingKey(item) == pair.FindingKey);
+        SoloRepairAttributionRequest? request = null;
+        if (finding?.Request is not null && wait.RequestKey is not null)
+        {
+            foreach (var (key, allowPass) in SoloBaselineRepairStore.AttributionRequests(
+                pair.Goal, finding, pair.Candidate, pair.Main))
+            {
+                if (wait.RequestKey != key) continue;
+                request = new(key, SoloBaselineRepairStore.FocusedProofIdentity(key, finding, pair.Candidate,
+                    pair.Main, true, allowPass), finding.Candidate != pair.Candidate || finding.Main != pair.Main ||
+                    finding.OperatorAttributionPair is not null);
+                break;
+            }
+        }
+
+        var (detail, proof) = wait.ReadEvidence();
+        SoloRepairAttributionEvent observation = wait.Unresolved
+            ? new SoloRepairAttributionEvent.Unresolved(pair, pass, detail, request, proof)
+            : new SoloRepairAttributionEvent.WaitObserved(pair, pass, detail, request);
+        var result = SoloBaselineRepairTransitions.Apply(_store, observation, time);
+        _observedAttributions[pair] = result;
+        if (result.State == SoloRepairAttributionState.AttributionWaiting && result.Reconciled is null &&
+            finding?.Request is not null && !finding.HasConflictingProofs)
+            _dueChecks.Add(goal);
+    }
+
     internal ConductorAdvanceResult? TryAdvanceOnPass(
         Goal goal, string prefix, ConductorAutonomyPolicy policy, Guid? pass,
         Func<Goal, GateReadyCandidateRevisionPair?>? revisionReader, AcceptanceVerificationSummary? completion = null) =>
@@ -488,7 +626,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             SoloRepairHold(goal, prefix, policy, reason, detail, ScopeReason(), revisions: current);
 
         revisionWaitEscalated = false;
-        if (pass is { } tick)
+        if (pass is { } tick && (tick != _observedPass || !_observedRevisions.Contains(goal.Id.Value)))
         {
             var missingRevisions = SoloRepairMissingRevisions.None;
             if (current?.BranchRevision is null) missingRevisions |= SoloRepairMissingRevisions.Candidate;
@@ -923,6 +1061,10 @@ internal sealed class SoloBaselineRepairCoordinator(
     {
         if (observation.Tick == Guid.Empty)
             return SoloBaselineRepairTransitions.ReadAttribution(_store, observation.Pair);
+
+        if (observation.Tick == _observedPass && observation is SoloRepairAttributionEvent.WaitObserved &&
+            _observedAttributions.TryGetValue(observation.Pair, out var observed))
+            return observed;
 
         var outcome = SoloBaselineRepairTransitions.Apply(_store,
             new SoloRepairAttributionEvent.CurrentPairObserved(observation), clock ?? TimeProvider.System,
@@ -1659,7 +1801,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         return null;
     }
 
-    private GateReadyCandidateRevisionPair? ReadCurrentRevisionObservation(Goal goal)
+    internal GateReadyCandidateRevisionPair? ReadCurrentRevisionObservation(Goal goal)
     {
         // The revision wait records which refs could be read, even when it cannot proceed.
         var (branch, main) = SoloRepairInProcessRevisionReader.ReadGoalRevisions(
@@ -1668,6 +1810,58 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     internal SoloRepairOwningPass OwningPass { get; } = new();
+}
+
+internal static class SoloRepairTickObservation
+{
+    internal static bool IsSoloRepairState(GoalLifecycleState state) =>
+        state is GoalLifecycleState.AcceptanceFailed or GoalLifecycleState.Verified or GoalLifecycleState.Verifying;
+
+    internal static ConductorAdvanceResult? EnvironmentEntryHold(this ConductorDriver driver, Goal goal,
+        ConductorAutonomyPolicy policy, GoalLifecycleState state) =>
+        goal.CurrentHold?.State == EnvironmentHold.State
+            ? driver.EnvironmentGate?.Check(goal, policy, state, state is GoalLifecycleState.Verifying or GoalLifecycleState.Verified)
+            : null;
+
+    internal static ConductorAdvanceResult? PlannerEntryHold(this ConductorDriver driver, Goal goal, GoalLifecycleState state, ConductorAutonomyPolicy policy)
+    {
+        var hold = driver.PlannerReadiness.GetHold(goal, state);
+        if (hold is null) return null;
+        var reason = hold.AmendmentRevisionPending is not null
+            ? PlannerBriefAmendmentRevisionPendingHold.State
+            : PlannerOperatorEvidenceConsistencyHold.State;
+        return new(goal.Id.Value, goal.Id.Value[..8], policy.Name, hold with
+        {
+            Decision = hold.Decision ?? new("planner-readiness", "Hold", 1, reason, hold.Reason,
+                [new PolicyDecisionFact("identity", hold.StableIdentity ?? goal.Id.Value)])
+        });
+    }
+
+    private static bool CanPrepareDueRepair(this ConductorDriver driver, Goal goal, ConductorAutonomyPolicy policy,
+        GoalLifecycleState state) =>
+        driver.DispatchEntryHold(goal, state, policy) is null &&
+        driver.PlannerEntryHold(goal, state, policy) is null && driver.EnvironmentEntryHold(goal, policy, state) is null;
+
+    internal static IReadOnlyDictionary<GoalId, ConductorHoldOwner> ObserveDueSoloRepairWaits(
+        this ConductorDriver driver, ConductorAutonomyPolicy? policy = null,
+        bool acceptanceWidthFull = false, IReadOnlySet<GoalId>? eligibleGoalIds = null)
+    {
+        if (driver._soloBaselineRepair is { } repair && repair.OwningPass.ForTick(true, driver._conductorTick) is { } pass)
+        {
+            try
+            {
+                // A complete-pair lookup loses the surviving ref when only one revision is missing.
+                return repair.ObserveDue(pass, policy, acceptanceWidthFull,
+                    driver.CohortAttributionRevisionReader ?? repair.ReadCurrentRevisionObservation, driver.CanPrepareDueRepair,
+                    eligibleGoalIds);
+            }
+            catch (Exception error) when (error is IOException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException)
+            {
+                ConductorBatchLoop.EmitProgress($"Solo repair wait enumeration failed: {error.Message}");
+            }
+        }
+        return new Dictionary<GoalId, ConductorHoldOwner>();
+    }
 }
 
 internal sealed class SoloRepairOwningPass

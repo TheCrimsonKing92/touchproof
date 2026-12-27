@@ -65,13 +65,31 @@ internal static class SoloBaselineRepairTransitions
         var currentPair = observation as SoloRepairAttributionEvent.CurrentPairObserved;
         observation = currentPair?.Evidence ?? observation;
         var observationId = SoloBaselineRepairStore.Digest(JsonSerializer.SerializeToUtf8Bytes(observation, observation.GetType()));
-        if (row?.State is SoloRepairAttributionState.AttributionAccepted or SoloRepairAttributionState.AttributionEscalated)
+        if (row?.State is SoloRepairAttributionState.AttributionAccepted or SoloRepairAttributionState.AttributionEscalated
+            or SoloRepairAttributionState.Withdrawn)
         {
             var replay = row.LastTick == tick && row.ObservationId == observationId;
-            if (currentPair is not null) SupersedeOtherAttributions(transaction, pair);
+            if (currentPair is not null && row.State != SoloRepairAttributionState.Withdrawn) SupersedeOtherAttributions(transaction, pair);
             return new(replay ? SoloRepairCheckTransitionKind.Replayed : SoloRepairCheckTransitionKind.Rejected,
                 row.State, row.Disposition, row.FirstWaitAt,
                 replay ? SoloRepairAttributionRejection.None : SoloRepairAttributionRejection.AlreadyTerminal);
+        }
+
+        // The admission walk may classify proof later in this pass. Its waiting
+        // observations cannot refresh the stored evidence or re-evaluate the deadline.
+        if (currentPair is not null && row?.LastTick == tick &&
+            observation is SoloRepairAttributionEvent.WaitObserved or SoloRepairAttributionEvent.Unresolved &&
+            row.ObservationId == observationId)
+            return new(SoloRepairCheckTransitionKind.Replayed, row.State, row.Disposition, row.FirstWaitAt);
+
+        if (observation is SoloRepairAttributionEvent.Withdrawn withdrawal)
+        {
+            if (row?.State is not (SoloRepairAttributionState.AttributionWaiting or SoloRepairAttributionState.ProofUnresolved))
+                return new(SoloRepairCheckTransitionKind.Replayed, row?.State ?? SoloRepairAttributionState.Absent);
+            var reason = $"Withdrawn: parent goal {pair.Goal} is {withdrawal.ParentStatus}.";
+            WriteAttribution(transaction, pair, tick, now, row.FirstWaitAt, SoloRepairAttributionState.Withdrawn,
+                observationId, row.RequestKey, row.Evidence, reason);
+            return new(SoloRepairCheckTransitionKind.Applied, SoloRepairAttributionState.Withdrawn, reason, row.FirstWaitAt);
         }
 
         if (observation is SoloRepairAttributionEvent.Accepted accepted && !Qualifies(accepted) ||
@@ -500,6 +518,48 @@ internal static class SoloBaselineRepairTransitions
     private sealed record AttributionRow(SoloRepairAttributionState State, long FirstWaitAt, string LastTick, string ObservationId,
         string? RequestKey, string Evidence, string? Disposition, long? OriginalFirstWaitAt);
 
+    internal static IReadOnlyList<string> OpenRevisionGoals(SoloBaselineRepairStore store)
+    {
+        using var db = store.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT goal FROM solo_repair_revision_wait WHERE state = 'AwaitingCurrentRevisions'
+            """);
+        using var reader = command.ExecuteReader();
+        var goals = new List<string>();
+        while (reader.Read()) goals.Add(reader.GetString(0));
+        return goals;
+    }
+
+    internal sealed record OpenAttribution(SoloRepairAttributionPair Pair, bool Unresolved, string Evidence, string? RequestKey)
+    {
+        // Decode inside the coordinator's per-wait fault boundary.
+        internal (string Detail, SoloAcceptanceArtifact? Proof) ReadEvidence()
+        {
+            var evidence = JsonSerializer.Deserialize<AttributionEvidence>(Evidence)
+                ?? throw new JsonException("Missing attribution evidence.");
+            return (evidence.Detail, evidence.Proof);
+        }
+    }
+
+    internal static IReadOnlyList<OpenAttribution> OpenAttributions(SoloBaselineRepairStore store)
+    {
+        using var db = store.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT goal, finding_key, candidate, main, state, evidence, request_key
+            FROM solo_repair_attribution_wait WHERE state IN ('AttributionWaiting', 'ProofUnresolved')
+            ORDER BY first_wait_at_utc_ticks, goal, finding_key
+            """);
+        using var reader = command.ExecuteReader();
+        var waits = new List<OpenAttribution>();
+        while (reader.Read())
+        {
+            waits.Add(new(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)),
+                reader.GetString(4) == nameof(SoloRepairAttributionState.ProofUnresolved),
+                reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6)));
+        }
+        return waits;
+    }
+
     internal static SoloRepairRevisionWaitTransitionOutcome Apply(
         SoloBaselineRepairStore store, SoloRepairRevisionWaitEvent waitEvent)
     {
@@ -526,6 +586,21 @@ internal static class SoloBaselineRepairTransitions
         var state = row?.State ?? SoloRepairRevisionWaitState.Absent;
         var missing = row?.Missing ?? SoloRepairMissingRevisions.None;
         var ticks = row?.Ticks ?? [];
+
+        if (waitEvent is SoloRepairRevisionWaitEvent.Withdrawn withdrawal)
+        {
+            if (state != SoloRepairRevisionWaitState.AwaitingCurrentRevisions)
+                return new(SoloRepairCheckTransitionKind.Replayed, state, ticks.Length, missing);
+            Write(transaction, """
+                UPDATE solo_repair_revision_wait SET state = 'Withdrawn', disposition_detail = $detail,
+                    disposition_at_utc_ticks = $now WHERE goal = $key
+                """, waitEvent.Goal, ("$detail", $"Withdrawn: parent goal {waitEvent.Goal} is {withdrawal.ParentStatus}."),
+                ("$now", withdrawal.AtUtcTicks));
+            return new(SoloRepairCheckTransitionKind.Applied, SoloRepairRevisionWaitState.Withdrawn, ticks.Length, missing);
+        }
+        if (state == SoloRepairRevisionWaitState.Withdrawn)
+            return new(SoloRepairCheckTransitionKind.Rejected, state, ticks.Length, missing,
+                SoloRepairRevisionWaitRejection.AlreadyWithdrawn);
 
         if (waitEvent is SoloRepairRevisionWaitEvent.MissingObserved observation)
         {

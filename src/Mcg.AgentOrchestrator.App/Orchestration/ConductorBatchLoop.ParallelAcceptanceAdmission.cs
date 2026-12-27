@@ -390,13 +390,9 @@ internal sealed partial class ConductorBatchLoop
         ConductorAcceptanceCapacity.HoldCohortMembers(orderedEligible, results, driver, policy, tick, changedGoalLines.Add);
 
     private void AdmitSoloAcceptance(
-        ParallelAcceptanceBatchState state,
-        AgentOrchestratorKernel kernel,
-        ConductorDriver driver,
-        ConductorAutonomyPolicy policy,
-        int tick,
-        List<string> changedGoalLines,
-        HashSet<GoalId> changedGoalIds,
+        ParallelAcceptanceBatchState state, AgentOrchestratorKernel kernel,
+        ConductorDriver driver, ConductorAutonomyPolicy policy, int tick,
+        List<string> changedGoalLines, HashSet<GoalId> changedGoalIds,
         Func<bool> suppressNewAcceptanceAdmission,
         bool drainAdmissionOnly)
     {
@@ -405,6 +401,9 @@ internal sealed partial class ConductorBatchLoop
             PassedPairReservation.FinishTick(tick, changedGoalLines);
             return;
         }
+        var queued = !drainAdmissionOnly && !DecideLiveAcceptanceAdmission(state.AcceptanceCensus, state.ConfiguredAcceptanceWidth).IsAdmitted
+            ? driver.ObserveDueSoloRepairWaits(policy, acceptanceWidthFull: true,
+                eligibleGoalIds: state.OrderedEligible.Select(goal => goal.Id).ToHashSet()) : null;
         var reservation = PassedPairReservation.BeginSoloAdmission(driver, kernel, state.ConfiguredAcceptanceWidth, tick, changedGoalLines);
         var oldestWaiter = state.OldestWaiterObservation.Waiter;
         var oldestServedThisTick = false;
@@ -418,6 +417,12 @@ internal sealed partial class ConductorBatchLoop
             if (suppressNewAcceptanceAdmission()) break;
             try
             {
+            if (queued is not null && queued.TryGetValue(goal.Id, out var owner))
+            {
+                state.Results.TryAdd(goal.Id.Value, new(ParallelAcceptanceHeld(goal, policy,
+                    "Waiting for a focused Solo repair check permit.", owner), null));
+                continue;
+            }
             if (ResolveBeforeSoloAdmission(state, reservation, goal, driver, policy, tick, changedGoalLines, changedGoalIds, drainAdmissionOnly)) continue;
             var soloAdmission = ActivationAdmissionProbeScope.RecordSolo(goal.Id, EvaluateSoloAcceptanceAdmissibility(
                 kernel, driver, goal, policy, state.AcceptanceCensus, state.ConfiguredAcceptanceWidth,
@@ -442,15 +447,10 @@ internal sealed partial class ConductorBatchLoop
                 continue;
             }
             var stalledOldestBypass = soloAdmission.StalledOldestBypass;
-            var documentationExclusionAdmission = ConductorDocumentationExclusionAdmission.Describe(
-                candidate,
-                state.ActiveCandidates,
-                tick);
+            var documentationExclusionAdmission = ConductorDocumentationExclusionAdmission.Describe(candidate, state.ActiveCandidates, tick);
             if (drainAdmissionOnly && suppressNewAcceptanceAdmission()) break;
             var decision = driver.ParallelAcceptanceAttemptCoordinator.Evaluate(
-                candidate,
-                policy,
-                driver.RunParallelLandingAcceptance);
+                candidate, policy, driver.RunParallelLandingAcceptance);
             reservation.ConsumeIfAdmitted(goal, decision);
             // Terminal outcomes need the normal goal walk and its policy checkpoints.
             if (drainAdmissionOnly && decision.Attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Running)

@@ -186,6 +186,156 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
         Assert.DoesNotContain("Revision wait, intake", section);
     }
 
+    [Fact]
+    public void Eleven_due_revision_waits_count_once_and_second_entry_point_replays()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (driver, store) = OpenDriver(fixture);
+        var goals = Enumerable.Range(1, 11).Select(i => fixture.Kernel.CreateGoal($"Waiting sibling {i}")).ToArray();
+        foreach (var goal in goals)
+        {
+            store.Retain(goal.Id.Value, [SoloRepairReplayTests.Finding()]);
+            Observe(store, Guid.NewGuid(), Missing.Integration, goal.Id.Value);
+        }
+        driver.BeginTick(fixture.Kernel, 1);
+        var before = goals.Select(goal => RevisionRow(store, goal.Id.Value)).ToArray();
+        Assert.All(before, row => Assert.Equal(2, row.Count));
+        driver.ObserveDueSoloRepairWaits(Policy);
+        Assert.Equal(before, goals.Select(goal => RevisionRow(store, goal.Id.Value)).ToArray());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Missing_revision_counts_focused_retirements_and_skips_stale_introduced_findings(bool focused)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (driver, store) = OpenDriver(fixture);
+        var id = fixture.Goal.Id.Value;
+        var finding = SoloRepairReplayTests.Finding() with
+        {
+            Inherited = false,
+            Reason = focused ? "capture unavailable" : null
+        };
+        store.Retain(id, [finding]);
+        if (focused) Assert.True(store.Retire(id, finding, "focused-pass", focusedCheck: true));
+        Observe(store, Guid.NewGuid(), Missing.Integration, id);
+
+        driver.BeginTick(fixture.Kernel, 1);
+        Assert.Equal(focused ? 2 : 1, RevisionRow(store, id).Count);
+    }
+
+    [Theory]
+    [InlineData("width-full")]
+    [InlineData("scope-unavailable")]
+    [InlineData("draining")]
+    [InlineData("census-failed")]
+    public void Due_revision_wait_ages_without_admission_and_escalates_after_restart(string exclusion)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var attempts = Path.Combine(fixture.Root, "attempts");
+        var (driver, store) = OpenDriver(fixture, new ConductorParallelAcceptanceAttemptCoordinator(
+            attempts, TrunkBranchName.Default, runInline: true));
+        var goal = fixture.Goal;
+        if (exclusion == "census-failed")
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(attempts, goal.Id.Value));
+            File.WriteAllText(Path.Combine(directory.FullName, "corrupt.attempt.json"), "{");
+        }
+        store.Retain(goal.Id.Value, [SoloRepairReplayTests.Finding()]);
+        Observe(store, Guid.NewGuid(), Missing.Integration, goal.Id.Value);
+        for (var tick = 2; tick <= 9; tick++)
+        {
+            driver.BeginTick(fixture.Kernel, tick);
+            if (exclusion == "width-full") driver.ObserveDueSoloRepairWaits(Policy, acceptanceWidthFull: true);
+            if (exclusion == "scope-unavailable") driver.ReconcileSoloRepairOnPass(goal, goal.Id.Value[..8], Policy);
+            if (exclusion is "draining" or "census-failed")
+            {
+                var lines = new List<string>();
+                var ledger = new ConductorTickStepLedger(() => TimeSpan.Zero, _ => { });
+                using var pass = new ConductorTickPassLifecycle(tick, ledger, _ => { });
+                var draining = exclusion == "draining";
+                if (draining) pass.EnterDrain();
+                void Admit() => Assert.Empty(new ConductorBatchLoop().RunParallelAcceptanceBatch(
+                    [], [], new HashSet<GoalId>(), new HashSet<GoalId>(), fixture.Kernel, driver,
+                    Policy with { AcceptanceWidth = 1 }, [], [], tick, lines, [], () => false, pass,
+                    drainAdmissionOnly: draining));
+                if (draining) pass.RunDrainAdmission(Admit);
+                else Admit();
+                Assert.Equal(!draining, lines.Any(line => line.Contains("reason=acceptance-capacity-state-unavailable")));
+            }
+            Assert.Equal(tick, RevisionRow(store, goal.Id.Value).Count);
+            Assert.Null(SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(store, goal.Id.Value));
+        }
+        var (restarted, reopened) = OpenDriver(fixture);
+        restarted.BeginTick(fixture.Kernel, 10);
+        Assert.Equal(10, RevisionRow(reopened, goal.Id.Value).Count);
+        Assert.Equal(Missing.Integration, SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(reopened, goal.Id.Value));
+    }
+
+    [Theory]
+    [InlineData(GoalStatus.Completed)]
+    [InlineData(GoalStatus.Cancelled)]
+    [InlineData(GoalStatus.Superseded)]
+    public void Terminal_parent_withdraws_revision_wait_and_replay_is_unchanged(GoalStatus status)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (driver, store) = OpenDriver(fixture);
+        var id = fixture.Goal.Id.Value;
+        for (var i = 0; i < 9; i++) Observe(store, Guid.NewGuid(), Missing.Integration, id);
+        fixture.Goal.SetStatus(status);
+        driver.BeginTick(fixture.Kernel, 1);
+        var row = RevisionRow(store, id);
+        Assert.Equal(nameof(WaitState.Withdrawn), row.State);
+        Assert.Equal(9, row.Count);
+        Assert.Contains(status.ToString(), row.Detail);
+        Assert.NotNull(row.At);
+        driver.BeginTick(fixture.Kernel, 1);
+        driver.BeginTick(fixture.Kernel, 2);
+        Assert.Equal(WaitState.Withdrawn, Observe(store, Guid.NewGuid(), Missing.Integration, id).State);
+        Assert.Equal(row, RevisionRow(store, id));
+    }
+
+    [Fact]
+    public void M3_documents_observe_due_withdrawn_exit_and_acceptance_queue_owner()
+    {
+        var doc = File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(), "docs", "gate-admission-state-machines.md"));
+        var section = doc[doc.IndexOf("## M3.", StringComparison.Ordinal)..doc.IndexOf("## M4.", StringComparison.Ordinal)];
+        var rows = section.Split('\n');
+        Assert.Contains(rows, row => row.Contains("SoloBaselineRepairCoordinator.ObserveDue") &&
+            row.Contains("once per owning pass identity") && row.Contains("AcceptanceQueue"));
+        foreach (var prefix in new[] { "| AwaitingCurrentRevisions |", "| AttributionWaiting or ProofUnresolved |" })
+            Assert.Contains(rows, row => row.StartsWith(prefix, StringComparison.Ordinal) &&
+                row.Contains("Completed, Cancelled or Superseded") && row.Contains("| Withdrawn |"));
+    }
+
+    private static (ConductorDriver Driver, SoloBaselineRepairStore Store) OpenDriver(
+        SoloAttributedFailureRouteFixture fixture, ConductorParallelAcceptanceAttemptCoordinator? attempts = null)
+    {
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var driver = new ConductorDriver(fixture.Kernel, workspace, new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root),
+            AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), runAcceptanceAttemptsInCurrentProcess: true,
+            parallelAcceptanceAttemptCoordinator: attempts)
+        {
+            CohortAttributionRevisionReader = _ => new(fixture.Context.CandidateSha, null)
+        };
+        return (driver, new(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName)));
+    }
+
+    private static (string State, long MissingRoles, string Ticks, int Count, string? Detail, long? At)
+        RevisionRow(SoloBaselineRepairStore store, string id)
+    {
+        using var db = store.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT state, missing, counted_ticks, json_array_length(counted_ticks), disposition_detail, disposition_at_utc_ticks
+            FROM solo_repair_revision_wait WHERE goal = $goal
+            """, ("$goal", id));
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        return (reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.GetInt32(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetInt64(5));
+    }
+
     private static SoloRepairRevisionWaitTransitionOutcome Observe(SoloBaselineRepairStore store, Guid tick,
         Missing missing, string goal = GoalKey) =>
         SoloBaselineRepairTransitions.Apply(store, new SoloRepairRevisionWaitEvent.MissingObserved(goal, tick, missing));

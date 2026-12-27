@@ -190,6 +190,9 @@ internal sealed class SoloBaselineRepairStore
             ("generation", "ALTER TABLE solo_repair_dependency ADD COLUMN generation INTEGER"),
             ("disposition_detail", "ALTER TABLE solo_repair_dependency ADD COLUMN disposition_detail TEXT"),
             ("disposition_at_utc_ticks", "ALTER TABLE solo_repair_dependency ADD COLUMN disposition_at_utc_ticks INTEGER"));
+        AddBindingColumns(command, "SELECT name FROM pragma_table_info('solo_repair_revision_wait')",
+            ("disposition_detail", "ALTER TABLE solo_repair_revision_wait ADD COLUMN disposition_detail TEXT"),
+            ("disposition_at_utc_ticks", "ALTER TABLE solo_repair_revision_wait ADD COLUMN disposition_at_utc_ticks INTEGER"));
         AddBindingColumns(command, "SELECT name FROM pragma_table_info('solo_repair_attribution_wait')",
             ("resolution", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution TEXT"),
             ("resolution_explanation", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_explanation TEXT"),
