@@ -5,8 +5,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 // Parallel-safe: each test owns its temporary checkout.
 public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
 {
-    private const string ResolverSource = "src/Mcg.AgentOrchestrator.App/Orchestration/MergeTrainOwnChangeIdentityResolver.cs";
-    private const string WorkspaceSource = "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/Workspace.cs";
+    private const string ResolverSource = "src/Mcg.AgentOrchestrator.App/Orchestration/LandingExecutor.MergeTrains.cs";
+    private const string WorkspaceSource = "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalWorktrees.MergeTrains.cs";
     private const string OutsideSource = "src/Mcg.AgentOrchestrator.App/Program.cs";
     private const string SiblingSource = "src/Mcg.AgentOrchestrator.App/OrchestrationTools/Tool.cs";
     private const string TestDirectory = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests";
@@ -17,7 +17,7 @@ public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
     public AcceptanceHeavyFixtureBaselineSelectionTests()
     {
         Write("src/Mcg.AgentOrchestrator.App/Mcg.AgentOrchestrator.App.csproj", """<Project Sdk="Microsoft.NET.Sdk" />""");
-        Write(ResolverSource, "namespace FixtureApp; public class MergeTrainOwnChangeIdentityResolver { }");
+        Write(ResolverSource, "namespace FixtureApp; public class LandingExecutor { }");
         Write(WorkspaceSource, "namespace FixtureInfrastructure; public class Workspace { }");
         Write(OutsideSource, "namespace FixtureApp; public class Program { }");
         Write(SiblingSource, "namespace FixtureApp; public class Tool { }");
@@ -46,7 +46,7 @@ public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
     [Theory]
     [InlineData(ResolverSource)]
     [InlineData(WorkspaceSource)]
-    [InlineData(@".\SRC\Mcg.AgentOrchestrator.App\.\Orchestration\MergeTrainOwnChangeIdentityResolver.cs")]
+    [InlineData(@".\SRC\Mcg.AgentOrchestrator.App\.\Orchestration\LandingExecutor.MergeTrains.cs")]
     public void QualifyingSourceAddsAllBaselineMembers(string changedPath)
     {
         var input = AcceptanceImpactSelectionReader.ReadLive(_checkout.FullName, [changedPath]);
@@ -73,6 +73,8 @@ public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
     [InlineData(TestDirectory + "/" + UnrelatedTest + ".cs")]
     [InlineData("docs/guide.md")]
     [InlineData(OutsideSource)]
+    [InlineData("src/Mcg.AgentOrchestrator.App/Orchestration/MergeTrainOwnChangeIdentityResolver.cs")]
+    [InlineData("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/Workspace.cs")]
     [InlineData(SiblingSource)]
     [InlineData("src/Mcg.AgentOrchestrator.App/Orchestration/obj/Generated.cs")]
     public void IneligibleChangesAddNoBaselineMembers(string changedPath)

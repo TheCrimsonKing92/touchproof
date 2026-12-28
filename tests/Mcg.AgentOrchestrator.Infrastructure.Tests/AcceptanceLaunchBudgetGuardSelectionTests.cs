@@ -5,7 +5,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 // Parallel-safe: each test owns its temporary checkout.
 public sealed class AcceptanceLaunchBudgetGuardSelectionTests : IDisposable
 {
-    private const string ShippingSource = "src/Widget/Widget.cs";
+    private const string ShippingSource = "src/Mcg.AgentOrchestrator.App/Orchestration/MultiRepositoryLandingRepair.cs";
     private const string TestDirectory = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests";
     private const string UnrelatedTest = "WidgetTests";
     private const string LandingRepairGuard = nameof(MultiRepositoryLandingRepairLaunchBudgetTests);
@@ -21,12 +21,13 @@ public sealed class AcceptanceLaunchBudgetGuardSelectionTests : IDisposable
 
     public AcceptanceLaunchBudgetGuardSelectionTests()
     {
-        Write("src/Widget/Widget.csproj", """<Project Sdk="Microsoft.NET.Sdk" />""");
-        Write(ShippingSource, "namespace Widget; public class Widget { }");
+        Write("src/Mcg.AgentOrchestrator.App/Mcg.AgentOrchestrator.App.csproj", """<Project Sdk="Microsoft.NET.Sdk" />""");
+        Write("src/Widget/Widget.cs", "namespace Widget; public class Widget { }");
+        Write(ShippingSource, "namespace FixtureApp; public class MultiRepositoryLandingRepair { }");
         Write(TestDirectory + "/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <ItemGroup>
-                <ProjectReference Include="../../src/Widget/Widget.csproj" />
+                <ProjectReference Include="../../src/Mcg.AgentOrchestrator.App/Mcg.AgentOrchestrator.App.csproj" />
               </ItemGroup>
             </Project>
             """);
@@ -46,20 +47,22 @@ public sealed class AcceptanceLaunchBudgetGuardSelectionTests : IDisposable
 
     [Theory]
     [InlineData(ShippingSource)]
-    [InlineData(@".\SRC\Widget\.\Module.fs")]
-    public void ShippingSourceChangeAddsEveryLaunchBudgetGuard(string changedPath)
+    [InlineData(@".\SRC\Mcg.AgentOrchestrator.App\.\Orchestration\MultiRepositoryLandingRepair.cs")]
+    public void LandingRepairChangeAddsOnlyLandingRepairGuard(string changedPath)
     {
         var input = AcceptanceImpactSelectionReader.ReadLive(_checkout.FullName, [changedPath]);
 
-        Assert.All(GuardNames, name => Assert.Contains(name, input.GuardClasses));
+        Assert.Contains(LandingRepairGuard, input.GuardClasses);
+        Assert.All(GuardNames.Skip(1), name => Assert.DoesNotContain(name, input.GuardClasses));
     }
 
     [Theory]
     [InlineData(TestDirectory + "/" + UnrelatedTest + ".cs")]
     [InlineData("docs/guide.md")]
+    [InlineData("src/Widget/Widget.cs")]
     [InlineData("src/Widget/obj/Generated.fs")]
     [InlineData("src/Widget/Widget.csproj")]
-    public void TestOrDocumentationOnlyChangesAddNoLaunchBudgetGuard(string changedPath)
+    public void UnrelatedChangesAddNoLaunchBudgetGuard(string changedPath)
     {
         var input = AcceptanceImpactSelectionReader.ReadLive(_checkout.FullName, [changedPath]);
 
