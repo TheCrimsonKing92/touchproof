@@ -454,7 +454,7 @@ internal sealed partial class OperatorIntentCoordinator
                             amendmentDisposition: PlannerBriefAmendmentDisposition.Accept, scopeGrantEdit: Edit);
                     }
                     else if (!PlannerBriefAmendmentAnswer.TryApplyScopeOnlyAnswer(kernel, goal, request, payload.Text, intent.Id,
-                            effectiveGrants[0], () => Edit, isDecisionReplay: false,
+                            effectiveGrants[0], () => CombineScopeEdits(edits), isDecisionReplay: false,
                             validatedAdditions: candidate.Paths.Select(path => path.RequestedPath).ToArray()))
                         throw new InvalidOperationException("not-scope-only");
                 }
@@ -593,7 +593,12 @@ internal sealed partial class OperatorIntentCoordinator
             return;
 
         var path = PlannerBriefAmendmentBriefEditor.NormalizeScopePath(grant.Path);
-        var uncovered = listed.Except([path], PlannerBriefAmendmentBriefEditor.ScopePathComparer).ToArray();
+        var covered = PlannerScopeGrantRecordCheck.ReadDeclaredPaths(goal.AuthoritativeBrief.Text)
+            .ToHashSet(PlannerBriefAmendmentBriefEditor.ScopePathComparer);
+        covered.Add(path);
+        var uncovered = listed.Where(candidate => !covered.Contains(candidate)).ToArray();
+        if (uncovered.Length == 0)
+            return;
         throw new InvalidOperationException(
             $"grant-listed-incomplete: The single grant leaves these listed Scope additions uncovered: " +
             $"{PlannerBriefAmendmentBriefEditor.DescribePaths(uncovered)}. Use --grant-all-listed --grant-purpose <text>.");
@@ -650,6 +655,11 @@ internal sealed partial class OperatorIntentCoordinator
         var edits = PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(amendment)!
             .Select(path => BriefScopeGrantEditor.PrepareEdit(goal, new OperatorScopeGrant(path, allListed.Purpose, IsNew: false), checkout))
             .ToArray();
+        return CombineScopeEdits(edits);
+    }
+
+    private static OperatorScopeGrantBriefEdit CombineScopeEdits(OperatorScopeGrantBriefEdit[] edits)
+    {
         return brief =>
         {
             var revised = brief;

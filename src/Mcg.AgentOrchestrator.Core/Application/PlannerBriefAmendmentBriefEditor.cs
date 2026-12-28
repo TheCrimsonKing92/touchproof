@@ -29,7 +29,7 @@ internal static class PlannerBriefAmendmentBriefEditor
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
-    internal static (string Text, string? Reason) Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment,
+    internal static (string? Text, string? Reason) Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment,
         OperatorScopeGrantBriefEdit? scopeGrantEdit, IReadOnlyList<GoalBriefVersion> briefHistory)
     {
         if (amendment.Kind is not (PlannerBriefAmendmentKind.CriterionReplacement or PlannerBriefAmendmentKind.ScopeGrant))
@@ -52,6 +52,11 @@ internal static class PlannerBriefAmendmentBriefEditor
             AcceptanceCriteriaParser.FindDeclaredSection(brief.Text) is not { } section)
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 $"Amendment criterion {index} is outside the brief's {expected.Length} declared criteria.");
+
+        if (GetScopeOnlyAdditions(amendment) is { Length: > 0 } listed &&
+            listed.All(path => path.Length > 0) &&
+            PlannerScopeGrantRecordCheck.ReadDeclaredPaths(brief.Text).ToHashSet(ScopePathComparer).IsSupersetOf(listed))
+            return (null, null);
 
         if (grant is not null)
         {
@@ -378,6 +383,8 @@ internal static class PlannerBriefAmendmentAnswer
 
         var (text, reason) = PlannerBriefAmendmentBriefEditor.Apply(
             goal.AuthoritativeBrief, request.Amendment!, scopeGrantEdit, goal.BriefVersions);
+        if (text is null)
+            return;
         try
         {
             kernel.ReviseGoalBrief(goal.Id, text, reason ?? note);
@@ -434,7 +441,11 @@ internal static class PlannerBriefAmendmentAnswer
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 "The declared acceptance criteria changed since the previous grant for this amendment.");
 
-        var summary = ScopeGrantSummary(validatedAdditions is null ? [.. granted, listedPath] : listed, listed);
+        var covered = PlannerScopeGrantRecordCheck.ReadDeclaredPaths(brief.Text).ToHashSet(comparer);
+        covered.Add(listedPath);
+        // Keep legacy partial-grant history in grant order until the whole list is covered.
+        var summary = ScopeGrantSummary(validatedAdditions is not null || covered.IsSupersetOf(listed)
+            ? listed : [.. granted, listedPath], listed);
         var intentMarker = ScopeGrantIntentMarker(intentId);
         var intentReason = bindBriefToIntent ? $"; answer intent {intentId}" : string.Empty;
         var reason = $"{ScopeGrantReasonPrefix(request.Id)}{grant.Purpose?.Trim()}{intentReason}; {summary}";
