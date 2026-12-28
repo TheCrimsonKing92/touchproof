@@ -60,14 +60,36 @@ internal sealed class GoalTimelineStore(JsonSerializerOptions options)
         read.Parameters.AddWithValue("$id", goal.Id);
         if (await read.ExecuteScalarAsync(token) is not string text) return (goal, goal.Timeline);
         using var document = JsonDocument.Parse(text);
-        var stored = await ReadAsync(connection, goal.Id, document.RootElement, token);
-        var existing = stored.Select(item => item.Deserialize<ProgressEventSnapshot>(options)!).ToArray();
-        // A snapshot can correct historical timestamps without appending any entries.
-        // Match the entire ordered history before accepting this as a rewrite.
-        if (goal.AcknowledgeTimeline is null && existing.Length == goal.Timeline.Count &&
-            existing.Where((entry, index) => entry.OccurredAt != goal.Timeline[index].OccurredAt).Any() &&
-            existing.Select(Identity).SequenceEqual(goal.Timeline.Select(Identity)))
+        // A replacement of equal or shorter length has no appended suffix.
+        // Let the writer prove or repair the layout without hydrating damaged rows.
+        if (goal.AcknowledgeTimeline is null &&
+            document.RootElement.TryGetProperty(MarkerProperty, out var marker) &&
+            marker.ValueKind == JsonValueKind.Number && marker.TryGetInt32(out var count) &&
+            count >= goal.Timeline.Count)
             return (goal, []);
+
+        ProgressEventSnapshot[] existing;
+        try
+        {
+            var stored = await ReadAsync(connection, goal.Id, document.RootElement, token);
+            existing = stored.Select(item => item.Deserialize<ProgressEventSnapshot>(options)!).ToArray();
+        }
+        catch (InvalidDataException)
+        {
+            // WriteAsync can repair an unreadable layout. Only the live batch proves
+            // which entries are new when the stored history cannot be trusted.
+            return (goal, goal.CapturedPendingTimeline?.Select(Goal.SnapshotProgressEvent).ToArray() ?? []);
+        }
+
+        // Snapshot replacements own their history, including truncation and timestamp
+        // normalization. Only a matching prefix establishes an appended suffix.
+        if (goal.AcknowledgeTimeline is null)
+        {
+            if (existing.Length >= goal.Timeline.Count ||
+                !existing.Select(Key).SequenceEqual(goal.Timeline.Take(existing.Length).Select(Key)))
+                return (goal, []);
+            return (goal, goal.Timeline.Skip(existing.Length).ToArray());
+        }
 
         var counts = existing.GroupBy(Key).ToDictionary(group => group.Key, group => group.Count());
         var added = new List<ProgressEventSnapshot>();
@@ -86,9 +108,6 @@ internal sealed class GoalTimelineStore(JsonSerializerOptions options)
 
         static (string?, ProgressKind, DateTimeOffset, string) Key(ProgressEventSnapshot entry) =>
             (entry.TaskId, entry.Kind, entry.OccurredAt, entry.Message);
-
-        static (string?, ProgressKind, string) Identity(ProgressEventSnapshot entry) =>
-            (entry.TaskId, entry.Kind, entry.Message);
     }
 
     // The caller owns the write transaction. Never create the table here: absence means inline.
