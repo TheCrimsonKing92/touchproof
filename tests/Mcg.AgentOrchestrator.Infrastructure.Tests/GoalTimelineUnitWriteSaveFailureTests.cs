@@ -6,6 +6,26 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class GoalTimelineUnitWriteSaveFailureTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectedCheckpointDropsPendingEvent(bool includeHumanInputs)
+    {
+        using var fixture = new GoalTaskHistoryTestFixture();
+        var (kernel, goal) = ConductorBatchLoopTestsShared.SimpleGoal();
+        await fixture.Repository.SaveAsync(kernel);
+        var stored = (await fixture.Repository.LoadGoalAsync(goal.Id))!;
+        kernel.RecordGoalPolicyDecision(goal.Id, "rejected checkpoint");
+        var rejected = StateLogEntry.FromProgressEvent(Assert.Single(goal.PendingTimeline));
+
+        Assert.True(CliGoalCheckpointRebaser.Apply(kernel, new GoalSnapshotSaveResult(
+            stored.Id, GoalSnapshotSaveDisposition.Skipped, stored, "conflict", includeHumanInputs ? [] : null)));
+
+        var rebased = kernel.GetGoal(goal.Id);
+        Assert.DoesNotContain(rejected, rebased.Timeline.Select(StateLogEntry.FromProgressEvent));
+        Assert.Empty(rebased.PendingTimeline);
+    }
+
     [Fact]
     public async Task MergedSavePublishesEarlierPendingEntryOnce()
     {

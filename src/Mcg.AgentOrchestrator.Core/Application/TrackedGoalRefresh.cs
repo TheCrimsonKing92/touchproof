@@ -29,13 +29,6 @@ internal sealed class TrackedGoalRefresh
         return true;
     }
 
-    internal void RebaseTerminalWrite(GoalSnapshot stored, Goal previous)
-    {
-        var goal = Goal.FromSnapshot(stored with { CapturedPendingTimeline = null });
-        goal.CarryPendingFrom(previous);
-        StageTerminalWrite(stored, goal);
-    }
-
     private void StageTerminalWrite(GoalSnapshot stored, Goal goal)
     {
         if (goal.PendingTimeline.Count == 0)
