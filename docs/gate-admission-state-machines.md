@@ -337,6 +337,29 @@ The binding is the receipt ID, train identity and attribution source. PrefixRunn
 | Receipt TRX, failed-lane coverage and attempt-bound lane rerun evidence | Final-run selection uses explicit rerun artifacts where available. Legacy ambiguity is recorded on the input. | Existing gate evidence writers |
 | Receipt `hung-lane` artifacts | Attribution input to Inconclusive and Unavailable. The stopped invocation's bounded stdout tail, last heartbeat and test identities or typed unavailable reasons survive a passing rerun and gate cleanup. | `MergeTrainAcceptanceStore` retains the content-bound artifacts for `MergeTrainAttributionTransitions.Apply` |
 
+## M9. Selection dispositions
+
+**Instance.** One planned selector and one snapshot of evidence scoped to it. Identities form case-sensitive ordinal sets. The selector is opaque.
+
+**Initial state.** Unclassified. On receipt of evidence, the first matching row wins.
+
+**Terminal states.** All eight dispositions below are terminal for this selector. A rerun supplies a new snapshot.
+
+The sole owning writer is `src/Mcg.AgentOrchestrator.Core/Application/SelectionDispositionReducer.cs`. It returns a disposition using only the supplied facts. Consumer routing belongs to subsequent slices.
+
+| Precedence | From | Event and guard | To | Owning writer and effect | Terminality |
+| --- | --- | --- | --- | --- | --- |
+| 0 | Unclassified | Missing evidence or identity collection, blank or null selector or identity | AmbiguousOrMissingResults | `SelectionDispositionReducer.Reduce` rejects malformed evidence. | Terminal |
+| 1 | Unclassified | Compiler or build diagnostic marker, except when failures are empty and there is a skipped identity or a discovered identity outside execution | CompilerDiagnostic | `SelectionDispositionReducer.Reduce` reports the diagnostic even before discovery. | Terminal |
+| 2 | Unclassified | Infrastructure failure marker | InfrastructureFailure | `SelectionDispositionReducer.Reduce` attributes the run to infrastructure. | Terminal |
+| 3 | Unclassified | A failing identity also executed | ExecutedFailure | `SelectionDispositionReducer.Reduce` recognizes a real failure even with partial results. | Terminal |
+| 4 | Unclassified | Discovery, execution, failures and skips are all empty, regardless of expectations | ZeroMatch | `SelectionDispositionReducer.Reduce` records no match. | Terminal |
+| 5 | Unclassified | Unsupported failure, empty expectations, execution without result files, or an expected identity neither executed nor skipped | AmbiguousOrMissingResults | `SelectionDispositionReducer.Reduce` reports insufficient coverage. | Terminal |
+| 6 | Unclassified | Gate-only execution marker | GateOnlyExecution | `SelectionDispositionReducer.Reduce` preserves gate attribution. | Terminal |
+| 7 | Unclassified | All-skipped marker and at least one expected member skipped without execution, with all others executed or skipped | ProvenStaticSkip | `SelectionDispositionReducer.Reduce` recognizes the proven skips alongside any passes. | Terminal |
+| 8 | Unclassified | Every expected identity executed and none failed | ExecutedPass | `SelectionDispositionReducer.Reduce` confirms complete passing execution. | Terminal |
+| 9 | Unclassified | Remaining evidence includes an unexecuted expected skip without corroboration | AmbiguousOrMissingResults | `SelectionDispositionReducer.Reduce` withholds a pass. | Terminal |
+
 ## Gaps
 
 1. **96061fbd, M1 Released with a persisted Passed receipt.** The tick limit releases the in-memory hold, but the stored pass has no invalidation writer. Restart also loses the release latch. Apply the [M1 durable invalidation on release](#m1-merge-train-receipts-and-holds) within one tick.
