@@ -112,7 +112,10 @@ internal static class LandingExecutorGitFixture
         var (kernel, goal) = CreateVerifiedGoal(repo);
         var goalBranch = GoalWorktrees.BranchName(goal.Id);
         if (setupTemplate is not null && fileName == "src/delivery.txt")
-            setupTemplate.AddLandingCandidate(repo, goal.Id);
+        {
+            var key = setupTemplate.AddLandingCandidate(repo, goal.Id);
+            RegisteredWorktreeSnapshot.TryInstallLanding(repo, goal.Id, key);
+        }
         else
         {
             try

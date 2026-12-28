@@ -50,15 +50,21 @@ internal sealed class AdditiveConflictGitFixture : GoalWorktreeTestBase, IDispos
             }
             var writeInProcess = inProcessSetup && attributes is null;
             var identity = new FixtureRepositoryWriter.Identity("Worktree Tests", "tests@example.com", DateTimeOffset.Now);
-            // An add/add fixture intentionally has no file at the base commit.
-            if (writeInProcess)
-                new FixtureRepositoryWriter(Repository).CommitFiles(basePaths, "Fixture base", identity, allowEmpty: true);
-            else
+            void CommitBase(string root)
             {
+                // An add/add fixture intentionally has no file at the base commit.
+                if (writeInProcess)
+                {
+                    new FixtureRepositoryWriter(root).CommitFiles(basePaths, "Fixture base", identity, allowEmpty: true);
+                    return;
+                }
                 if (basePaths.Count > 0)
-                    RunGit(Repository, ["add", "-f", "--", .. basePaths]);
-                RunGit(Repository, "commit", "--allow-empty", "-m", "Fixture base");
+                    RunGit(root, ["add", "-f", "--", .. basePaths]);
+                RunGit(root, "commit", "--allow-empty", "-m", "Fixture base");
             }
+            if (attributes is not null || bom || lineEnding != "\n" ||
+                !RegisteredWorktreeSnapshot.TryInstallBase(Repository, GoalId, basePaths, writeInProcess, CommitBase))
+                CommitBase(Repository);
             Worktree = GoalWorktrees.Ensure(Repository, GoalId);
             var paths = files.Select(file => file.Path).ToArray();
             foreach (var file in files) Write(Worktree, file.Path, file.Goal);

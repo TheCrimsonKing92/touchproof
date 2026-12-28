@@ -44,6 +44,8 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
     private readonly object _gate = new();
     private readonly Func<DateTimeOffset> _now = utcNow ?? CreateElapsedClock();
     private readonly Dictionary<GoalId, Pending> _pending = [];
+    // A goal can hold again after fallback or take removes its capture.
+    private readonly Dictionary<GoalId, Transitions.HoldTiming> _holds = [];
     internal Values? TryTake(Request request) => TryTake(request, out _, out _);
 
     internal Values? TryTake(Request request, out Guid pendingRequestKey) => TryTake(request, out pendingRequestKey, out _);
@@ -59,7 +61,8 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             _pending.TryGetValue(goalId, out var pending);
             var sameInputs = pending is not null && pending.Key.ComputeInputs == request.Key.ComputeInputs;
             var fingerprint = sameInputs ? pending!.State.Fingerprint! : Transitions.Fingerprint(request.Key.ComputeInputs);
-            var decision = Transitions.Apply(pending?.State ?? new(),
+            var state = pending?.State ?? new Transitions.State(Hold: _holds.TryGetValue(goalId, out var timing) ? timing : null);
+            var decision = Transitions.Apply(state,
                 new Transitions.ObserveCapture(fingerprint, !sameInputs, sameInputs && pending!.Capture.IsCompleted), now);
             switch (decision.Effect)
             {
@@ -90,7 +93,10 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             hold = Transitions.Apply(decision.State, new Transitions.ObservePendingHold(pending.Capture.IsCompleted), now);
             pendingRequestKey = pending.EntryKey;
             if (decision.Result == Transitions.Result.Applied || hold.Result == Transitions.Result.Applied)
+            {
                 _pending[goalId] = pending with { State = hold.State };
+                _holds[goalId] = hold.State.Hold!.Value;
+            }
             return null;
         }
     }
@@ -124,6 +130,7 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
     {
         lock (_gate)
         {
+            _holds.Remove(goalId);
             if (!_pending.Remove(goalId, out var pending))
                 return;
 
