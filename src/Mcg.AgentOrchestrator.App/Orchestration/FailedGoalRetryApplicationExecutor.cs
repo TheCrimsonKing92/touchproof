@@ -15,14 +15,8 @@ internal static class FailedGoalRetryApplicationExecutor
         Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, TaskRetryCauseReceipt, TaskSpec>? retryTaskWithCauseReceipt = null)
     {
         var message = decision.Reason;
-        var recovery = decision.Action == FailedGoalRecoveryAction.CriterionRetry &&
-            decision.DiscriminatingEvidence == "real-worker-or-command-failure" &&
-            decision.RetryCause == RetryCause.ContractClarification &&
-            decision.Identity.TaskId == targetTaskId && decision.Identity.GoalId == goalId &&
-            !string.IsNullOrEmpty(decision.Identity.AttemptIdentity);
-        if (recovery)
-            message += $"\nconductor_recovery_retry attempt={decision.Identity.AttemptIdentity}";
-
+        var recovery = UnchangedCandidateRule.IsRecoveryRetry(goalId, targetTaskId, decision);
+        var applyingRetry = false;
         try
         {
             if (!string.IsNullOrWhiteSpace(decision.WarningMessage))
@@ -33,25 +27,25 @@ internal static class FailedGoalRetryApplicationExecutor
             var cause = decision.RetryCause ?? throw new InvalidOperationException(
                 $"Recovery action {decision.Action} must carry a typed retry cause.");
             TaskSpec retried;
+            applyingRetry = true;
             if (decision.RetryCauseReceipt is { } receipt && retryTaskWithCauseReceipt is not null)
                 retried = retryTaskWithCauseReceipt(goalId, targetTaskId, message, decision.RoundKind, cause, receipt);
             else
                 retried = retryTask(goalId, targetTaskId, message, decision.RoundKind, cause);
 
-            if (!recovery || retried.RequiredRole != AgentRole.Developer ||
-                retried.VerificationHistory.LastOrDefault() is not { AssignedScopeComplete: false, CandidateIdentity: not null } verdict)
-                return null;
-            if (retried.Id != targetTaskId || retried.Status is not (WorkTaskStatus.Pending or WorkTaskStatus.Assigned) ||
-                retried.PendingRetryCause != cause || retried.LatestRetryAt is null || retried.LastDispatch is not null)
+            applyingRetry = false;
+            if (recovery && retried.RequiredRole == AgentRole.Developer &&
+                retried.VerificationHistory.LastOrDefault() is { AssignedScopeComplete: false, CandidateIdentity: not null } &&
+                (retried.Id != targetTaskId || retried.Status is not (WorkTaskStatus.Pending or WorkTaskStatus.Assigned) ||
+                 retried.PendingRetryCause != cause || retried.LatestRetryAt is null || retried.LastDispatch is not null))
                 return "unchanged-candidate-recovery-retry-not-issued: retry admission failed";
-            recordTaskNote(goalId, targetTaskId, UnchangedCandidateRule.RecoveryMarker(retried, verdict));
         }
         catch (Exception ex) when (recovery && ex is InvalidOperationException or ArgumentException or KeyNotFoundException)
         {
             return $"unchanged-candidate-recovery-retry-not-issued: {ex.Message}";
         }
         catch (InvalidOperationException ex) when (
-            decision.Reason.StartsWith("ACTIONABLE_CANDIDATE_RED", StringComparison.Ordinal) &&
+            applyingRetry && decision.Reason.StartsWith("ACTIONABLE_CANDIDATE_RED", StringComparison.Ordinal) &&
             ex.Message.Contains("running process", StringComparison.OrdinalIgnoreCase))
         {
             return ex.Message;

@@ -54,10 +54,23 @@ public static class UnchangedCandidateRule
         .OrderByDescending(pair => pair.verification.CompletedAt)
         .FirstOrDefault();
 
-    public static string RecoveryMarker(TaskSpec task, TaskVerificationRecord verdict) =>
-        $"conductor_recovery_retry task={task.Id.Value} round={task.VerificationHistory.Count} " +
-        $"verification={verdict.CompletedAt.UtcTicks} dispatch={verdict.DispatchStartedAt?.UtcTicks} " +
-        $"identity={verdict.CandidateIdentity?.Canonical} cause={RetryCause.ContractClarification}";
+    public static bool IsRecoveryRetry(GoalId goalId, TaskId targetTaskId, FailedGoalRecoveryDecision decision) =>
+        decision.Action == FailedGoalRecoveryAction.CriterionRetry &&
+        decision.DiscriminatingEvidence == "real-worker-or-command-failure" &&
+        decision.RetryCause == RetryCause.ContractClarification &&
+        decision.Identity.TaskId == targetTaskId && decision.Identity.GoalId == goalId &&
+        !string.IsNullOrEmpty(decision.Identity.AttemptIdentity);
+
+    public static PolicyDecisionRecord RecoveryReceipt(TaskSpec task, TaskVerificationRecord verdict) =>
+        new("developer-recovery-retry", nameof(FailedGoalRecoveryAction.CriterionRetry), 1,
+            nameof(RetryCause.ContractClarification), "Developer criterion retry issued",
+            [
+                new("task", task.Id.Value),
+                new("round", task.VerificationHistory.Count.ToString()),
+                new("verification", verdict.CompletedAt.UtcTicks.ToString()),
+                new("dispatch", verdict.DispatchStartedAt?.UtcTicks.ToString() ?? ""),
+                new("candidate", verdict.CandidateIdentity!.Canonical)
+            ]);
 
     public static UnchangedCandidateFacts? RecoveryFacts(Goal goal, TaskSpec task, CandidateIdentity current)
     {
@@ -73,17 +86,29 @@ public static class UnchangedCandidateRule
             UnchangedCandidateVerdict.Derive(goal, task, verdict) != "revision-requested")
             return null;
 
-        var verificationAttempt = $"verification:{verdict.CompletedAt.UtcTicks}:{verdict.ChildProcessId?.ToString() ?? "none"}";
-        var events = goal.Timeline.Where(evt => evt.TaskId == task.Id).Reverse();
-        var retry = events.FirstOrDefault(evt => evt.Kind == ProgressKind.TaskRetried);
-        if (retry is null || retry.OccurredAt != retryAt || retryAt < verdict.CompletedAt ||
-            !(retry.Message.EndsWith("\nconductor_recovery_retry attempt=" + verificationAttempt, StringComparison.Ordinal) ||
-              verdict.DispatchStartedAt is { } start && verdict.ChildProcessId is { } pid &&
-              retry.Message.EndsWith($"\nconductor_recovery_retry attempt=process:{pid}:{start.UtcTicks}", StringComparison.Ordinal)) ||
-            !events.TakeWhile(evt => evt != retry).Any(evt => evt.Kind == ProgressKind.TaskNote &&
-                evt.Message == RecoveryMarker(task, verdict)))
-            return null;
+        var expected = RecoveryReceipt(task, verdict);
+        var issued = false;
+        foreach (var entry in goal.Timeline.Reverse())
+        {
+            if (entry.TaskId == task.Id && entry.Kind == ProgressKind.TaskRetried)
+            {
+                if (!issued || entry.OccurredAt != retryAt || retryAt < verdict.CompletedAt)
+                    return null;
+                return RecoveryDecisionFacts(goal, task, current, verdict);
+            }
 
+            if (entry.Kind == ProgressKind.GoalPolicyDecision && entry.TickOutcome?.Decision is { } receipt &&
+                receipt.Stage == expected.Stage && receipt.Action == expected.Action &&
+                receipt.DiscriminatingEvidence == expected.DiscriminatingEvidence &&
+                receipt.Facts.SequenceEqual(expected.Facts))
+                issued = true;
+        }
+        return null;
+    }
+
+    private static UnchangedCandidateFacts RecoveryDecisionFacts(Goal goal, TaskSpec task, CandidateIdentity current,
+        TaskVerificationRecord verdict)
+    {
         var hold = new UnchangedCandidateHoldReason(task.RequiredRole, task.Id, verdict.CompletedAt,
             "revision-requested", current);
         return UnchangedCandidateFacts.From(goal.Id, hold) with

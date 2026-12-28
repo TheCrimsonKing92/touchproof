@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed class FailedGoalRecoveryRetryIssuer(
     Action<GoalId> ResetUnchangedCandidateHold,
     Action<Goal, GoalLifecycleState, string> RecordEscalation,
-    Func<string, string, ConductorAutonomyPolicy, ConductorAdvanceOutcome, ConductorAdvanceResult> MakeResult)
+    Func<string, string, ConductorAutonomyPolicy, ConductorAdvanceOutcome, ConductorAdvanceResult> MakeResult,
+    AgentOrchestratorKernel? recordingKernel)
 {
     internal ConductorAdvanceResult? CheckApplication(Goal goal, string goalPrefix, ConductorAutonomyPolicy policy,
         GoalLifecycleState state, FailedGoalRecoveryDecision decision, TaskId targetTaskId,
@@ -24,6 +25,27 @@ internal sealed class FailedGoalRecoveryRetryIssuer(
                     "revision-requested", candidate);
                 return EscalateRecoveryRetry(goal, goalPrefix, policy, state, UnchangedCandidateFacts.From(goal.Id, hold), conflictMessage);
             }
+        }
+        if (application.Applied && application.Conflict is null &&
+            UnchangedCandidateRule.IsRecoveryRetry(goal.Id, targetTaskId, decision) &&
+            goal.FindTask(targetTaskId) is { RequiredRole: AgentRole.Developer } task &&
+            task.VerificationHistory.LastOrDefault() is { AssignedScopeComplete: false, CandidateIdentity: { } identity } prior)
+        {
+            var attempt = decision.Identity.AttemptIdentity;
+            var matchesVerification = attempt == $"verification:{prior.CompletedAt.UtcTicks}:{prior.ChildProcessId?.ToString() ?? "none"}";
+            var matchesProcess = prior.DispatchStartedAt is { } start && prior.ChildProcessId is { } pid &&
+                attempt == $"process:{pid}:{start.UtcTicks}";
+            if (recordingKernel is null || !(matchesVerification || matchesProcess))
+            {
+                var hold = new UnchangedCandidateHoldReason(task.RequiredRole, task.Id, prior.CompletedAt,
+                    "revision-requested", identity);
+                return EscalateRecoveryRetry(goal, goalPrefix, policy, state,
+                    UnchangedCandidateFacts.From(goal.Id, hold),
+                    recordingKernel is null ? "decision-record-unavailable" : "attempt-mismatch");
+            }
+            var receipt = UnchangedCandidateRule.RecoveryReceipt(task, prior);
+            recordingKernel.RecordGoalPolicyDecision(goal.Id, receipt.Reason,
+                new ConductorTickOutcomePayload("Executed", state.ToString(), null, receipt));
         }
         return null;
     }

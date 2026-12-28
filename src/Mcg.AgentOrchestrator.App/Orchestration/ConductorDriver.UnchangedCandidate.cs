@@ -123,7 +123,7 @@ internal sealed partial class ConductorDriver
     }
 
     private FailedGoalRecoveryRetryIssuer RecoveryRetryIssuer =>
-        new(ResetUnchangedCandidateHold, RecordEscalation, MakeResult);
+        new(ResetUnchangedCandidateHold, RecordEscalation, MakeResult, _unchangedCandidateReinstatementKernel ?? _cohortKernel ?? _conductorTickKernel);
 
     private void TryRecordCandidateIdentityFailure(GoalId goalId, AgentRole role, string failure)
     {

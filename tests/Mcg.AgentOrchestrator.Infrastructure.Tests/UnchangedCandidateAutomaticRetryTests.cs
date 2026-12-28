@@ -69,11 +69,12 @@ public sealed class UnchangedCandidateAutomaticRetryTests
         var scenario = new Scenario();
         var task = scenario.Developer;
         var verdict = Assert.IsType<TaskVerificationRecord>(task.LastVerification);
-        var other = verdict with { CandidateIdentity = new CandidateIdentity("other", "base", "manifest") };
         scenario.Kernel.RetryTaskAutomatically(scenario.Goal.Id, task.Id,
-            "recovery\nconductor_recovery_retry attempt=" + FailedGoalFindingObservation.BuildAttemptIdentity(task),
-            RetryCause.ContractClarification);
-        scenario.Kernel.RecordTaskNote(scenario.Goal.Id, task.Id, UnchangedCandidateRule.RecoveryMarker(task, other));
+            "recovery", RetryCause.ContractClarification);
+        var other = new CandidateIdentity("other", "base", "manifest");
+        var receipt = UnchangedCandidateRule.RecoveryReceipt(task, verdict with { CandidateIdentity = other });
+        scenario.Kernel.RecordGoalPolicyDecision(scenario.Goal.Id, receipt.Reason,
+            new ConductorTickOutcomePayload("Executed", "Failed", null, receipt));
 
         Assert.Null(UnchangedCandidateRule.RecoveryFacts(scenario.Goal, task, scenario.Identity));
         Assert.NotNull(UnchangedCandidateRule.Evaluate(scenario.Goal, task, scenario.Identity));
