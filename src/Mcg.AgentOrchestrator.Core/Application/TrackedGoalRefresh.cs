@@ -25,9 +25,23 @@ internal sealed class TrackedGoalRefresh
             return false;
 
         // Keep the persisted terminal state as the merge baseline until the checkpoint commits.
-        if (goal.PendingTimeline.Count > 0)
-            _terminalWrites[goal.Id] = (stored, goal.ToSnapshot(includeDeferredRows: false));
+        StageTerminalWrite(stored, goal);
         return true;
+    }
+
+    internal void RebaseTerminalWrite(GoalSnapshot stored, Goal previous)
+    {
+        var goal = Goal.FromSnapshot(stored with { CapturedPendingTimeline = null });
+        goal.CarryPendingFrom(previous);
+        StageTerminalWrite(stored, goal);
+    }
+
+    private void StageTerminalWrite(GoalSnapshot stored, Goal goal)
+    {
+        if (goal.PendingTimeline.Count == 0)
+            _terminalWrites.Remove(goal.Id);
+        else
+            _terminalWrites[goal.Id] = (stored, goal.ToSnapshot(includeDeferredRows: false));
     }
 
     internal void CompleteTerminalWrite(GoalId id) => _terminalWrites.Remove(id);

@@ -20,16 +20,21 @@ internal static class GoalPolicyDecisionCheckpoint
         Action<string> emitProgress)
     {
         if (checkpointGoalTick is null || goalIds.Count == 0) return true;
+        bool HasPending(GoalId id) => kernel.RefreshState.TerminalWrites.ContainsKey(id) ||
+            kernel.Goals.Any(goal => goal.Id == id && goal.PendingTimeline.Count > 0);
+
         var outcomes = checkpointGoalTick(kernel, goalIds);
         var durable = applyOutcomes(outcomes, goalIds);
         var retry = outcomes.Where(outcome => outcome.IsDurable &&
                 outcome.SaveResult?.Disposition == GoalSnapshotSaveDisposition.Skipped)
             .Select(outcome => new GoalId(outcome.GoalId))
-            .Where(id => kernel.GetGoal(id).PendingTimeline.Count > 0).ToArray();
+            .Where(HasPending).ToArray();
         if (retry.Length == 0) return durable.Count == goalIds.Count;
 
         var retried = applyOutcomes(checkpointGoalTick(kernel, retry), retry);
-        return durable.Count == goalIds.Count && retried.Count == retry.Length &&
-            retry.All(id => kernel.GetGoal(id).PendingTimeline.Count == 0);
+        var pending = retry.Where(HasPending).ToArray();
+        foreach (var id in pending)
+            emitProgress($"Goal {id.Value} still has pending timeline entries after checkpoint retry.");
+        return durable.Count == goalIds.Count && retried.Count == retry.Length && pending.Length == 0;
     }
 }
