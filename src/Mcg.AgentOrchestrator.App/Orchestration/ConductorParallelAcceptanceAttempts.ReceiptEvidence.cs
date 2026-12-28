@@ -234,7 +234,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             HashReplayResult(text) == attempt.ReplayResultFingerprint;
     }
 
-    // Original authority is captured by the execution owner, never reconstructed by a reader.
+    // The terminal writer captures original authority from the published run and the launch metadata.
     private static FindingEvidenceReceipt? CaptureOriginalFocusedReceipt(
         ConductorParallelAcceptanceAttempt attempt, ConductorParallelAcceptanceRunResult run)
     {

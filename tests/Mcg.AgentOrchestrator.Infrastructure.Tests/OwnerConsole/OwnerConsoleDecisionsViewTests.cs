@@ -18,7 +18,7 @@ public sealed class OwnerConsoleDecisionsViewTests
     private const string BaselineFile = "decisions-view-before-frame.txt";
     private const string EscalationLine = "11111111 operator escalation unhandled 42m";
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task MainViewHasNoDecisionsFrameAndBoardGainsItsRows()
     {
         using var scene = new Scene();
@@ -36,7 +36,7 @@ public sealed class OwnerConsoleDecisionsViewTests
         Assert.True(screenRows > beforeRows, $"BOARD body rows went from {beforeRows} to {screenRows}.");
     }
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task HeaderDecisionsSegmentIsPlainAtZeroAndFlaggedAboveZero()
     {
         using var scene = new Scene();
@@ -67,7 +67,7 @@ public sealed class OwnerConsoleDecisionsViewTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task DKeyOpensDecisionsViewAndEscapeRestoresPaneAndBoardSelection()
     {
         using var scene = new Scene();
@@ -128,7 +128,7 @@ public sealed class OwnerConsoleDecisionsViewTests
         Assert.Equal(board, (scene.View.SelectedGoalId, scene.View.BoardPane.Value!.SelectedCell.Y));
     }
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task EscapeFromFilterRestoresDecisionFocusBeforeClosingDecisionsView()
     {
         using var scene = new Scene();
@@ -153,7 +153,7 @@ public sealed class OwnerConsoleDecisionsViewTests
         Assert.Equal(["BOARD", "SELECTED", "ACTIVITY"], scene.VisibleFrameNames());
     }
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task NewDecisionRaisesCountWithoutMovingFocusAndRingsTheSameTiers()
     {
         using var scene = new Scene();
@@ -176,7 +176,7 @@ public sealed class OwnerConsoleDecisionsViewTests
         Assert.Equal(reference.Tiers, scene.Bells.Tiers);
     }
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task EscalationRowFlagsHeaderWithoutMovingFocusOrBoardSelection()
     {
         using var scene = new Scene();
@@ -231,7 +231,7 @@ public sealed class OwnerConsoleDecisionsViewTests
         Assert.Equal(SecondGoal, scene.View.SelectedGoalId);
     }
 
-    [Theory]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData(true, null, "loading...")]
     [InlineData(false, "question failed", "DECISIONS unavailable: question failed")]
     public async Task EscalationRowKeepsInitialQuestionReadStatusVisible(bool loading, string? error, string status)
@@ -253,7 +253,7 @@ public sealed class OwnerConsoleDecisionsViewTests
         Assert.StartsWith("││" + EscalationLine, screen.Lines()[title + 1]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task PastBoundEscalationFramesMatchRecordedAfterFrames()
     {
         using var scene = new Scene();
@@ -290,7 +290,7 @@ public sealed class OwnerConsoleDecisionsViewTests
             "Decisions changes two lines. The header flags the count and the row answers \"which goal and for how long?\".");
     }
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task OpeningAndClosingTheDecisionsViewStartNoSourceReads()
     {
         using var scene = new Scene();
@@ -315,7 +315,7 @@ public sealed class OwnerConsoleDecisionsViewTests
         Assert.Equal(beforeClose, scene.Reads());
     }
 
-    [Fact]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task EveryMainFrameLineBelongsToAPermittedComponent()
     {
         using var scene = new Scene();
@@ -472,12 +472,22 @@ public sealed class OwnerConsoleDecisionsViewTests
         {
             _app = scene.App;
             OwnerConsoleFrameOutputInstaller.RequireFactoryMember(_app.GetType()).SetValue(_app, new ScreenFactory());
-            _app.Init();
-            Assert.NotNull(_app.Driver);
-            Assert.Equal(new Size(Width, Height), _app.Driver.Screen.Size);
-            if (_app.Driver.AnsiStartupGate is { } startup)
-                foreach (var query in startup.PendingQueries.ToArray()) startup.MarkComplete(query);
-            _session = _app.Begin(scene.View.Window) ?? throw new InvalidOperationException("The frame did not start.");
+            // This screen never runs the GUI loop. Keep the preview pump's continuations
+            // on the test runner's context so they can run before the next RunTimers call.
+            var testContext = SynchronizationContext.Current;
+            try
+            {
+                _app.Init();
+                Assert.NotNull(_app.Driver);
+                Assert.Equal(new Size(Width, Height), _app.Driver.Screen.Size);
+                if (_app.Driver.AnsiStartupGate is { } startup)
+                    foreach (var query in startup.PendingQueries.ToArray()) startup.MarkComplete(query);
+                _session = _app.Begin(scene.View.Window) ?? throw new InvalidOperationException("The frame did not start.");
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(testContext);
+            }
         }
 
         internal string[] Lines()

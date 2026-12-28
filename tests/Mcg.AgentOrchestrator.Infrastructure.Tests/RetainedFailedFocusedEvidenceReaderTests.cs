@@ -79,6 +79,51 @@ public sealed class RetainedFailedFocusedEvidenceReaderTests
         Assert.Equal("apparatus-or-timeout", refusal.ToWireValue());
     }
 
+    [Fact]
+    public void ObserverFirstRedCompletion_SameHeadAndRequest_ReusedWithoutRelaunch()
+    {
+        using var harness = new Harness(observeFirst: true);
+        var first = harness.CompleteFirst();
+
+        var decision = harness.Evaluate(harness.Context);
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, decision.Kind);
+        Assert.Equal(first.AttemptId, decision.Attempt.AttemptId);
+        Assert.True(decision.Run?.FocusedEvidence is { Accepted: true, Passed: false });
+        Assert.Equal(first.MetadataPath, Assert.Single(Directory.EnumerateFiles(
+            Path.GetDirectoryName(first.MetadataPath)!, "*.attempt.json")));
+        Assert.Equal(1, harness.Executions);
+    }
+
+    [Fact]
+    public void ObserverFirstRedCompletion_MovedHead_RelaunchesWithNamedRefusal()
+    {
+        using var harness = new Harness(observeFirst: true);
+        var first = harness.CompleteFirst();
+        Assert.NotNull(first.OriginalFocusedReceipt);
+
+        var successor = harness.Evaluate(harness.Context, "branch-2");
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, successor.Kind);
+        Assert.NotEqual(first.AttemptId, successor.Attempt.AttemptId);
+        Assert.Equal("candidate-changed", successor.Attempt.RelaunchProvenance?.ReuseRefusal);
+        harness.Complete(successor.Attempt.GoalId);
+    }
+
+    [Fact]
+    public void ObserverFirstRedCompletion_RetainsFingerprintAndOriginalReceipt()
+    {
+        using var harness = new Harness(observeFirst: true);
+        var first = harness.CompleteFirst();
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Failed, first.Outcome);
+        Assert.False(string.IsNullOrWhiteSpace(first.ReplayResultFingerprint));
+        Assert.NotNull(first.OriginalFocusedReceipt);
+        Assert.True(first.OriginalFocusedReceipt.Accepted);
+        Assert.False(first.OriginalFocusedReceipt.Passed);
+        Assert.Equal(first.BranchHeadSha, first.OriginalFocusedReceipt.CandidateSha);
+    }
+
     private sealed class Harness : IDisposable
     {
         private const string Request = "Infrastructure.Tests: FullyQualifiedName~ExampleTests";
@@ -92,16 +137,33 @@ public sealed class RetainedFailedFocusedEvidenceReaderTests
         internal FocusedEvidenceRunResult Evidence { get; set; }
         internal int Executions { get; private set; }
 
-        internal Harness()
+        private readonly bool _observeFirst;
+        private ConductorParallelAcceptanceAttemptDecision? _observed;
+
+        internal Harness(bool observeFirst = false)
         {
+            _observeFirst = observeFirst;
             Directory.CreateDirectory(_root);
             var goal = new AgentOrchestratorKernel().CreateGoal("Reuse retained red evidence");
             _candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, [], "branch-1", "main-1");
             _coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(_root, "attempts"), TrunkBranchName.Default, isProcessAlive: _ => false,
-                attemptCompletionGateForTests: _completion, acquireStableSlotLease: (_, _) => null);
+                attemptCompletionGateForTests: _completion, acquireStableSlotLease: (_, _) => null,
+                resultPublishedForTests: observeFirst ? ObservePublishedResult : null);
             Evidence = PreReviewFailedTrxEvidence.FailedTrxEvidence(
                 Request, Path.Combine(_root, "result.trx"));
+        }
+
+        private void ObservePublishedResult(ConductorParallelAcceptanceAttempt published)
+        {
+            if (_observed is not null) return;
+            var observer = new ConductorParallelAcceptanceAttemptCoordinator(
+                Path.Combine(_root, "attempts"), TrunkBranchName.Default, isProcessAlive: _ => false,
+                acquireStableSlotLease: (_, _) => null);
+            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running, observer.TryReadLatest(published.GoalId)!.Outcome);
+            Assert.True(File.Exists(published.ResultPath));
+            _observed = observer.ObserveExistingAttempt(published, _candidate);
+            Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, _observed.Kind);
         }
 
         internal ConductorParallelAcceptanceAttempt CompleteFirst()
@@ -109,6 +171,14 @@ public sealed class RetainedFailedFocusedEvidenceReaderTests
             var first = Evaluate(Context);
             Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, first.Kind);
             Complete(first.Attempt.GoalId);
+            if (_observeFirst)
+            {
+                Assert.NotNull(_observed);
+                Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, _observed.Kind);
+                Assert.Equal(first.Attempt.AttemptId, _observed.Attempt.AttemptId);
+                Assert.Contains("terminal outcome ignored because durable attempt is no longer running",
+                    File.ReadAllText(first.Attempt.StderrPath));
+            }
             _coordinator.MarkReconciled(_coordinator.TryReadLatest(first.Attempt.GoalId)!);
             var completed = _coordinator.TryReadLatest(first.Attempt.GoalId)!;
             Assert.NotNull(completed.ReconciledAt);
@@ -116,8 +186,11 @@ public sealed class RetainedFailedFocusedEvidenceReaderTests
             return completed;
         }
 
-        internal ConductorParallelAcceptanceAttemptDecision Evaluate(ConductorFocusedEvidenceRequestContext context) =>
-            _coordinator.EvaluateFocusedEvidence(_candidate, ConductorAutonomyPolicy.Permissive, Request, Run, context);
+        internal ConductorParallelAcceptanceAttemptDecision Evaluate(
+            ConductorFocusedEvidenceRequestContext context, string? branchHead = null) =>
+            _coordinator.EvaluateFocusedEvidence(
+                branchHead is null ? _candidate : _candidate with { BranchHeadSha = branchHead },
+                ConductorAutonomyPolicy.Permissive, Request, Run, context);
 
         internal ConductorParallelAcceptanceAttemptDecision? ReadRetained(
             ConductorParallelAcceptanceAttempt attempt, ConductorFocusedEvidenceRequestContext context,
