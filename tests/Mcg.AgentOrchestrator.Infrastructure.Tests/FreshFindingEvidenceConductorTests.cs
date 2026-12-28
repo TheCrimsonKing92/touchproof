@@ -489,7 +489,12 @@ public sealed class FreshFindingEvidenceConductorTests
     public void UnselectableReviewerContinuationAtDeliveryCapEscalatesNamingGuard()
     {
         using var fixture = new FreshFindingEvidenceFixture(retryReview: false, classReviewRequest: true);
-        var reviewer = fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, _ => null));
+        // A matching reviewed commit would route passing evidence to the historical delivery hold first.
+        var reviewer = fixture.UpdateReviewerSnapshot(snapshot =>
+        {
+            var prior = snapshot.LastVerification! with { ReviewedCommit = "other-commit" };
+            return snapshot with { LastVerification = prior, VerificationHistory = [prior] };
+        });
         var goal = fixture.Goal;
         for (var attempt = 1; attempt <= 2; attempt++)
         {
@@ -506,7 +511,10 @@ public sealed class FreshFindingEvidenceConductorTests
         Assert.True(outcome is ConductorAdvanceOutcome.Escalated, $"Expected delivery cap escalation, got {outcome}");
         var escalation = Assert.IsType<ConductorAdvanceOutcome.Escalated>(outcome);
         Assert.Contains("Finding-evidence delivery retry cap reached", escalation.Reason);
-        Assert.Contains("delivered-context: observed=null; expected=\"present\"", escalation.Reason);
+        Assert.Contains($"reviewed-commit: observed=\"other-commit\"; expected=\"{FreshFindingEvidenceFixture.Candidate}\"", escalation.Reason);
+        var receipt = Assert.Single(fixture.Reviewer.LastVerification!.FindingEvidenceReceipts!);
+        Assert.True(receipt.Passed);
+        Assert.Contains(receipt.ReceiptId, escalation.Reason);
         Assert.Equal(0, fixture.Launches);
         Assert.Empty(fixture.Causes);
         Assert.Equal(2, fixture.Goal.Timeline.Count(item =>
