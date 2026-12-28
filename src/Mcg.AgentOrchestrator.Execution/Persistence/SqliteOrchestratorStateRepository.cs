@@ -2931,6 +2931,11 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             GateTestObligations = MergePlannerGateObligations(stored.GateTestObligations, current.GateTestObligations),
             CriterionEvidenceObligations = obligationMerge.Obligations,
             Timeline = MergeTimeline(baseline.Timeline, stored.Timeline, current.Timeline, preserveTimelineOrder),
+            // A full-load merge can interleave pending entries with stored history.
+            // Keep the live batch so publication counts occurrences across the merge.
+            AcknowledgeTimeline = current.AcknowledgeTimeline,
+            CapturedPendingTimeline = current.CapturedPendingTimeline,
+            RegisterCommittedProjection = current.RegisterCommittedProjection,
             DependsOn = PickStoreOwnedList(baseline.DependsOn, stored.DependsOn, current.DependsOn),
             // Slice-batch ownership is immutable aggregate intake metadata. Operator/store changes win
             // over a stale conductor tick exactly like the other store-owned snapshot fields.

@@ -7,6 +7,34 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class GoalTimelineUnitWriteSaveFailureTests
 {
     [Fact]
+    public async Task MergedSavePublishesEarlierPendingEntryOnce()
+    {
+        using var fixture = new GoalTaskHistoryTestFixture();
+        var (kernel, goal) = ConductorBatchLoopTestsShared.SimpleGoal();
+        await fixture.Repository.SaveAsync(kernel);
+        var baseline = kernel.ExportGoalSnapshot(goal.Id);
+        var concurrent = await fixture.Repository.LoadAsync();
+        var earlier = new ProgressEvent(goal.Id, null, ProgressKind.TaskNote, "earlier pending",
+            goal.Timeline.Max(entry => entry.OccurredAt).AddMinutes(1));
+        var later = earlier with { Message = "later stored", OccurredAt = earlier.OccurredAt.AddMinutes(1) };
+        goal.Append(earlier);
+        concurrent.GetGoal(goal.Id).Append(later);
+        await fixture.Repository.SaveAsync(concurrent);
+
+        var result = Assert.Single(await fixture.Repository.SaveGoalSnapshotsWithMergeAsync(
+            [new GoalSnapshotSaveRequest(baseline, kernel.ExportGoalSnapshot(goal.Id))]));
+        Assert.Equal(GoalSnapshotSaveDisposition.Merged, result.Disposition);
+        Assert.Empty(goal.PendingTimeline);
+        var stored = (await fixture.Repository.LoadAsync()).GetGoal(goal.Id).Timeline
+            .Select(StateLogEntry.FromProgressEvent).ToArray();
+        var pending = StateLogEntry.FromProgressEvent(earlier);
+        Assert.Equal(new[] { pending, StateLogEntry.FromProgressEvent(later) }, stored.TakeLast(2));
+        var logged = GoalTimelineUnitWriteTestSupport.Read(GoalTimelineUnitWriteTestSupport.Writer(fixture), goal.Id);
+        Assert.Single(logged, line => line.Entry == pending);
+        Assert.Empty(StateLogDivergenceComparer.Compare(stored, logged).Items);
+    }
+
+    [Fact]
     public async Task FailedVerificationOnlyCheckpointsProgressPendingBeforeCompletion()
     {
         using var fixture = new OperatorProgressCompletionFixture();
