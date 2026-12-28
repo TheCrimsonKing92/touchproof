@@ -144,6 +144,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         var stopCause = StopCause.LifetimeEnded;
         var exits = new List<int?>();
         WorkerBuildErrors? compilerErrors = null;
+        (string Stdout, string Stderr)? failedLogs = null;
         WorkerBuildRestoreFailureReader.RestoreFailure? restoreFailure = null;
         var buildReceipt = _buildLedger is null ? null : new WorkerBuildReceiptObservation(_buildLedger);
         var publication = WorkerBuildOutputPublication.SkippedCompilerFailed;
@@ -293,8 +294,8 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                         if (exit != 0)
                         {
                             restoreFailure = WorkerBuildRestoreFailureReader.Read(stdoutPath, stderrPath);
-                            if (selection is not null)
-                                compilerErrors = WorkerBuildLogErrorReader.Read([stdoutPath, stderrPath]);
+                            failedLogs = (stdoutPath, stderrPath);
+                            compilerErrors = WorkerBuildLogErrorReader.Read([stdoutPath, stderrPath]);
                         }
                         CheckCurrent();
                         if (exit != 0) { CompleteDecision(StopCause.None); break; }
@@ -624,6 +625,8 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             var diagnostic = compilerErrors is { Total: > 0 }
                 ? result.Diagnostic + Environment.NewLine + compilerErrors.Format(10)
                 : result.Diagnostic;
+            if (failedLogs is { } logs)
+                diagnostic += Environment.NewLine + $"worker build logs: stdout={logs.Stdout}; stderr={logs.Stderr}";
             Complete(result.Outcome, result.CompilerExitCode, diagnostic);
         }
         void Complete(WorkerBuildOutcome outcome, int? exit, string diagnostic, WorkerBuildRestoredEntry? restoredEntry = null)
