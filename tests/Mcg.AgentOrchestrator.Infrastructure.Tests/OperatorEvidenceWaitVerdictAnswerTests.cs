@@ -304,6 +304,32 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
     }
 
     [Fact]
+    public async Task AnswerAfterGatePassOnNewerHeadPrintsRebindBeforeGatedRecordCommand()
+    {
+        using var scenario = new Scenario();
+        var bound = scenario.CurrentObligation;
+        scenario.WriteGate("new-head", FirstGate, candidate: OtherCandidate);
+        Submit(scenario);
+        var directory = scenario.Workspace.OrchestratorDirectory;
+        var coordinator = new OperatorIntentCoordinator(scenario.Intents, goalHeadResolver: _ => OtherCandidate,
+            decisions: CollaborationItemStore.ForDirectory(directory), goalStateVersionResolver: _ => null,
+            orchestratorDirectory: directory);
+
+        Assert.True(coordinator.ExecutePending(scenario.Kernel, scenario.Goal).MutatedGoalState);
+        coordinator.CompletePersisted([scenario.Goal.Id]);
+        var applied = await scenario.SingleIntent();
+
+        Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+        Assert.Equal(bound, scenario.CurrentObligation);
+        var goalId = scenario.Goal.Id.Value;
+        var rebind = $"criterion-evidence-map --goal {goalId} --criterion 2 --version {bound.CriterionVersion} " +
+            $"operator \"{Scope}\" {bound.Id} {OtherCandidate}";
+        var record = $"criterion-evidence-record --goal {goalId} {bound.Id} operator {OtherCandidate} <receipt-id>";
+        Assert.Contains($"`{rebind}`; then Operator record: `{record}", applied.Outcome);
+        Assert.DoesNotContain($"operator {Candidate} <receipt-id>", applied.Outcome);
+    }
+
+    [Fact]
     public async Task AppliedClarificationAnswerDoesNotRecordOperatorEvidence()
     {
         using var scenario = new Scenario(requestKind: HumanWaitKind.SpecClarification);
