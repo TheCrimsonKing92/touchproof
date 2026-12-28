@@ -11,11 +11,29 @@ public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
         if (!OperatingSystem.IsWindows()) return;
 
         using var host = Process.GetCurrentProcess();
-        await CheckInheritance(lowerPriority: true, ProcessPriorityClass.BelowNormal);
-        if (host.PriorityClass == ProcessPriorityClass.Normal)
+        var hostClass = host.PriorityClass;
+        await CheckInheritance(lowerPriority: true, ExpectedLoweredClass(hostClass));
+        await CheckInheritance(lowerPriority: false, hostClass);
+    }
+
+    internal static ProcessPriorityClass ExpectedLoweredClass(ProcessPriorityClass hostClass) =>
+        hostClass == ProcessPriorityClass.Idle ? ProcessPriorityClass.Idle : ProcessPriorityClass.BelowNormal;
+
+    [Theory]
+    [InlineData(ProcessPriorityClass.Normal, ProcessPriorityClass.BelowNormal)]
+    [InlineData(ProcessPriorityClass.AboveNormal, ProcessPriorityClass.BelowNormal)]
+    [InlineData(ProcessPriorityClass.High, ProcessPriorityClass.BelowNormal)]
+    [InlineData(ProcessPriorityClass.BelowNormal, ProcessPriorityClass.BelowNormal)]
+    [InlineData(ProcessPriorityClass.Idle, ProcessPriorityClass.Idle)]
+    public void LoweredLaunchExpectationFollowsHostClass(ProcessPriorityClass hostClass, ProcessPriorityClass expectedClass)
+    {
+        var result = ExpectedLoweredClass(hostClass);
+        if (hostClass == ProcessPriorityClass.Normal)
         {
-            await CheckInheritance(lowerPriority: false, ProcessPriorityClass.Normal);
+            Assert.NotEqual(ProcessPriorityClass.Normal, result);
         }
+
+        Assert.Equal(expectedClass, result);
     }
 
     private static async Task CheckInheritance(bool lowerPriority, ProcessPriorityClass expectedClass)
