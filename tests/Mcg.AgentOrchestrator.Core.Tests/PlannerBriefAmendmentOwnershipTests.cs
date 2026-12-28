@@ -112,12 +112,14 @@ public sealed class PlannerBriefAmendmentOwnershipTests
         var snapshot = kernel.ExportSnapshot();
         var saved = Assert.Single(snapshot.Goals);
         var task = Assert.Single(saved.Tasks);
+        // Restore merges the matching history row into the latest verification.
+        var verification = task.LastVerification! with { PlannerEvidenceBatch = batch };
         var restored = AgentOrchestratorKernel.FromSnapshot(snapshot with
         {
             Goals = [saved with
             {
                 CriterionEvidenceObligations = [],
-                Tasks = [task with { LastVerification = task.LastVerification! with { PlannerEvidenceBatch = batch } }]
+                Tasks = [task with { LastVerification = verification, VerificationHistory = [verification] }]
             }]
         });
         var current = restored.GetGoal(goal.Id);
