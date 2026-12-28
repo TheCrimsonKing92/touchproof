@@ -467,15 +467,18 @@ public sealed class FreshFindingEvidenceConductorTests
     [Fact]
     public void UnselectableReviewerContinuationRoutesOneFreshReviewerRetry()
     {
-        using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
-        var receipt = fixture.Receipt();
-        fixture.Attach(receipt);
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false, classReviewRequest: true);
         var reviewer = fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, _ => null));
+        var prior = reviewer.LastVerification!;
 
-        var result = fixture.Driver().AdvanceOnce(fixture.Goal, ConductorAutonomyPolicy.Permissive);
+        var result = fixture.Driver(request => Assert.Contains(FreshFindingEvidenceFixture.TestClass, request))
+            .AdvanceOnce(fixture.Goal, ConductorAutonomyPolicy.Permissive);
 
         Assert.IsNotType<ConductorAdvanceOutcome.Held>(result.Outcome);
         Assert.Equal(RetryCause.CriterionEvidenceOwnerMismatch, Assert.Single(fixture.Causes));
+        var round = reviewer.VerificationHistory.Single(record => record.CompletedAt == prior.CompletedAt);
+        var receipt = Assert.Single(round.FindingEvidenceReceipts!);
+        Assert.True(receipt.Passed);
         var retry = Assert.Single(fixture.Goal.Timeline.Where(item =>
             item.Kind == ProgressKind.TaskRetried && item.TaskId == reviewer.Id));
         Assert.Contains("delivered-context: observed=null; expected=\"present\"", retry.Message);
@@ -485,29 +488,27 @@ public sealed class FreshFindingEvidenceConductorTests
     [Fact]
     public void UnselectableReviewerContinuationAtDeliveryCapEscalatesNamingGuard()
     {
-        using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
-        var receipt = fixture.Receipt();
-        fixture.Attach(receipt);
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false, classReviewRequest: true);
         var reviewer = fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, _ => null));
         var goal = fixture.Goal;
         for (var attempt = 1; attempt <= 2; attempt++)
         {
             goal.Append(new ProgressEvent(goal.Id, reviewer.Id, ProgressKind.TaskRetried,
                 $"{TaskRetryCauseReceiptLegacyReader.FindingEvidenceOnDemandPrefix} candidate_sha={FreshFindingEvidenceFixture.Candidate}; " +
-                $"finding_ids={FreshFindingEvidenceFixture.FindingId}; receipt_ids={receipt.ReceiptId};",
+                $"finding_ids={FreshFindingEvidenceFixture.FindingId}; receipt_ids=prior-{attempt};",
                 FreshFindingEvidenceFixture.Now.AddMinutes(attempt)));
         }
 
-        var driver = fixture.Driver();
-        var observation = driver.BuildReceiptClosureOrDeliveryRetry(goal, reviewer,
-            FreshFindingEvidenceFixture.Candidate, reviewer.LastVerification!.MergedReviewFindings!, [receipt.ReceiptId],
-            "fresh exact evidence");
-        Assert.Equal(FailedGoalFindingObservationKind.FindingRetryCapReached, observation.Kind);
-        Assert.Contains("delivered-context: observed=null; expected=\"present\"", observation.Evidence);
-
+        var driver = fixture.Driver(request => Assert.Contains(FreshFindingEvidenceFixture.TestClass, request));
         var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
         var escalation = Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
         Assert.Contains("delivered-context", escalation.Reason);
+        var receipt = Assert.Single(reviewer.LastVerification!.FindingEvidenceReceipts!);
+        var observation = driver.BuildReceiptClosureOrDeliveryRetry(goal, reviewer,
+            FreshFindingEvidenceFixture.Candidate, reviewer.LastVerification.MergedReviewFindings!, [receipt.ReceiptId],
+            "fresh exact evidence");
+        Assert.Equal(FailedGoalFindingObservationKind.FindingRetryCapReached, observation.Kind);
+        Assert.Contains("delivered-context: observed=null; expected=\"present\"", observation.Evidence);
         Assert.Empty(fixture.Causes);
         Assert.Equal(0, fixture.Launches);
     }
