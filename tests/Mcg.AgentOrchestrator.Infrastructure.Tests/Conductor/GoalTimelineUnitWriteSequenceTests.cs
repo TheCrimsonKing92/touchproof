@@ -7,6 +7,27 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class GoalTimelineUnitWriteSequenceTests
 {
     [Fact]
+    public void ReloadAfterCheckpointOnlyCarriesLaterAppends()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Reload committed intent");
+        var stored = kernel.ExportSnapshot();
+        var saved = Assert.Single(stored.Goals);
+        Assert.NotEmpty(goal.PendingTimeline);
+        saved.AcknowledgeTimeline?.Invoke();
+
+        kernel.RefreshTrackedGoals(stored);
+        var changed = new HashSet<GoalId>();
+        GoalKernelChange.IncludePendingTimeline(kernel, changed);
+        Assert.Empty(changed);
+
+        kernel.RecordGoalPolicyDecision(goal.Id, "After checkpoint");
+        var later = Assert.Single(kernel.GetGoal(goal.Id).PendingTimeline);
+        kernel.RefreshTrackedGoals(stored);
+        Assert.Same(later, Assert.Single(kernel.GetGoal(goal.Id).PendingTimeline));
+    }
+
+    [Fact]
     public async Task CancelledRefreshCheckpointsPendingTimelineAfterEviction()
     {
         using var fixture = new GoalTaskHistoryTestFixture();

@@ -10,7 +10,11 @@ internal sealed class TrackedGoalRefresh
         if (!tracked.TryGetValue(new GoalId(stored.Id), out var previous))
             return null;
 
-        var goal = Goal.FromSnapshot(stored);
+        // An in-memory store can retain the rollback batch captured before commit.
+        // Only the live goal can have outstanding writes at this reload boundary.
+        var goal = Goal.FromSnapshot(stored.CapturedPendingTimeline is { Count: > 0 }
+            ? stored with { CapturedPendingTimeline = null }
+            : stored);
         goal.CarryPendingFrom(previous);
         return goal;
     }
