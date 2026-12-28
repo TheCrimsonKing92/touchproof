@@ -12,7 +12,7 @@ public sealed class AdditiveConflictGitFixtureLaunchTests
         using var warm = new AdditiveConflictGitFixture();
         using var launches = InfrastructureTestSupport.CountGitProbeLaunches();
         using var fixture = new AdditiveConflictGitFixture();
-        Assert.Equal(6, launches.Count);
+        Assert.Equal(4, launches.Count);
     }
 
     [Xunit.Fact]
@@ -40,7 +40,7 @@ public sealed class AdditiveConflictGitFixtureLaunchTests
         using var warm = new AdditiveConflictGitFixture();
         using var launches = InfrastructureTestSupport.CountGitProbeLaunches();
         using var fixture = new AdditiveConflictGitFixture();
-        Assert.Equal(6, launches.Count);
+        Assert.Equal(4, launches.Count);
         launches.Dispose();
 
         Assert.Equal(fixture.OriginalHead, Git(fixture.Worktree, "rev-parse", "HEAD").Trim());

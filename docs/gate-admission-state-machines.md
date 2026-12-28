@@ -287,7 +287,7 @@ An episode follows one requested attempt. A capture can restart within that epis
 | --- | --- | --- | --- |
 | Requested | The next owning tick sees an eligible request after normal admission checks | CapturePending or Running | `FocusedEvidenceAttemptTransitions.Apply` starts capture preparation or takes available launch inputs. |
 | Requested or CapturePending | The request is replaced or no longer applies | Superseded or Invalidated | `FocusedEvidenceAttemptTransitions.Apply` closes the old episode. |
-| CapturePending | An owning tick sees changed compute inputs before the bound | CapturePending | `FocusedEvidenceAttemptTransitions.Apply` retains the first pending timestamp, increments the restart count, and exposes the new fingerprint. A hold reports age and whether capture is running, restarted, or completed-not-taken. |
+| CapturePending | An owning tick sees changed compute inputs before the bound | CapturePending | `FocusedEvidenceAttemptTransitions.Apply` retains the first pending timestamp, increments the restart count, and exposes the new fingerprint. A hold reports elapsed time since the goal's first hold and whether capture is running, restarted, or completed-not-taken. Reported age never decreases, even if the clock moves backward. |
 | CapturePending | An owning tick can take the completed capture for the current inputs | Running | `FocusedEvidenceAttemptTransitions.Apply` authorizes consumption and launch with the captured deadline. |
 | CapturePending | `PendingBound` is reached at 30 seconds from the first pending `TryTake`, including across capture restarts | Running | `FocusedEvidenceAttemptTransitions.Apply` selects `ComputeDeclaredOnly` and the existing declared maximum for launch. |
 | Running | The attempt publishes a result before the timeout disposition wins | Completed | `FocusedEvidenceAttemptTransitions.Apply` records the observed outcome and completion time. Published completion takes precedence over overdue cancellation. |
@@ -302,7 +302,7 @@ An episode follows one requested attempt. A capture can restart within that epis
 
 | Store or source | State and evidence | Owning writer |
 | --- | --- | --- |
-| `FocusedEvidenceDeadlineCaptureStep` | Requested, CapturePending, first pending observation, compute-input fingerprint, restarts, capture consumption and declared fallback. | `FocusedEvidenceAttemptTransitions.Apply` |
+| `FocusedEvidenceDeadlineCaptureStep` | Requested, CapturePending, first pending observation, compute-input fingerprint, restarts, capture consumption and declared fallback. The step retains the goal's first hold time and highest reported age across restarts, consumption and declared fallback until discard. | `FocusedEvidenceAttemptTransitions.Apply` |
 | `ConductorParallelAcceptanceAttempts.cs` attempt metadata | Running, completion, overdue cancellation, reconciliation time, successor and stale-candidate disposition. | `FocusedEvidenceAttemptTransitions.Apply` |
 | `ConductorDriver.PreTesterDeferredEvidence.cs` timeline | ActionableRed run window, decision, round identities and selection detail. | `FocusedEvidenceAttemptTransitions.Apply` |
 

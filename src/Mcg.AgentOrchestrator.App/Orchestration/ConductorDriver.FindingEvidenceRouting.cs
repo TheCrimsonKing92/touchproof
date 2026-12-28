@@ -437,8 +437,8 @@ internal sealed partial class ConductorDriver
             var currentTask = (_cohortKernel ?? _conductorTickKernel)?.GetTask(goal.Id, task.Id) ?? task;
             if (FindingEvidenceContinuationCoordinator.TrySelectFindingEvidenceContinuation(this, goal, currentTask, out var continuation, out var reason))
                 return FindingEvidenceContinuationCoordinator.BuildObservation(task, continuation!);
-            return FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
-                $"Reviewer evidence continuation held: {reason}; candidate_sha={candidateSha}.");
+            var retry = BuildCappedFindingEvidenceDeliveryRetry(goal, task, candidateSha, findings, receiptIds, $"Reviewer continuation unavailable: {reason}. {summary}");
+            return retry.Kind == FailedGoalFindingObservationKind.FindingRetryCapReached ? retry with { Evidence = $"{retry.Evidence} Continuation guard: {reason}." } : retry;
         }
         return BuildCappedFindingEvidenceDeliveryRetry(goal, task, candidateSha, findings, receiptIds, summary);
     }

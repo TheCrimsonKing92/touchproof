@@ -131,7 +131,7 @@ public sealed class WorktreeSetupTemplate : IDisposable
         return "[remote \"origin\"]\n\turl = " + escaped + "\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
     }
 
-    internal void AddLandingCandidate(string repository, GoalId goal)
+    internal string AddLandingCandidate(string repository, GoalId goal)
     {
         var git = Path.Combine(repository, ".git");
         var key = "landing-candidate:" + Fingerprint(git);
@@ -161,8 +161,8 @@ public sealed class WorktreeSetupTemplate : IDisposable
             }
             refreshIndex = !OperatingSystem.IsWindows() || !WorktreeTimestampsMatch(source, repository);
         }
-        // GoalWorktrees.Ensure below this boundary still creates the real worktree.
         if (refreshIndex) MergeTrainRecheckFixtureTemplate.RefreshIndex(repository);
+        return key;
     }
 
     internal static void HandBuildTerminalSeed(string repository)
@@ -209,7 +209,7 @@ public sealed class WorktreeSetupTemplate : IDisposable
         return true;
     }
 
-    private static string Fingerprint(string git)
+    internal static string Fingerprint(string git)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var file in Directory.EnumerateFiles(git, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
@@ -224,7 +224,7 @@ public sealed class WorktreeSetupTemplate : IDisposable
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    private static void CopyFiles(string source, string target, bool excludeStores = false)
+    internal static void CopyFiles(string source, string target, bool excludeStores = false)
     {
         Directory.CreateDirectory(target);
         foreach (var entry in Directory.EnumerateFileSystemEntries(source))

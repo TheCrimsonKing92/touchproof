@@ -143,6 +143,7 @@
     <Compile Include="..\TestBuildOutputLocator.cs" Link="TestBuildOutputLocator.cs" />
     <Compile Include="..\TestOwnedDispatchProcesses.cs" Link="TestOwnedDispatchProcesses.cs" />
     <Compile Include="..\ThrowingDisposable.cs" Link="ThrowingDisposable.cs" />
+    <Compile Include="..\RegisteredWorktreeSnapshot.cs" Link="RegisteredWorktreeSnapshot.cs" />
     <Compile Include="..\WorktreeSetupTemplate.cs" Link="WorktreeSetupTemplate.cs" />
     <Compile Include="..\ConductorSelfHandoffFixture.cs" Link="ConductorSelfHandoffFixture.cs" />
     <Compile Include="..\TestOwnedProcessStop.cs" Link="TestOwnedProcessStop.cs" />
