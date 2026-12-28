@@ -10,6 +10,7 @@ public sealed class ConductorBatchLoopTestsJudgePanelIncrementalLedger(ITestOutp
         var reads = new PanelSourceReadCounter { OnEventLine = () => cpu += TimeSpan.FromMilliseconds(1) };
         using var h = new PanelIncrementalTestFixture(reads);
         await h.Fixture.SaveCriteria();
+        File.Delete(h.TimelinePath);
         h.Escalate(1);
         var phases = new List<string>();
         var loop = new ConductorBatchLoop(utcNow: () => h.Fixture.Panel.Time.UtcNow, processCpuTime: () => cpu).WithJudgePanel(h.Host);
