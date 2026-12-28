@@ -273,13 +273,21 @@ public static class AgentOutputDirectives
             }
             requests.Add(parsed.Directive);
         }
-        if (question is not null && requests.Count > 0)
+        if (question is not null && requests.Count > 0 && (role != AgentRole.Planner || amendment is not null))
             return MalformedEvidenceRequest("substantive HUMAN_INPUT and Planner evidence are ambiguous; use evidence lines for every requirement");
         var validated = PlannerEvidenceRequestMerger.TryMerge(requests)!;
         if (validated.IsMalformed) return validated;
         if (amendment is not null) return PlannerBriefAmendmentRequest.Resolve(amendment, question);
-        if (requests.Count == 0 && question is not null)
-            return new(new HumanInputDirective(question, HumanInputRequest.BuildQuestionFingerprint(question)), null);
+        if (question is not null)
+        {
+            var clarification = new HumanInputDirective(question, HumanInputRequest.BuildQuestionFingerprint(question));
+            if (requests.Count == 0) return new(clarification, null);
+            return new(null, null)
+            {
+                Directives = [clarification, .. validated.Directives],
+                EvidenceLineCount = evidenceLines.Length
+            };
+        }
         if (requests.Count == 0) return new(null, null);
         return validated with { EvidenceLineCount = evidenceLines.Length };
     }

@@ -80,10 +80,28 @@ public sealed class PlannerMultipleEvidenceRequestMergeTests
         Assert.Empty(parsed.Directives);
     }
 
+    [Fact]
+    public void TrailingQuestion_PrecedesAllMixedRequestsInBatchOrder()
+    {
+        var parsed = AgentOutputDirectives.ParseHumanInputRequest(
+            MixedRequests + "\nHUMAN_INPUT: Decide the owner", AgentRole.Planner);
+
+        Assert.False(parsed.IsMalformed, parsed.Diagnostic);
+        Assert.Equal(3, parsed.EvidenceLineCount);
+        Assert.Collection(parsed.Directives,
+            question =>
+            {
+                Assert.Equal("Decide the owner", question.Question);
+                Assert.Null(question.PlannerEvidence);
+            },
+            history => Assert.Equal("history", history.PlannerEvidence?.EvidenceKey),
+            gate => Assert.Equal("gate-first", gate.PlannerEvidence?.EvidenceKey),
+            observer => Assert.Equal("live-check", observer.PlannerEvidence?.EvidenceKey));
+    }
+
     [Theory]
     [InlineData("PLANNER_EVIDENCE_REQUEST: {bad}")]
     [InlineData("PLANNER_EVIDENCE_REQUEST: none")]
-    [InlineData("HUMAN_INPUT: Decide the owner")]
     public void InvalidFinalItemOrAmbiguity_PublishesNoPartialBatch(string suffix)
     {
         var parsed = AgentOutputDirectives.ParseHumanInputRequest(MixedRequests + "\n" + suffix, AgentRole.Planner);
