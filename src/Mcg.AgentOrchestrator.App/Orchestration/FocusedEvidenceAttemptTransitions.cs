@@ -19,6 +19,8 @@ internal static class FocusedEvidenceAttemptTransitions
     internal enum Effect { StartCapture, HoldCapture, TakeCapture, ComputeDeclaredOnly }
     internal enum CaptureStatus { Running, Restarted, CompletedNotTaken }
 
+    internal readonly record struct HoldTiming(DateTimeOffset Since, TimeSpan Age);
+
     internal sealed record State(
         Stage Stage = Stage.Requested,
         Attempt? Attempt = null,
@@ -27,7 +29,8 @@ internal static class FocusedEvidenceAttemptTransitions
         string? Fingerprint = null,
         TimeSpan PendingAge = default,
         int Restarts = 0,
-        CaptureStatus? Status = null)
+        CaptureStatus? Status = null,
+        HoldTiming? Hold = null)
     {
         internal static State FromPersisted(Attempt attempt)
         {
@@ -118,6 +121,10 @@ internal static class FocusedEvidenceAttemptTransitions
     private static Decision PendingHold(State state, ObservePendingHold hold, DateTimeOffset now)
     {
         var age = PendingAge(state, now);
+        var timing = state.Hold ?? new HoldTiming(now, TimeSpan.Zero);
+        var elapsed = now - timing.Since;
+        if (elapsed > timing.Age)
+            timing = timing with { Age = elapsed };
         var status = hold.CaptureCompleted ? CaptureStatus.CompletedNotTaken :
             state.Restarts == 0 ? CaptureStatus.Running : CaptureStatus.Restarted;
         var statusText = status switch
@@ -128,10 +135,10 @@ internal static class FocusedEvidenceAttemptTransitions
             _ => throw new InvalidOperationException($"Unknown capture status: {status}")
         };
         var detail = FormattableString.Invariant(
-            $"{FocusedEvidenceDeadlineCapturePendingException.ReasonCode}: waiting for the focused-evidence launch deadline. capture={state.Fingerprint} age={(long)age.TotalSeconds}s status={statusText} restarts={state.Restarts}");
-        return age == state.PendingAge && status == state.Status
+            $"{FocusedEvidenceDeadlineCapturePendingException.ReasonCode}: waiting for the focused-evidence launch deadline. capture={state.Fingerprint} age={(long)timing.Age.TotalSeconds}s status={statusText} restarts={state.Restarts}");
+        return age == state.PendingAge && status == state.Status && timing == state.Hold
             ? new(Result.Replay, state, Effect.HoldCapture, detail)
-            : new(Result.Applied, state with { PendingAge = age, Status = status }, Effect.HoldCapture, detail);
+            : new(Result.Applied, state with { PendingAge = age, Status = status, Hold = timing }, Effect.HoldCapture, detail);
     }
 
     private static TimeSpan PendingAge(State state, DateTimeOffset now) =>

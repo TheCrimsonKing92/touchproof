@@ -124,6 +124,76 @@ public sealed class FocusedEvidenceAttemptTransitionModelTests
     }
 
     [Fact]
+    public void LaterHoldAfterDeclaredFallbackReportsAgeFromFirstHold()
+    {
+        var now = Start;
+        var (step, request, declared) = BlockedCapture(() => now);
+        try
+        {
+            Assert.Null(step.TryTake(request, out _, out var first));
+            Assert.Contains("age=0s", first!.Detail!, StringComparison.Ordinal);
+            now = Start + PendingBound;
+            Assert.Equal(declared, step.TryTake(request));
+
+            now = Start.AddSeconds(35);
+            Assert.Null(step.TryTake(request, out _, out var later));
+            Assert.Contains("age=35s status=running restarts=0", later!.Detail!, StringComparison.Ordinal);
+            now = Start.AddSeconds(32);
+            Assert.Null(step.TryTake(request, out _, out var rollback));
+            Assert.Contains("age=35s", rollback!.Detail!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            step.Discard(Goal);
+        }
+    }
+
+    [Fact]
+    public void DiscardResetsHoldAgeWhileFreshCaptureKeepsItsOwnBound()
+    {
+        var now = Start;
+        var (step, request, declared) = BlockedCapture(() => now);
+        try
+        {
+            Assert.Null(step.TryTake(request));
+            now += PendingBound;
+            Assert.Equal(declared, step.TryTake(request));
+            now = Start.AddSeconds(35);
+            Assert.Null(step.TryTake(request, out var key, out var fresh));
+            Assert.Contains("age=35s", fresh!.Detail!, StringComparison.Ordinal);
+            now += PendingBound - TimeSpan.FromSeconds(1);
+            Assert.True(step.IsPendingWithinBound(Goal, key));
+            Assert.Null(step.TryTake(request, out _, out var within));
+            Assert.Contains("age=64s", within!.Detail!, StringComparison.Ordinal);
+            now = now.AddSeconds(1);
+            Assert.Equal(declared, step.TryTake(request));
+
+            step.Discard(Goal);
+            now = now.AddSeconds(5);
+            Assert.Null(step.TryTake(request, out _, out var reset));
+            Assert.Contains("age=0s", reset!.Detail!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            step.Discard(Goal);
+        }
+    }
+
+    private static (FocusedEvidenceDeadlineCaptureStep Step, FocusedEvidenceDeadlineCaptureStep.Request Request,
+        FocusedEvidenceDeadlineCaptureStep.Values Declared) BlockedCapture(Func<DateTimeOffset> clock)
+    {
+        var declared = new FocusedEvidenceDeadlineCaptureStep.Values(480, 90, 12);
+        var step = new FocusedEvidenceDeadlineCaptureStep((_, token) =>
+        {
+            Task.Delay(Timeout.Infinite, token).GetAwaiter().GetResult();
+            return new(11, 12, 13);
+        }, clock, _ => declared);
+        var request = new FocusedEvidenceDeadlineCaptureStep.Request(
+            new(Goal, new string('a', 40), 1, "suite:tests", null, null, null, "repo", null, null, null), null);
+        return (step, request, declared);
+    }
+
+    [Fact]
     public void RestartPreservesRunningDeadlineAndCompletionWinsAtBoundary()
     {
         var attempt = RunningAttempt("attempt");
