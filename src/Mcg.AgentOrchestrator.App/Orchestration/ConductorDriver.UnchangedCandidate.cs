@@ -106,23 +106,10 @@ internal sealed partial class ConductorDriver
                 return true;
             }
         }
-        foreach (var task in ready)
+        if (RecoveryRetryIssuer.CheckAdmission(goal, goalPrefix, policy, fromState, ready, identity, kernel) is { } escalation)
         {
-            if (UnchangedCandidateRule.RecoveryFacts(goal, task, identity) is not { } recovery)
-                continue;
-
-            ResetUnchangedCandidateHold(goal.Id);
-            var decision = UnchangedCandidatePolicy.Evaluate(recovery);
-            if (kernel is null || decision.Action != UnchangedCandidateAction.Route)
-            {
-                result = EscalateRecoveryRetry(goal, goalPrefix, policy, fromState, recovery,
-                    kernel is null ? "decision-record-unavailable" : recovery.RecoveryRetry);
-                return true;
-            }
-            if (!goal.Timeline.Any(evt => evt.TickOutcome?.Decision is { Stage: UnchangedCandidatePolicy.StageName } recorded &&
-                recorded.Reason == decision.Reason))
-                kernel.RecordGoalPolicyDecision(goal.Id, decision.Reason,
-                    new ConductorTickOutcomePayload("Executed", fromState.ToString(), null, decision.ToRecord()));
+            result = escalation;
+            return true;
         }
         var reasons = ready.Select(task => UnchangedCandidateRule.Evaluate(goal, task, identity)).ToArray();
         if (reasons.Any(reason => reason is null)) { ResetUnchangedCandidateHold(goal.Id); return false; }
@@ -135,15 +122,8 @@ internal sealed partial class ConductorDriver
         return true;
     }
 
-    private ConductorAdvanceResult EscalateRecoveryRetry(Goal goal, string goalPrefix, ConductorAutonomyPolicy policy,
-        GoalLifecycleState state, UnchangedCandidateFacts facts, string step)
-    {
-        ResetUnchangedCandidateHold(goal.Id);
-        var decision = UnchangedCandidatePolicy.Evaluate(facts with { RecoveryRetry = step });
-        RecordEscalation(goal, state, decision.Reason);
-        return MakeResult(goal.Id.Value, goalPrefix, policy,
-            new ConductorAdvanceOutcome.Escalated(state, decision.Reason) { Decision = decision.ToRecord() });
-    }
+    private FailedGoalRecoveryRetryIssuer RecoveryRetryIssuer =>
+        new(ResetUnchangedCandidateHold, RecordEscalation, MakeResult);
 
     private void TryRecordCandidateIdentityFailure(GoalId goalId, AgentRole role, string failure)
     {

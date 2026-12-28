@@ -156,17 +156,10 @@ internal sealed partial class ConductorDriver
                     () => BuildCriterionRetryFeedback(goal, targetTaskId, decision),
                     _recordTaskNote, _recordCriterionRetryFeedback, _retryTask, _retryTaskWithCauseReceipt);
             });
-        if (!application.Applied && application.Conflict is null) return MakeResult(goal.Id.Value, goalPrefix, policy, FindingRoundBatchCoordinator.ClosedHold(state, decision.Identity));
+        if (RecoveryRetryIssuer.CheckApplication(goal, goalPrefix, policy, state, decision, targetTaskId, application) is { } failed)
+            return failed;
         if (application.Conflict is { } conflictMessage)
         {
-            if (conflictMessage.StartsWith("unchanged-candidate-recovery-retry-not-issued:", StringComparison.Ordinal) &&
-                goal.FindTask(targetTaskId) is { RequiredRole: AgentRole.Developer,
-                    LastVerification: { AssignedScopeComplete: false, CandidateIdentity: { } candidate } verdict })
-            {
-                var hold = new UnchangedCandidateHoldReason(AgentRole.Developer, targetTaskId, verdict.CompletedAt,
-                    "revision-requested", candidate);
-                return EscalateRecoveryRetry(goal, goalPrefix, policy, state, UnchangedCandidateFacts.From(goal.Id, hold), conflictMessage);
-            }
             var conflictReason = $"ACTIONABLE_CANDIDATE_RED_LIFECYCLE_CONFLICT: {decision.Reason} " +
                 $"Developer retry was not applied because {conflictMessage} No additional downstream dispatch was started.";
             var escalated = Escalate(goal, goalPrefix, policy, state, conflictReason);
@@ -179,17 +172,8 @@ internal sealed partial class ConductorDriver
             };
         }
         var refreshedGoal = GetCurrentGoal(goal);
-        var refreshedTarget = refreshedGoal.Tasks.FirstOrDefault(task => task.Id == targetTaskId);
-        if (refreshedTarget is null || refreshedTarget.Status is not (WorkTaskStatus.Assigned or WorkTaskStatus.Pending) ||
-            refreshedGoal.Tasks.Any(task => task.LastProcess is { IsRunning: true }))
-        {
-            var targetChangedReason = $"{decision.Reason} Dispatch start was re-observed and held because the target attempt changed after retry application (stale-recovery-facts).";
-            return MakeResult(refreshedGoal.Id.Value, goalPrefix, policy,
-                new ConductorAdvanceOutcome.Held(
-                    GoalLifecycle.ResolveState(refreshedGoal, GetFacts(refreshedGoal)),
-                    targetChangedReason)
-                { Decision = FailedGoalRecoveryDecisionRecords.StaleRecoveryFacts(decision.Identity, targetChangedReason) });
-        }
+        if (RecoveryRetryIssuer.CheckTarget(refreshedGoal, goalPrefix, policy, targetTaskId, decision, GetFacts) is { } heldRetry)
+            return heldRetry;
         return ExecuteDispatchAndStart(refreshedGoal, goalPrefix, policy, GoalLifecycleState.WorkspaceReady);
     }
 
