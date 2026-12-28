@@ -131,10 +131,11 @@ public static partial class GoalWorktrees
             var confirmed = RecoveryRegistration(current, path, branch);
             if (confirmed is { Locked: true })
                 throw new CustodyException(Kind.LockedRegistration, "canonical registration is locked");
-            if (confirmed != registration)
-                throw new CustodyException(Kind.ForeignRegistration, "registration changed before recovery");
+            // Moving the branch also changes the HEAD reported by the registration listing.
             if (ReadRecoveryRevision(executionDirectory, $"refs/heads/{branch}^{{commit}}") != tip)
                 throw new CustodyException(Kind.TipChanged, "branch tip changed before recovery");
+            if (confirmed != registration)
+                throw new CustodyException(Kind.ForeignRegistration, "registration changed before recovery");
             RequireUnredirectedRecoveryPath(path);
             if (Directory.Exists(path) || File.Exists(path)) throw new CustodyException(Kind.PathAppeared, "canonical path appeared before recovery");
             RequireDirective(Kind.Missing, GoalWorktreeCustodyDirective.Recover);

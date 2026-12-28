@@ -425,12 +425,22 @@ public sealed class ConductorMissingWorktreeRecoveryTests : GoalWorktreeRecovery
         Assert.Single(GoalOperationJournal.Read(f.Repo, f.Goal.Id).Entries, entry =>
             entry.Operation == ConductorMissingWorktreeRecovery.Operation && entry.Status == status).Detail!;
 
-    private static IDisposable ObserveCheckout(MissingFixture f, List<string> commands) =>
-        FixtureGitLaunchBudget.ObserveThreadStarts(info =>
+    private static IDisposable ObserveCheckout(MissingFixture f, List<string> commands)
+    {
+        var previous = GitCli.StartedInfoObserver;
+        GitCli.StartedInfoObserver = info =>
         {
             if (info.WorkingDirectory == f.Repo || info.WorkingDirectory == f.Path || info.ArgumentList.Contains(f.Path))
                 commands.Add(string.Join(" ", info.ArgumentList));
-        });
+            previous?.Invoke(info);
+        };
+        return new CheckoutObservation(previous);
+    }
+
+    private sealed class CheckoutObservation(Action<System.Diagnostics.ProcessStartInfo>? previous) : IDisposable
+    {
+        public void Dispose() => GitCli.StartedInfoObserver = previous;
+    }
 
     private static bool IsCheckoutMutation(string command) =>
         command.Contains("worktree add", StringComparison.Ordinal) ||
