@@ -751,9 +751,8 @@ internal sealed partial class ConductorBatchLoop
                 if (!result.IsHeld)
                     pass.ChangedGoalIds.Add(goal.Id);
                 Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {label} [{policy.Name}] → {ConductorOutcomeText.Format(result.Outcome)}");
-                if (!GoalKernelChange.IsUnchangedBuildPoll(goal, pass.ChangedGoalIds))
-                    ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {pass.Tick}: {ConductorOutcomeText.Format(result.Outcome)}",
-                        VerifiedAcceptanceEscalationDecision.BuildTickOutcomePayload(result.Outcome)));
+                ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {pass.Tick}: {ConductorOutcomeText.Format(result.Outcome)}",
+                    VerifiedAcceptanceEscalationDecision.BuildTickOutcomePayload(result.Outcome)));
             }
 
             if (result.WasExecuted)        { pass.Advanced++; }
