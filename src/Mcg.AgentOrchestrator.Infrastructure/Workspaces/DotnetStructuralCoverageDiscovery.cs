@@ -146,10 +146,19 @@ internal static class DotnetStructuralCoverageDiscovery
         DotnetBuildEnvironment environment)
     {
         var arguments = BuildDiscoveryArguments(check, engineSettings, environment).ToList();
+        var exclusions = engineSettings.BalancedLanePool is { } pool &&
+            AcceptancePolicyShardPlanner.IsBroadInfrastructureTestCheck(check)
+            ? pool.TraitExclusions : [];
         if (AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check))
         {
             arguments.Add("--filter-not-trait");
             arguments.Add("Category=AcceptanceOptIn");
+            foreach (var exclusion in exclusions)
+            {
+                var pair = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(exclusion).ToArray();
+                if (!AcceptanceCheckCommandBuilder.HasMtpTraitExclusion(arguments, pair[1]))
+                    arguments.AddRange(pair);
+            }
         }
         else
         {
@@ -161,6 +170,12 @@ internal static class DotnetStructuralCoverageDiscovery
             }
 
             arguments[filterIndex + 1] += "&Category!=AcceptanceOptIn";
+            foreach (var exclusion in exclusions)
+            {
+                if (!arguments[filterIndex + 1].Split('&', StringSplitOptions.TrimEntries)
+                    .Contains(exclusion, StringComparer.OrdinalIgnoreCase))
+                    arguments[filterIndex + 1] += "&" + exclusion;
+            }
         }
 
         return [.. arguments];

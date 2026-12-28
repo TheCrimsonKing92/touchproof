@@ -32,7 +32,7 @@
       "laneNamePrefix": "Balanced",
       "residualLaneName": "Infrastructure residual",
       "defaultClassSecondsWhenNoHistory": 1,
-      "traitExclusions": ["Category!=HostIntegration"],
+      "traitExclusions": ["Category!=HostIntegration", "Category!=FullVerificationOnly"],
       "poolEligibleLaneNames": [],
       "isolationConstraints": [
         { "name": "ProcessSpawning", "laneCount": 3, "exclusiveResourceKeys": [] },
