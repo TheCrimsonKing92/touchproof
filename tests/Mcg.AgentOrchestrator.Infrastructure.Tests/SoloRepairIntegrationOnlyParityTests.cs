@@ -150,30 +150,87 @@ public sealed class SoloRepairIntegrationOnlyParityTests
     }
 
     [Fact]
-    public void PackedChain_RunsRevListFallbackAndMatchesReference()
+    public void PackedChain_MatchesReferenceAndLaunchesOnlyMergeTree()
     {
         using var repo = new Repository();
-        repo.Git("repack", "-ad");
-        repo.Git("prune-packed");
-        Assert.False(File.Exists(repo.LooseObjectPath(repo.Candidate)));
-        Assert.NotEmpty(Directory.GetFiles(Path.Combine(repo.Root, ".git", "objects", "pack"), "*.pack"));
-
+        repo.Pack();
         var expected = ReferenceWalk(repo, RunGit);
         Assert.True(expected);
-        List<string[]> launches = [];
-        var actual = Walk(repo, (directory, args) =>
-        {
-            launches.Add(args);
-            return RunGit(directory, args);
-        });
 
-        Assert.Equal(expected, actual);
-        var parentReads = launches.Where(args => args[0] == "rev-list").ToArray();
-        Assert.Equal(Repository.Steps, parentReads.Length);
-        Assert.All(parentReads, args => Assert.Equal(new[] { "rev-list", "--parents", "-n", "1" }, args[..4]));
-        Assert.Equal(Enumerable.Repeat("merge-tree", Repository.Steps),
-            launches.Where(args => args[0] == "merge-tree").Select(args => args[0]));
-        Assert.DoesNotContain(launches, args => args[0] == "rev-parse");
+        Assert.Equal(expected, Walk(repo, repo.CountLaunch));
+        Assert.Equal(Enumerable.Repeat("merge-tree", Repository.Steps), repo.Launches);
+        repo.Launches.Clear();
+        Assert.True(Walk(repo, repo.CountLaunch));
+        Assert.Empty(repo.Launches);
+    }
+
+    [Fact]
+    public void PackedAlteredMerge_MatchesReferenceAndCachesDefinitiveFalse()
+    {
+        using var repo = new Repository();
+        repo.AlterRecordedTree();
+        repo.Pack();
+        var successfulReferenceMerge = false;
+        var expected = ReferenceWalk(repo, (directory, args) =>
+        {
+            var result = RunGit(directory, args);
+            if (args[0] == "merge-tree") successfulReferenceMerge = result.Succeeded;
+            return result;
+        });
+        Assert.True(successfulReferenceMerge);
+        Assert.False(expected);
+
+        Assert.Equal(expected, Walk(repo, repo.CountLaunch));
+        Assert.Equal(new[] { "merge-tree" }, repo.Launches);
+        repo.Launches.Clear();
+        Assert.False(Walk(repo, repo.CountLaunch));
+        Assert.Empty(repo.Launches);
+    }
+
+    [Fact]
+    public void PackedMissingPack_FallsBackToGitAndCanRetry()
+    {
+        using var repo = new Repository();
+        repo.Pack();
+        var backup = Directory.CreateDirectory(Path.Combine(repo.Root, "saved-pack"));
+        var files = Directory.GetFiles(repo.PackDirectory);
+        Assert.Contains(files, path => path.EndsWith(".idx", StringComparison.Ordinal));
+        try
+        {
+            foreach (var path in files)
+            {
+                File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly);
+                File.Move(path, Path.Combine(backup.FullName, Path.GetFileName(path)));
+            }
+            Assert.Empty(Directory.GetFiles(repo.PackDirectory));
+            Assert.False(File.Exists(repo.LooseObjectPath(repo.Candidate)));
+            var expected = ReferenceWalk(repo, RunGit);
+            Assert.False(expected);
+            Assert.Equal(expected, Walk(repo, repo.CountLaunch));
+            Assert.Contains("rev-list", repo.Launches);
+        }
+        finally
+        {
+            foreach (var file in backup.GetFiles())
+                File.Move(file.FullName, Path.Combine(repo.PackDirectory, file.Name));
+        }
+
+        repo.Launches.Clear();
+        Assert.True(Walk(repo, repo.CountLaunch));
+        Assert.Equal(Enumerable.Repeat("merge-tree", Repository.Steps), repo.Launches);
+    }
+
+    [Fact]
+    public void PackedShallow_DeclinesInProcessReadAndRunsRevListPerStep()
+    {
+        using var repo = new Repository();
+        repo.Pack();
+        var root = repo.Git("rev-parse", $"{repo.Source}^");
+        File.WriteAllText(Path.Combine(repo.Root, ".git", "shallow"), root + "\n");
+        var expected = ReferenceWalk(repo, RunGit);
+        Assert.True(expected);
+        Assert.Equal(expected, Walk(repo, repo.CountLaunch));
+        Assert.Equal(Repository.Steps, repo.Launches.Count(verb => verb == "rev-list"));
     }
 
     private static bool Walk(Repository repo, Func<string, string[], GitCli.GitResult> run) =>
@@ -249,6 +306,23 @@ public sealed class SoloRepairIntegrationOnlyParityTests
                 Dispose();
                 throw;
             }
+        }
+
+        internal string PackDirectory => Path.Combine(Root, ".git", "objects", "pack");
+        internal List<string> Launches { get; } = [];
+
+        internal GitCli.GitResult CountLaunch(string directory, string[] args)
+        {
+            Launches.Add(args[0]);
+            return RunGit(directory, args);
+        }
+
+        internal void Pack()
+        {
+            Git("repack", "-ad");
+            Git("prune-packed");
+            Assert.False(File.Exists(LooseObjectPath(Candidate)));
+            Assert.NotEmpty(Directory.GetFiles(PackDirectory, "*.pack"));
         }
 
         internal void AlterRecordedTree()
