@@ -1,4 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class ConductorStewardModelRoundBundleTests
@@ -155,6 +157,72 @@ public sealed class ConductorStewardModelRoundBundleTests
             : stderr;
         Xunit.Assert.Equal(expected, trigger.Evidence);
         Xunit.Assert.NotNull(new ConductorStewardDeterministicRoute().TryBuild(trigger, "unused"));
+    }
+
+    [Xunit.Fact]
+    public async Task New_classes_revise_the_brief_before_routing_the_failed_planner()
+    {
+        using var harness = new StewardHarness("B");
+        var (host, _) = SeedRejectedPlanner(harness);
+        var original = harness.Goal.AuthoritativeBrief.Text;
+        host.ServiceTick(harness.Kernel);
+        Xunit.Assert.Equal(original + "\n\nPlanned test classes: AlphaTests — tests/Project/AlphaTests.cs; " +
+            "BravoTests — tests/Project/BravoTests.cs.", harness.Goal.AuthoritativeBrief.Text);
+        Xunit.Assert.Empty(await harness.Intents.ListForGoalAsync(harness.Goal.Id.Value));
+
+        host.ServiceTick(harness.Kernel);
+        var intent = Xunit.Assert.Single(await harness.Intents.ListForGoalAsync(harness.Goal.Id.Value));
+        Xunit.Assert.Equal(OperatorIntentVerbs.Adjudicate, intent.Verb);
+        Xunit.Assert.Equal(harness.Task.Id.Value, intent.TaskId);
+        var payload = System.Text.Json.JsonSerializer.Deserialize<AdjudicateOperatorIntentPayload>(
+            intent.PayloadJson, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        Xunit.Assert.NotNull(payload);
+        Xunit.Assert.Equal("ContractClarification", payload.Cause);
+        Xunit.Assert.Contains("brief now names", payload.Text);
+        Xunit.Assert.Equal(0, harness.Model.Calls);
+    }
+
+    [Xunit.Fact]
+    public void Refused_terminal_revision_returns_the_original_feedback_for_the_planner()
+    {
+        using var harness = new StewardHarness("B");
+        var (host, trigger) = SeedRejectedPlanner(harness);
+        var original = harness.Goal.AuthoritativeBrief.Text;
+        harness.Kernel.CancelGoal(harness.Goal.Id, "Cancelled after detection");
+        var output = host.ApplyDeterministicRoute(harness.Kernel, trigger, harness.Root);
+        Xunit.Assert.Equal(original, harness.Goal.AuthoritativeBrief.Text);
+        Xunit.Assert.Contains("brief-revision-refused", File.ReadAllText(harness.ConductPath));
+        Xunit.Assert.Equal(new ConductorStewardDeterministicRoute().TryBuild(trigger, harness.Root), output);
+        var route = ConductorStewardAdjudicationParser.Parse(output!);
+        Xunit.Assert.Equal(harness.Task.Id.Value, route.TargetTaskId);
+        Xunit.Assert.Equal("ContractClarification", route.Cause);
+        Xunit.Assert.Contains("name the class with its tests/ path", route.Text);
+    }
+
+    private static (ConductorStewardHost Host, ConductorStewardTrigger Trigger) SeedRejectedPlanner(StewardHarness harness)
+    {
+        harness.Kernel.ReviseGoalBrief(harness.Goal.Id, "Add coverage in tests/Project/Conductor/Example.cs");
+        var now = DateTimeOffset.UtcNow;
+        harness.Kernel.RecordTaskDispatch(harness.Goal.Id, harness.Task.Id,
+            new TaskDispatchRecord("worker", "test.exe", harness.Root, now, BaseCommit: StewardHarness.Sha));
+        harness.Kernel.RecordTaskVerification(harness.Goal.Id, harness.Task.Id,
+            new TaskVerificationRecord("test.exe", harness.Root, 1, "", "worker stderr", now,
+                WorkerResultPresent: true, CompletionVerdictRule: "planner-output-contract-rejected",
+                OrchestratorFailureReason: "selectors match no declared test class: 'AlphaTests', 'BravoTests', 'AlphaTests'."));
+        harness.Kernel.ReportTaskProgress(harness.Goal.Id, harness.Task.Id, WorkTaskStatus.Failed, "failed");
+        var detector = new ConductorStewardTriggerDetector();
+        var host = new ConductorStewardHost(
+            new ConductorStewardTriggerStore(Path.Combine(harness.Root, "revision-triggers.db")),
+            detector, harness.Model, harness.Intents, new AdjudicationEvidenceResolver(harness.Root),
+            _ => 7, _ => harness.Root, new GoalLifecycleEventWriter(Path.Combine(harness.Root, "lifecycle")),
+            new ConductEventLogWriter(harness.ConductPath),
+            deterministicRoute: new ConductorStewardDeterministicRoute(new NoMatches()));
+        return (host, Xunit.Assert.Single(detector.Detect(harness.Goal)));
+    }
+
+    private sealed class NoMatches : IConductorStewardTrackedFileLister
+    {
+        public IReadOnlyList<string> MatchingFiles(string worktree, string stem) => [];
     }
 
     private static string Bundle(string prompt)

@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 
 public sealed class ConductorStewardDeterministicRouteTests
 {
@@ -270,6 +271,59 @@ public sealed class ConductorStewardDeterministicRouteTests
             "Cite a concrete repository-relative file path that exists at HEAD, without wildcards, or explicitly mark the path as new. " +
             $"{rule} Tracked files matching the cited stem 'Foo': src/FooOne.cs, src/FooTwo.cs.",
             ConductorStewardAdjudicationParser.Parse(output!).Text);
+    }
+
+    private static readonly string[] PlannedClasses =
+        ["AlphaTimelineTests", "BravoLedgerTests", "CharlieGateTests", "DeltaRouteTests", "EchoBundleTests"];
+
+    [Xunit.Fact]
+    public void Five_new_classes_revise_one_project_and_clear_the_original_selector_refusal()
+    {
+        const string brief = @"Update tests/Project.Tests/Conductor/Example.cs and tests\Project.Tests\.";
+        string[] listing = ["Other.ExistingTests"];
+        var refusal = PlannerCommandSelectorValidation.ClassRefusal(PlannedClasses, brief, listing);
+        Xunit.Assert.NotNull(refusal);
+        var trigger = Trigger("worker stderr\n[orchestrator Planner output contract rejection]\n" + refusal);
+        var router = new ConductorStewardDeterministicRoute(new NoFiles());
+        var revision = router.TryBuildBriefRevision(trigger, "unused", brief);
+
+        Xunit.Assert.NotNull(revision);
+        Xunit.Assert.Equal("Planned test classes: " + string.Join("; ", PlannedClasses.Select(
+            name => $"{name} — tests/Project.Tests/{name}.cs")) + ".", revision.BriefLine);
+        var revised = brief + "\n\n" + revision.BriefLine;
+        Xunit.Assert.Null(PlannerCommandSelectorValidation.ClassRefusal(PlannedClasses, revised, listing));
+        Xunit.Assert.Null(router.TryBuildBriefRevision(trigger, "unused", revised));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("tests/", "empty")]
+    [Xunit.InlineData("tests/A/One.cs tests/B", "empty")]
+    [Xunit.InlineData("tests/A", "tracked")]
+    [Xunit.InlineData("tests/A", "missing")]
+    [Xunit.InlineData("tests/A", "failed")]
+    public void Uncertain_class_or_project_keeps_original_feedback(string brief, string listing)
+    {
+        IConductorStewardTrackedFileLister? files = listing switch
+        {
+            "tracked" => new TrackedClass(),
+            "missing" => null,
+            "failed" => new ThrowingFiles(),
+            _ => new NoFiles()
+        };
+        var router = new ConductorStewardDeterministicRoute(files);
+        var trigger = Trigger("selectors match no declared test class: 'NewTests', 'ExistingTests'.");
+        Xunit.Assert.Null(router.TryBuildBriefRevision(trigger, "unused", brief));
+        var route = ConductorStewardAdjudicationParser.Parse(router.TryBuild(trigger, "unused")!);
+        Xunit.Assert.Equal("Unmatched test selectors: 'NewTests', 'ExistingTests'. " +
+            "Replace each with a declared test class or an exact Class.Method. " +
+            "For a new class this goal creates, name the class with its tests/ path in the brief " +
+            "or in a PLANNER_BRIEF_AMENDMENT request, then replan.", route.Text);
+    }
+
+    private sealed class TrackedClass : IConductorStewardTrackedFileLister
+    {
+        public IReadOnlyList<string> MatchingFiles(string worktree, string stem) =>
+            stem == "ExistingTests" ? ["tests/A/ExistingTests.cs"] : [];
     }
 
     private static ConductorStewardTrigger Trigger(string evidence) => new(

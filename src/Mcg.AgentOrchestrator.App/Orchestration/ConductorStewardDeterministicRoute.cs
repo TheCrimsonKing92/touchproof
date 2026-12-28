@@ -1,8 +1,16 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
+
+internal sealed record ConductorStewardBriefRevision(
+    IReadOnlyList<(string Name, string Path)> Classes, string RouteOutput, string FallbackOutput)
+{
+    internal string BriefLine => "Planned test classes: " +
+        string.Join("; ", Classes.Select(item => $"{item.Name} — {item.Path}")) + ".";
+}
 
 internal sealed class ConductorStewardDeterministicRoute(
     IConductorStewardTrackedFileLister? files = null,
@@ -18,6 +26,9 @@ internal sealed class ConductorStewardDeterministicRoute(
         """(?:^|,)[ \t]*(?:'(?<name>[^'\r\n]*)'|"(?<name>[^"\r\n]*)")[ \t]*(?=,|$)""",
         RegexOptions.CultureInvariant);
 
+    private static readonly Regex TestProject = new(
+        @"(?<![\w./\\-])tests[/\\](?<project>[A-Za-z0-9_.-]+)(?:(?<separator>[/\\])|(?=[\s`'""),;:\]]|$))",
+        RegexOptions.CultureInvariant);
     private const string MultipleEvidenceRequests = "Malformed PLANNER_EVIDENCE_REQUEST: exactly one evidence request may be emitted per round.";
     private const string SameLineRule = "Write the disposition and non-empty one-sentence plan summary on the same mapping line: N. maps to <subject>. disposition=planned; plan=<non-empty one-sentence summary>.";
     private const string ConcreteFileRule = "Cite a concrete repository-relative file path that exists at HEAD, without wildcards, or explicitly mark the path as new.";
@@ -44,7 +55,11 @@ internal sealed class ConductorStewardDeterministicRoute(
             _ => BuildPlannerText(trigger, worktree)
         };
         if (string.IsNullOrWhiteSpace(text)) return null;
-        return JsonSerializer.Serialize(new
+        return Route(trigger, text);
+    }
+
+    private static string Route(ConductorStewardTrigger trigger, string text) =>
+        JsonSerializer.Serialize(new
         {
             kind = "route",
             targetTaskId = trigger.TaskId,
@@ -54,7 +69,49 @@ internal sealed class ConductorStewardDeterministicRoute(
             instruction = text,
             evidenceReferences = Array.Empty<string>()
         });
+
+    internal ConductorStewardBriefRevision? TryBuildBriefRevision(
+        ConductorStewardTrigger trigger, string worktree, string brief)
+    {
+        if (trigger.Kind != ConductorStewardTriggerKind.PlannerOutputContractRejected || files is null)
+            return null;
+
+        var evidence = LastRejectionPayload(trigger.Evidence) ?? trigger.Evidence;
+        var names = SelectorRefusal.Matches(evidence).SelectMany(SelectorNames).Distinct(StringComparer.Ordinal).ToArray();
+        if (names.Length == 0 || !names.All(PlannerCommandSelectorValidation.IsClassSelector) ||
+            names.All(name => brief.Contains(name, StringComparison.Ordinal)))
+            return null;
+
+        var projects = TestProject.Matches(brief)
+            .Where(match => match.Groups["separator"].Success ||
+                !Regex.IsMatch(match.Value.TrimEnd('.'), @"\.(cs|csproj|md|json|sln)$", RegexOptions.IgnoreCase))
+            .Select(match => match.Groups["project"].Value.TrimEnd('.'))
+            .Where(project => project.Length > 0)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (projects.Length != 1) return null;
+
+        try
+        {
+            if (names.Any(name => files.MatchingFiles(worktree, name).Count != 0)) return null;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        var fallback = TryBuild(trigger, worktree);
+        if (fallback is null) return null;
+        var classes = names.Select(name => (name, $"tests/{projects[0]}/{name}.cs")).ToArray();
+        var text = $"The brief now names these new test classes with their paths: {string.Join(", ", names)}. " +
+            "Use these selectors and replan.";
+        return new(classes, Route(trigger, text), fallback);
     }
+
+    private static IEnumerable<string> SelectorNames(Match refusal) =>
+        QuotedSelector.Matches(refusal.Groups["list"].Value)
+            .Select(match => match.Groups["name"].Value)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.Ordinal);
 
     private static string? BuildAnsweredBlockerText(ConductorStewardTrigger trigger)
     {
@@ -168,10 +225,7 @@ internal sealed class ConductorStewardDeterministicRoute(
         {
             foreach (Match refusal in SelectorRefusal.Matches(LastRejectionPayload(trigger.Evidence) ?? evidence))
             {
-                var selectors = QuotedSelector.Matches(refusal.Groups["list"].Value)
-                    .Select(match => match.Groups["name"].Value)
-                    .Where(name => !string.IsNullOrWhiteSpace(name))
-                    .Distinct(StringComparer.Ordinal)
+                var selectors = SelectorNames(refusal)
                     .Select(name => $"'{name}'").ToArray();
                 if (selectors.Length == 0) continue;
                 corrections.Add($"Unmatched test selectors: {string.Join(", ", selectors)}. " +
