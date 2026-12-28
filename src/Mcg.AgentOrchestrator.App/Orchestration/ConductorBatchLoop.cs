@@ -1192,6 +1192,7 @@ internal sealed partial class ConductorBatchLoop
                     cpuMs: CpuDeltaMs(intentBoundaryCpuStart, ReadProcessCpu())));
             var (wakeSweepElapsed, wakeTerminalizedGoalIds) = ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines, _stepLedger);
             var wakeSweepDetail = FormatWakeSweepTiming(wakeSweepElapsed);
+            var timelineBaseline = GoalKernelChange.CapturePendingTimeline(kernel);
             var preSweepBaseline = GoalKernelChange.CaptureAll(kernel);
             TerminalGoalJournalMetadataCache.BeginMeasurement();
             _janitorialPhases.BeginSweep();
@@ -1452,14 +1453,11 @@ internal sealed partial class ConductorBatchLoop
                     !admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()))
                     RunJanitorialPhase("main-full-verification-idle", nextTick, () => idleVerification.Service(0,
                         () => CanAdmitIdleMainVerification(driver, policy.AcceptanceWidth, nextTick)));
-                // Pending entries need a save, but do not by themselves warrant
-                // another pass. A deferred checkpoint must still reach idle sleep.
-                var intentTick = preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 ||
-                    changedGoalIds.Count > 0 || failedRelaunchRetry is { RetryScheduled: true };
-                if (checkpointGoalTick is not null || persistGoalTick is not null || persistTick is not null)
-                    GoalKernelChange.IncludePendingTimeline(kernel, changedGoalIds);
-                if (intentTick || changedGoalIds.Count > 0)
+                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 ||
+                    changedGoalIds.Count > 0 || failedRelaunchRetry is { RetryScheduled: true })
                 {
+                    GoalKernelChange.AddTickTimeline(kernel, changedGoalIds, timelineBaseline,
+                        checkpointHeldGoals.Keys, sweepTerminalizedGoalIds, intentBoundary.DurableGoalIds);
                     totalTicks++;
                     var intentTickLines = new List<string>();
                     BypassSeniority.BeginTick(eligible, totalTicks, preWalkIntentLines);
@@ -1541,7 +1539,7 @@ internal sealed partial class ConductorBatchLoop
                         pass.Reason = "idle";
                         continue;
                     }
-                    if (intentTick && !(keepAliveWhenIdle && watchInterval is not null))
+                    if (!(keepAliveWhenIdle && watchInterval is not null))
                     {
                         pass.Reason = "idle";
                         continue;
@@ -1646,7 +1644,6 @@ internal sealed partial class ConductorBatchLoop
                 break;
             }
             blockedRecheckCycles = 0;
-            GoalKernelChange.IncludePendingTimeline(kernel, changedGoalIds);
             totalTicks++;
             var tickLines = new List<string>();
             ConductorTickStepLedger.Measure("admission-pre-batch", () =>
@@ -1793,8 +1790,8 @@ internal sealed partial class ConductorBatchLoop
             EmitDueRoutineRollups(tickLines);
             AppendTickCpuLedger(totalTicks, changedGoalLines.Count > 0);
             CaptureLandingTickChanges(changedGoalIds, pendingSelfRelaunch is not null);
-            GoalKernelChange.IncludePendingTimeline(kernel, changedGoalIds);
-            // Include held outcomes with staged entries. Keep dispatch contention isolated.
+            GoalKernelChange.AddTickTimeline(kernel, changedGoalIds, timelineBaseline,
+                checkpointHeldGoals.Keys.Concat(dispatchRecordWriteSkippedGoals), sweepTerminalizedGoalIds, intentBoundary.DurableGoalIds);
             if (checkpointGoalTick is not null)
             {
                 void CheckpointDecisions(IReadOnlyCollection<GoalId> goalIds, string kind)

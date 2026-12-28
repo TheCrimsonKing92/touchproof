@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -17,6 +18,42 @@ internal static class GoalKernelChange
         foreach (var goal in kernel.Goals)
             if (goal.PendingTimeline.Count > 0)
                 changedGoalIds.Add(goal.Id);
+    }
+
+    internal static Dictionary<GoalId, ProgressEvent?> CapturePendingTimeline(AgentOrchestratorKernel kernel) =>
+        kernel.Goals.ToDictionary(goal => goal.Id, goal => goal.PendingTimeline.LastOrDefault());
+
+    // Only expand a scheduled save. Seed history and a held disposition alone
+    // wait for the next goal save, as do entries behind a checkpoint hold.
+    internal static void AddTickTimeline(
+        AgentOrchestratorKernel kernel, HashSet<GoalId> changedGoalIds,
+        IReadOnlyDictionary<GoalId, ProgressEvent?> baseline, IEnumerable<string> held,
+        IReadOnlyCollection<GoalId> swept, IReadOnlyCollection<GoalId> durable)
+    {
+        if (changedGoalIds.Count == 0) return;
+
+        var pending = new HashSet<GoalId>();
+        IncludePendingTimeline(kernel, pending);
+        pending.ExceptWith(changedGoalIds);
+        pending.ExceptWith(swept);
+        pending.ExceptWith(durable);
+        pending.ExceptWith(held.Select(value => new GoalId(value)));
+
+        foreach (var id in pending)
+        {
+            if (kernel.RefreshState.TerminalWrites.ContainsKey(id))
+            {
+                changedGoalIds.Add(id);
+                continue;
+            }
+
+            var entries = kernel.GetGoal(id).PendingTimeline;
+            var count = entries.Count;
+            if (count > 0 && entries[^1].TickOutcome?.OutcomeKind == nameof(ConductorAdvanceOutcome.Held))
+                count--;
+            if (count > 0 && !ReferenceEquals(entries[count - 1], baseline.GetValueOrDefault(id)))
+                changedGoalIds.Add(id);
+        }
     }
 
     internal static IReadOnlyDictionary<GoalId, string> CaptureAll(AgentOrchestratorKernel kernel) =>
