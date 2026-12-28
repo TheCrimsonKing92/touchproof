@@ -1485,6 +1485,12 @@ public sealed class Goal
         get { lock (_timelineLock) return _pendingTimeline; }
     }
 
+    internal void AcknowledgeTimeline(IReadOnlyList<ProgressEvent> pending)
+    {
+        lock (_timelineLock)
+            _pendingTimeline = _pendingTimeline.RemoveRange(pending, ReferenceEqualityComparer.Instance);
+    }
+
     internal void Append(ProgressEvent progressEvent)
     {
         lock (_timelineLock)
@@ -1720,11 +1726,7 @@ public sealed class Goal
         {
             TickRowVersion = includeDeferredRows ? null : _tickRowVersion,
             CapturedPendingTimeline = pending,
-            AcknowledgeTimeline = pending.Count == 0 ? null : () =>
-            {
-                lock (_timelineLock)
-                    _pendingTimeline = _pendingTimeline.RemoveRange(pending, ReferenceEqualityComparer.Instance);
-            },
+            AcknowledgeTimeline = pending.Count == 0 ? null : () => AcknowledgeTimeline(pending),
             DeferredTimeline = includeDeferredRows ? null : _deferredTimeline
         };
     }
