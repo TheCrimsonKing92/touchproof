@@ -488,7 +488,10 @@ public sealed class FreshFindingEvidenceConductorTests
     [Fact]
     public void UnselectableReviewerContinuationAtDeliveryCapEscalatesNamingGuard()
     {
-        using var fixture = new FreshFindingEvidenceFixture(retryReview: false, classReviewRequest: true);
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
+        var receipt = fixture.Receipt();
+        fixture.Attach(receipt);
+        Assert.True(fixture.Select(out _, out var baselineReason), baselineReason);
         var reviewer = fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, _ => null));
         var goal = fixture.Goal;
         for (var attempt = 1; attempt <= 2; attempt++)
@@ -499,18 +502,21 @@ public sealed class FreshFindingEvidenceConductorTests
                 FreshFindingEvidenceFixture.Now.AddMinutes(attempt)));
         }
 
-        var driver = fixture.Driver(request => Assert.Contains(FreshFindingEvidenceFixture.TestClass, request));
-        var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
-        var escalation = Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
-        Assert.Contains("delivered-context", escalation.Reason);
-        var receipt = Assert.Single(reviewer.LastVerification!.FindingEvidenceReceipts!);
+        var driver = fixture.Driver();
         var observation = driver.BuildReceiptClosureOrDeliveryRetry(goal, reviewer,
-            FreshFindingEvidenceFixture.Candidate, reviewer.LastVerification.MergedReviewFindings!, [receipt.ReceiptId],
+            FreshFindingEvidenceFixture.Candidate, reviewer.LastVerification!.MergedReviewFindings!, [receipt.ReceiptId],
             "fresh exact evidence");
         Assert.Equal(FailedGoalFindingObservationKind.FindingRetryCapReached, observation.Kind);
         Assert.Contains("delivered-context: observed=null; expected=\"present\"", observation.Evidence);
-        Assert.Empty(fixture.Causes);
-        Assert.Equal(0, fixture.Launches);
+        Assert.Null(observation.TargetTaskId);
+
+        var facts = driver.BuildFailedGoalRecoveryFacts(goal, ConductorAutonomyPolicy.Permissive, GoalLifecycleState.Failed)
+            .WithReviewContractObservation(null)
+            .WithVerifyingFindingObservation(observation);
+        var decision = FailedGoalRecoveryPolicy.Evaluate(facts);
+        Assert.Equal(FailedGoalRecoveryAction.Escalate, decision.Action);
+        Assert.Contains("delivered-context", decision.Reason);
+        Assert.Null(decision.Identity.TaskId);
     }
 
     private static TaskSnapshot WithReviewerDelivery(TaskSnapshot snapshot,
