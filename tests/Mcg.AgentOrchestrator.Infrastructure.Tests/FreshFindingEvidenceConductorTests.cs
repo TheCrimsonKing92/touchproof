@@ -458,9 +458,58 @@ public sealed class FreshFindingEvidenceConductorTests
             FreshFindingEvidenceFixture.Candidate, reviewer.LastVerification!.MergedReviewFindings!, [receipt.ReceiptId],
             "fresh exact evidence");
 
-        Assert.Equal(FailedGoalFindingObservationKind.FindingEvidencePending, observation.Kind);
-        Assert.Equal("Reviewer evidence continuation held: delivered-context: observed=null; expected=\"present\"; " +
-            "candidate_sha=70e934810b0d94e45d596acd7b287cf798697691.", observation.Evidence);
+        Assert.Equal(FailedGoalFindingObservationKind.FindingEvidenceDeliveryRecorded, observation.Kind);
+        Assert.Equal(reviewer.Id, observation.TargetTaskId);
+        Assert.Contains("delivered-context: observed=null; expected=\"present\"", observation.Evidence);
+        Assert.Contains(receipt.ReceiptId, observation.Evidence);
+    }
+
+    [Fact]
+    public void UnselectableReviewerContinuationRoutesOneFreshReviewerRetry()
+    {
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
+        var receipt = fixture.Receipt();
+        fixture.Attach(receipt);
+        var reviewer = fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, _ => null));
+
+        var result = fixture.Driver().AdvanceOnce(fixture.Goal, ConductorAutonomyPolicy.Permissive);
+
+        Assert.IsNotType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Equal(RetryCause.CriterionEvidenceOwnerMismatch, Assert.Single(fixture.Causes));
+        var retry = Assert.Single(fixture.Goal.Timeline.Where(item =>
+            item.Kind == ProgressKind.TaskRetried && item.TaskId == reviewer.Id));
+        Assert.Contains("delivered-context: observed=null; expected=\"present\"", retry.Message);
+        Assert.Contains(receipt.ReceiptId, retry.Message);
+    }
+
+    [Fact]
+    public void UnselectableReviewerContinuationAtDeliveryCapEscalatesNamingGuard()
+    {
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
+        var receipt = fixture.Receipt();
+        fixture.Attach(receipt);
+        var reviewer = fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, _ => null));
+        var goal = fixture.Goal;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            goal.Append(new ProgressEvent(goal.Id, reviewer.Id, ProgressKind.TaskRetried,
+                $"{TaskRetryCauseReceiptLegacyReader.FindingEvidenceOnDemandPrefix} candidate_sha={FreshFindingEvidenceFixture.Candidate}; " +
+                $"finding_ids={FreshFindingEvidenceFixture.FindingId}; receipt_ids={receipt.ReceiptId};",
+                FreshFindingEvidenceFixture.Now.AddMinutes(attempt)));
+        }
+
+        var driver = fixture.Driver();
+        var observation = driver.BuildReceiptClosureOrDeliveryRetry(goal, reviewer,
+            FreshFindingEvidenceFixture.Candidate, reviewer.LastVerification!.MergedReviewFindings!, [receipt.ReceiptId],
+            "fresh exact evidence");
+        Assert.Equal(FailedGoalFindingObservationKind.FindingRetryCapReached, observation.Kind);
+        Assert.Contains("delivered-context: observed=null; expected=\"present\"", observation.Evidence);
+
+        var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+        var escalation = Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
+        Assert.Contains("delivered-context", escalation.Reason);
+        Assert.Empty(fixture.Causes);
+        Assert.Equal(0, fixture.Launches);
     }
 
     private static TaskSnapshot WithReviewerDelivery(TaskSnapshot snapshot,
