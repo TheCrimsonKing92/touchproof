@@ -147,16 +147,16 @@ internal sealed partial class ConductorDriver
         }
         ApplyPendingFailedGoalNotes(goal, pendingNotes);
         var targetTaskId = SandboxPreparationStartStatus.RecoveryTarget(goal, decision, _recordTaskNote);
+        var recoveryAttempt = FailedGoalRetryApplicationExecutor.RecoveryAttempt.Capture(goal, targetTaskId, decision);
         var application = FindingRoundBatchCoordinator.ApplyRetry(this, goal, verifyingFindingObservation?.BatchClosure,
             () => IsFailedGoalRecoveryContextCurrent(goal, policy, state, decision, out _),
             () =>
             {
                 FindingEvidenceContinuationCoordinator.RecordObservation(this, goal, targetTaskId, decision, verifyingFindingObservation);
-                return FailedGoalRetryApplicationExecutor.Apply(goal.Id, targetTaskId, decision,
-                    () => BuildCriterionRetryFeedback(goal, targetTaskId, decision),
-                    _recordTaskNote, _recordCriterionRetryFeedback, _retryTask, _retryTaskWithCauseReceipt);
+                return FailedGoalRetryApplicationExecutor.Apply(goal.Id, targetTaskId, decision, () => BuildCriterionRetryFeedback(goal, targetTaskId, decision),
+                    _recordTaskNote, _recordCriterionRetryFeedback, _retryTask, _retryTaskWithCauseReceipt, recoveryAttempt);
             });
-        if (RecoveryRetryIssuer.CheckApplication(goal, goalPrefix, policy, state, decision, targetTaskId, application) is { } failed)
+        if (RecoveryRetryIssuer.CheckApplication(goal, goalPrefix, policy, state, decision, targetTaskId, application, recoveryAttempt) is { } failed)
             return failed;
         if (application.Conflict is { } conflictMessage)
         {
