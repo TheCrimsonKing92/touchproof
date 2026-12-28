@@ -40,7 +40,7 @@ internal static class DispatchClassifierReceipt
         var heartbeat = verification.HeartbeatStandardOutputBytes is { } heartbeatBytes
             ? heartbeatBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)
             : "unknown";
-        var workerResult = DescribeWorkerResult(verification, workerResultPresent);
+        var workerResult = DescribeWorkerResult(rule, verification, workerResultPresent);
         var commitProvenance = DescribeCommitProvenance(task, verification, hasCommittedChanges);
         var duration = verification.DispatchStartedAt is { } startedAt
             ? Math.Max(0, (long)(verification.CompletedAt - startedAt).TotalMilliseconds)
@@ -71,11 +71,15 @@ internal static class DispatchClassifierReceipt
         return Encoding.UTF8.GetByteCount(output);
     }
 
-    private static string DescribeWorkerResult(TaskVerificationRecord verification, bool workerResultPresent)
+    private static string DescribeWorkerResult(
+        TaskOutcomeRule rule,
+        TaskVerificationRecord verification,
+        bool workerResultPresent)
     {
+        var blockerLimit = TaskOutcomeClassifier.IsIncompleteScopeDeclaration(rule.Token) ? int.MaxValue : 80;
         if (TryGetWorkerResultBlockersValue(verification, out var blockers))
         {
-            return $"present(blockers={SanitizeReceiptValue(blockers)})";
+            return $"present(blockers={SanitizeReceiptValue(blockers, blockerLimit)})";
         }
 
         if (workerResultPresent ||
@@ -83,7 +87,7 @@ internal static class DispatchClassifierReceipt
             verification.StandardError.Contains("WORKER_RESULT", StringComparison.OrdinalIgnoreCase))
         {
             return WorkerResultBlockers.TryFindBlocker(verification, out var blocker)
-                ? $"present(blockers={SanitizeReceiptValue(blocker)})"
+                ? $"present(blockers={SanitizeReceiptValue(blocker, blockerLimit)})"
                 : "present(blockers=absent)";
         }
 

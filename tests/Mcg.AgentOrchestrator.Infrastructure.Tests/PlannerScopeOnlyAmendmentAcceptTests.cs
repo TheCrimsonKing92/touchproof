@@ -774,4 +774,89 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         Assert.True(end > start, "Expected the Scope section after the declared Acceptance Criteria.");
         return Encoding.UTF8.GetBytes(text[start..end]);
     }
+
+    [Fact]
+    public Task Accept_without_grant_closes_the_wait_when_every_listed_path_is_already_declared() =>
+        VerifyDeclaredAcceptance(AcceptWithoutGrant);
+
+    [Fact]
+    public Task Accept_with_all_listed_grant_closes_the_wait_when_every_listed_path_is_already_declared() =>
+        VerifyDeclaredAcceptance(fixture =>
+        {
+            var workspace = CreateRefinedWorkspace(fixture.Root);
+            CreateGrantFile(workspace, GrantedPath);
+            return ExecuteAccept(fixture, workspace,
+                ["Apply the scoped answer.", "--amendment", "accept", "--grant-all-listed", "--grant-purpose", Purpose]);
+        });
+
+    [Fact]
+    public Task Accept_with_a_redundant_single_grant_closes_the_wait_when_every_listed_path_is_already_declared() =>
+        VerifyDeclaredAcceptance(fixture => AcceptWithGrant(fixture));
+
+    private static async Task VerifyDeclaredAcceptance(Func<AmendmentFixture, Task<OperatorIntentRecord>> accept)
+    {
+        using var fixture = new AmendmentFixture(objective: OwnedBrief.ReplaceLineEndings("\r\n"),
+            proposedText: ShortScopeNote, kind: "scope_grant");
+        fixture.Kernel.ReviseGoalBrief(fixture.Goal.Id, fixture.Goal.AuthoritativeBrief.Text + $"\r\n- `{GrantedPath}`");
+        var before = fixture.Goal.AuthoritativeBrief;
+        Assert.False(fixture.Request.IsCompleted);
+
+        var answer = await accept(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Applied, answer.Status);
+        Assert.True(fixture.Request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Equal(PlannerBriefAmendmentWaitState.Accepted, PlannerBriefAmendmentWaitSpec.Project(
+            fixture.Request, fixture.Kernel.GetPlannerBriefAmendmentRevisionPending(fixture.Goal.Id)));
+        Assert.Equal(before.Version, fixture.Goal.AuthoritativeBrief.Version);
+        Assert.Equal(DeclaredCriteriaBytes(before.Text), DeclaredCriteriaBytes(fixture.Goal.AuthoritativeBrief.Text));
+        Assert.Equal(before.Text, fixture.Goal.AuthoritativeBrief.Text);
+        Assert.Equal(WorkTaskStatus.Assigned, fixture.Planner.Status);
+    }
+
+    [Fact]
+    public async Task Conductor_accept_closes_the_wait_when_every_listed_path_is_already_declared()
+    {
+        using var fixture = new AuthorWorkerFileRequestGrantTests.Fixture(AgentRole.Planner);
+        const string path = AuthorWorkerFileRequestGrantTests.Fixture.Source;
+        var request = fixture.Amendment($"Criterion 1 unchanged. Scope adds `{path}`", $"{path}:2");
+        fixture.Kernel.ReviseGoalBrief(fixture.Goal.Id, fixture.Goal.AuthoritativeBrief.Text + $"\r\n- `{path}`");
+        var before = fixture.Goal.AuthoritativeBrief;
+
+        await fixture.RunAuthor("scope-add: Update the input handling.");
+        var answer = await fixture.Apply(Assert.Single(await fixture.Pending()));
+
+        Assert.Equal(OperatorIntentStatus.Applied, answer.Status);
+        Assert.True(request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        Assert.Equal(WorkTaskStatus.Assigned, fixture.Goal.Tasks.Single().Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Accept_with_a_declared_and_an_undeclared_path_adds_only_the_undeclared_path(bool allListed)
+    {
+        const string proposal = "Add `src/Existing.cs` and `tests/ScopedAnswer.cs` to Scope.";
+        using var fixture = new AmendmentFixture(objective: OwnedBrief.ReplaceLineEndings("\r\n"),
+            proposedText: proposal, kind: "scope_grant");
+        var before = fixture.Goal.AuthoritativeBrief;
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateGrantFile(workspace, "src/Existing.cs");
+        CreateGrantFile(workspace, GrantedPath);
+
+        var answer = await ExecuteAccept(fixture, workspace, allListed
+            ? ["Apply the scoped answer.", "--amendment", "accept", "--grant-all-listed", "--grant-purpose", Purpose]
+            : ["Apply the scoped answer.", "--amendment", "accept", "--grant-file", GrantedPath, "--grant-purpose", Purpose]);
+
+        Assert.Equal(OperatorIntentStatus.Applied, answer.Status);
+        Assert.True(fixture.Request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Contains("remaining: none", fixture.Request.AuthoritativeAnswer.Text, StringComparison.Ordinal);
+        var revised = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(before.Version + 1, revised.Version);
+        Assert.Equal(before.Text + $"\r\n- `{GrantedPath}` — {Purpose}", revised.Text.TrimEnd('\r', '\n'));
+        Assert.Contains("already declared in Scope", RecordRejectedScopeGrant(revised.Text, proposal), StringComparison.Ordinal);
+    }
 }
