@@ -8,7 +8,16 @@ internal sealed class ConductorStewardDeterministicRoute(
     IConductorStewardTrackedFileLister? files = null,
     IConductorStewardLaneSubstringResolver? lanes = null)
 {
-    private const string RejectionMarker = "[orchestrator Planner output contract rejection]";
+    internal const string RejectionMarker = "[orchestrator Planner output contract rejection]";
+    private static readonly Regex MarkerLine = new(
+        "^" + Regex.Escape(RejectionMarker) + @"\r?\n", RegexOptions.Multiline | RegexOptions.RightToLeft);
+    private static readonly Regex SelectorRefusal = new(
+        @"\bselectors match no declared test class:(?<list>[^;\r\n]*?)(?=\.(?:\s|$)|;|\r?$)",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant);
+    private static readonly Regex QuotedSelector = new(
+        """(?:^|,)[ \t]*(?:'(?<name>[^'\r\n]*)'|"(?<name>[^"\r\n]*)")[ \t]*(?=,|$)""",
+        RegexOptions.CultureInvariant);
+
     private const string MultipleEvidenceRequests = "Malformed PLANNER_EVIDENCE_REQUEST: exactly one evidence request may be emitted per round.";
     private const string SameLineRule = "Write the disposition and non-empty one-sentence plan summary on the same mapping line: N. maps to <subject>. disposition=planned; plan=<non-empty one-sentence summary>.";
     private const string ConcreteFileRule = "Cite a concrete repository-relative file path that exists at HEAD, without wildcards, or explicitly mark the path as new.";
@@ -54,6 +63,12 @@ internal sealed class ConductorStewardDeterministicRoute(
         if (string.IsNullOrWhiteSpace(blocker) || string.IsNullOrWhiteSpace(answer)) return null;
         return $"Resolve the Reviewer/Tester blocker on candidate {trigger.CandidateSha}: {blocker}\n" +
                $"Apply this authoritative clarification answer:\n{answer}\nRecheck the affected acceptance criteria.";
+    }
+
+    internal static string? LastRejectionPayload(string evidence)
+    {
+        var marker = MarkerLine.Match(evidence);
+        return marker.Success ? evidence[(marker.Index + marker.Length)..] : null;
     }
 
     private string? BuildPlannerText(ConductorStewardTrigger trigger, string worktree)
@@ -148,6 +163,22 @@ internal sealed class ConductorStewardDeterministicRoute(
             corrections.Add(WithPlanLine(
                 $"Offending ambiguous target citation: '{ambiguous.Citation}'. {instruction} {ConcreteFileRule} {SameLineRule}",
                 PlannerRejectionPlanLine.ForCitation(evidence, ambiguous.Citation)));
+        }
+        if (trigger.Kind == ConductorStewardTriggerKind.PlannerOutputContractRejected)
+        {
+            foreach (Match refusal in SelectorRefusal.Matches(LastRejectionPayload(trigger.Evidence) ?? evidence))
+            {
+                var selectors = QuotedSelector.Matches(refusal.Groups["list"].Value)
+                    .Select(match => match.Groups["name"].Value)
+                    .Where(name => !string.IsNullOrWhiteSpace(name))
+                    .Distinct(StringComparer.Ordinal)
+                    .Select(name => $"'{name}'").ToArray();
+                if (selectors.Length == 0) continue;
+                corrections.Add($"Unmatched test selectors: {string.Join(", ", selectors)}. " +
+                    "Replace each with a declared test class or an exact Class.Method. " +
+                    "For a new class this goal creates, name the class with its tests/ path in the brief " +
+                    "or in a PLANNER_BRIEF_AMENDMENT request, then replan.");
+            }
         }
         return corrections.Count == 0 ? null : string.Join(" ", corrections);
     }

@@ -26,26 +26,13 @@ internal static class ConductorStewardEvidenceBundle
         var bundle = new StringBuilder(Heading).AppendLine()
             .Append("Candidate commit: ").AppendLine(trigger.CandidateSha)
             .AppendLine("Failure and rejection lines:");
-        var reasonChars = 0;
-        var reasonLines = 0;
-        var truncated = false;
-        foreach (var segment in Regex.Split(trigger.Evidence, @"\r?\n| \| "))
+        AppendBoundedLines(bundle, Regex.Split(trigger.Evidence, @"\r?\n| \| ")
+            .Select(segment => segment.Trim()).Where(line => Reason.IsMatch(line)));
+        if (ConductorStewardDeterministicRoute.LastRejectionPayload(trigger.Evidence) is { } payload)
         {
-            var line = segment.Trim();
-            if (line.Length == 0 || !Reason.IsMatch(line)) continue;
-            if (reasonLines == MaxReasonLines || reasonChars == MaxReasonChars)
-            {
-                truncated = true;
-                break;
-            }
-            var allowed = Math.Min(MaxReasonLineChars, Math.Min(line.Length, MaxReasonChars - reasonChars));
-            bundle.AppendLine(line[..allowed]);
-            reasonChars += allowed;
-            reasonLines++;
-            if (allowed < line.Length) truncated = true;
+            bundle.AppendLine("Planner rejection reason:");
+            AppendBoundedLines(bundle, Regex.Split(payload, @"(?<=\n)").Where(line => !string.IsNullOrWhiteSpace(line)));
         }
-        if (reasonLines == 0) bundle.AppendLine("none found");
-        if (truncated) bundle.AppendLine("[failure lines truncated]");
 
         bundle.AppendLine("Cited repository paths:");
         var paths = RepositoryPath.Matches(string.Join("\n", trigger.Evidence, trigger.WorkerResult,
@@ -90,6 +77,31 @@ internal static class ConductorStewardEvidenceBundle
         if (paths.Length > MaxPaths) bundle.AppendLine("[additional paths truncated]");
         bundle.AppendLine().AppendLine(LessonsHeading).AppendLine(ConductorLessonSelector.Render(lessons));
         return bundle.ToString().TrimEnd();
+    }
+
+    private static void AppendBoundedLines(StringBuilder bundle, IEnumerable<string> lines)
+    {
+        var reasonChars = 0;
+        var reasonLines = 0;
+        var truncated = false;
+        foreach (var segment in lines)
+        {
+            if (reasonLines == MaxReasonLines || reasonChars == MaxReasonChars)
+            {
+                truncated = true;
+                break;
+            }
+            var line = segment.TrimEnd('\r', '\n');
+            var allowed = Math.Min(MaxReasonLineChars, Math.Min(line.Length, MaxReasonChars - reasonChars));
+            bundle.Append(line.AsSpan(0, allowed));
+            if (line.Length == segment.Length) bundle.AppendLine();
+            else bundle.Append(segment.AsSpan(line.Length));
+            reasonChars += allowed;
+            reasonLines++;
+            if (allowed < line.Length) truncated = true;
+        }
+        if (reasonLines == 0) bundle.AppendLine("none found");
+        if (truncated) bundle.AppendLine("[failure lines truncated]");
     }
 
     internal static bool PathExists(string worktree, string path)

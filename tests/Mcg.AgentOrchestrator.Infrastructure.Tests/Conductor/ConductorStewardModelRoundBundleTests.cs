@@ -74,6 +74,89 @@ public sealed class ConductorStewardModelRoundBundleTests
         Xunit.Assert.Contains("tracked-file lookup failed: IOException", Bundle(request!.StandardInput!));
     }
 
+    [Xunit.Fact]
+    public async Task Planner_rejection_keeps_the_five_class_refusal_verbatim()
+    {
+        using var temp = TempDirectory.Create();
+        WorkerProcessRunRequest? request = null;
+        var round = new ClaudeConductorStewardModelRound(Path.Combine(temp.Path, "receipts"),
+            (value, _) =>
+            {
+                request = value;
+                return Task.FromResult(new WorkerProcessRunResult(0, "adjudication", ""));
+            }, new FixedFiles(), (_, _) => false);
+        const string refusal = "Planner gate test obligation selectors match no declared test class: " +
+            "'AlphaTimelineTests', 'BravoLedgerTests', 'CharlieGateTests', 'DeltaRouteTests', 'EchoBundleTests'. " +
+            "Name a declared test class, an exact Class.Method, or a class the current brief creates, then replan.";
+        var trigger = Trigger("worker stderr\n[orchestrator Planner output contract rejection]\n" + refusal);
+
+        await round.DispatchAsync(trigger, temp.Path, CancellationToken.None);
+
+        Xunit.Assert.Contains(refusal, Bundle(request!.StandardInput!));
+    }
+
+    [Xunit.Fact]
+    public void Inline_marker_keeps_the_original_bundle()
+    {
+        var trigger = Trigger("worker stderr [orchestrator Planner output contract rejection]\nignored");
+        var bundle = ConductorStewardEvidenceBundle.Build(trigger, "unused", new FixedFiles(), (_, _) => false);
+        Xunit.Assert.Equal(string.Join(Environment.NewLine,
+            "## Precomputed evidence bundle", "Candidate commit: candidate-sha", "Failure and rejection lines:",
+            "worker stderr [orchestrator Planner output contract rejection]", "Cited repository paths:",
+            "none found", "", "## Operator lessons", "none"), bundle);
+    }
+
+    [Xunit.Fact]
+    public void Marker_free_bundle_retains_original_filter_and_format()
+    {
+        var trigger = Trigger("ignored |  reason: bad mapping  \nmore noise");
+        var bundle = ConductorStewardEvidenceBundle.Build(trigger, "unused", new FixedFiles(), (_, _) => false);
+        Xunit.Assert.Equal(string.Join(Environment.NewLine,
+            "## Precomputed evidence bundle", "Candidate commit: candidate-sha", "Failure and rejection lines:",
+            "reason: bad mapping", "Cited repository paths:", "none found", "", "## Operator lessons", "none"), bundle);
+    }
+
+    [Xunit.Fact]
+    public void Last_marker_has_independent_bounds_and_retains_spacing()
+    {
+        const string marker = "[orchestrator Planner output contract rejection]";
+        var trigger = Trigger($"{marker}\nstale\n{marker}\r\n  one | two  \r\n" + new string('x', 401));
+        var bundle = ConductorStewardEvidenceBundle.Build(trigger, "unused", new FixedFiles(), (_, _) => false);
+        Xunit.Assert.DoesNotContain("stale", bundle);
+        Xunit.Assert.Contains("Planner rejection reason:" + Environment.NewLine + "  one | two  \r\n" +
+            new string('x', 400) + Environment.NewLine + "[failure lines truncated]", bundle);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(null, "worker stderr")]
+    [Xunit.InlineData("  ", "worker stderr")]
+    [Xunit.InlineData("selectors match no declared test class: 'AlphaTests'.", "worker stderr")]
+    [Xunit.InlineData("selectors match no declared test class: 'AlphaTests'.",
+        "worker stderr\r\n[orchestrator Planner output contract rejection]\r\nselectors match no declared test class: 'AlphaTests'.\r\n")]
+    public void Planner_verification_carries_the_rejection_reason_once(string? reason, string stderr)
+    {
+        using var harness = new StewardHarness("B");
+        var now = DateTimeOffset.UtcNow;
+        harness.Kernel.RecordTaskDispatch(harness.Goal.Id, harness.Task.Id,
+            new Mcg.AgentOrchestrator.Core.TaskDispatchRecord("worker", "test.exe", harness.Root, now, BaseCommit: StewardHarness.Sha));
+        harness.Kernel.RecordTaskVerification(harness.Goal.Id, harness.Task.Id,
+            new Mcg.AgentOrchestrator.Core.TaskVerificationRecord("test.exe", harness.Root, 1, "", stderr, now,
+                WorkerResultPresent: true, OrchestratorFailureReason: reason, CompletionVerdictRule: "planner-output-contract-rejected"));
+        harness.Kernel.ReportTaskProgress(harness.Goal.Id, harness.Task.Id, Mcg.AgentOrchestrator.Core.WorkTaskStatus.Failed, "failed");
+
+        var trigger = Xunit.Assert.Single(new ConductorStewardTriggerDetector().Detect(harness.Goal));
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            Xunit.Assert.Equal(stderr, trigger.Evidence);
+            return;
+        }
+        var expected = stderr == "worker stderr"
+            ? $"worker stderr\n[orchestrator Planner output contract rejection]\n{reason}\n"
+            : stderr;
+        Xunit.Assert.Equal(expected, trigger.Evidence);
+        Xunit.Assert.NotNull(new ConductorStewardDeterministicRoute().TryBuild(trigger, "unused"));
+    }
+
     private static string Bundle(string prompt)
     {
         var start = prompt.IndexOf(ConductorStewardEvidenceBundle.Heading, StringComparison.Ordinal);
