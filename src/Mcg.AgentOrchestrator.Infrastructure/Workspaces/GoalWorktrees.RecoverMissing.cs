@@ -1,10 +1,23 @@
 using Mcg.AgentOrchestrator.Core;
+using Kind = Mcg.AgentOrchestrator.Infrastructure.GoalWorktreeCustodyObservation;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
+public enum GoalWorktreeCustodyObservation
+{
+    None, Unclassified, Missing, VerifiedExisting, Restored, OwnerRefused, TransientInspection,
+    RedirectedPath, ForeignRegistration, LockedRegistration, StaleHead, PartialTree,
+    ForeignMetadata, DirtyTrackedStatus, PathAppeared, TipChanged
+}
+
+public enum GoalWorktreeCustodyDirective { Stop, Reuse, Recover }
+
 public sealed record GoalWorktreeRecoveryResult(
     GoalId GoalId, string CanonicalPath, string Branch, string? PreservedTip,
-    bool Succeeded, bool Recreated, string Observation);
+    bool Succeeded, bool Recreated, string Observation)
+{
+    public GoalWorktreeCustodyObservation Custody { get; init; }
+}
 
 public static partial class GoalWorktrees
 {
@@ -12,8 +25,9 @@ public static partial class GoalWorktrees
     // Eligibility is re-read inside the same root lock used by creation and sweeping.
     public static GoalWorktreeRecoveryResult RecoverMissing(
         string executionDirectory, GoalId goalId, Func<string?> readOwnerRefusal,
-        Action<GoalWorktreeRecoveryResult> recordReceipt, GoalWorktreeCleanupHooks? hooks = null) =>
-        RecoverMissingCore(executionDirectory, goalId, readOwnerRefusal, recordReceipt, hooks, heldRootLock: null);
+        Action<GoalWorktreeRecoveryResult> recordReceipt, GoalWorktreeCleanupHooks? hooks = null,
+        Func<Kind, GoalWorktreeCustodyDirective>? decide = null) =>
+        RecoverMissingCore(executionDirectory, goalId, readOwnerRefusal, recordReceipt, hooks, heldRootLock: null, decide: decide);
 
     // Initial creation and existing-branch recovery share the same root-lock lifetime.
     // The caller's authoritative lifecycle history controls whether initial creation is allowed.
@@ -67,21 +81,29 @@ public static partial class GoalWorktrees
 
     private static GoalWorktreeRecoveryResult RecoverMissingCore(
         string executionDirectory, GoalId goalId, Func<string?> readOwnerRefusal,
-        Action<GoalWorktreeRecoveryResult> recordReceipt, GoalWorktreeCleanupHooks? hooks, GoalWorktreeRootLock? heldRootLock)
+        Action<GoalWorktreeRecoveryResult> recordReceipt, GoalWorktreeCleanupHooks? hooks, GoalWorktreeRootLock? heldRootLock,
+        Func<Kind, GoalWorktreeCustodyDirective>? decide = null)
     {
         ArgumentNullException.ThrowIfNull(readOwnerRefusal);
         ArgumentNullException.ThrowIfNull(recordReceipt);
         var path = WorktreePath(executionDirectory, goalId);
         var branch = BranchName(goalId);
         string? tip = null;
-        GoalWorktreeRecoveryResult Result(bool success, bool recreated, string observation) =>
-            new(goalId, path, branch, tip, success, recreated, observation);
+        GoalWorktreeRecoveryResult Result(Kind custody, bool success, bool recreated, string observation) =>
+            new(goalId, path, branch, tip, success, recreated, observation) { Custody = custody };
+
+        void RequireDirective(Kind observation, GoalWorktreeCustodyDirective expected)
+        {
+            if (decide is not null && decide(observation) != expected)
+                throw new CustodyException(Kind.Unclassified, $"custody refused for {observation}");
+        }
+
         GoalWorktreeRecoveryResult RecoverLocked()
         {
             using var rootLock = heldRootLock is null ? GoalWorktreeRootLock.TryAcquire(Path.GetDirectoryName(path)!,
                 TimeSpan.FromMilliseconds(GitCli.DefaultTimeoutMilliseconds)) : null;
-            if (rootLock is null && heldRootLock is null) return Result(false, false, "creation/sweep lock unavailable");
-            if (readOwnerRefusal() is { } owner) return Result(false, false, owner);
+            if (rootLock is null && heldRootLock is null) return Result(Kind.TransientInspection, false, false, "creation/sweep lock unavailable");
+            if (readOwnerRefusal() is { } owner) return Result(Kind.OwnerRefused, false, false, owner);
             RequireUnredirectedRecoveryPath(path);
             var listing = GoalWorktreeRegistrationListing.Read(executionDirectory, hooks ?? new());
             RequireRecoveryListing(listing);
@@ -91,22 +113,32 @@ public static partial class GoalWorktrees
             {
                 // A concurrent completed recovery is reusable; an empty/partial checkout is not.
                 VerifyRecoveredWorktree(executionDirectory, path, branch, tip, registration);
-                var reused = Result(true, false, "reused verified existing worktree");
+                RequireDirective(Kind.VerifiedExisting, GoalWorktreeCustodyDirective.Reuse);
+                var reused = Result(Kind.VerifiedExisting, true, false, "reused verified existing worktree");
                 recordReceipt(reused);
                 return reused;
             }
-            if (registration is { Locked: true }) throw new InvalidOperationException("canonical registration is locked");
+            if (registration is { Locked: true }) throw new CustodyException(Kind.LockedRegistration, "canonical registration is locked");
             if (registration is not null && registration.Head != tip)
-                throw new InvalidOperationException("stale registration HEAD differs from preserved branch tip");
+                throw new CustodyException(Kind.StaleHead, "stale registration HEAD differs from preserved branch tip");
             // Recheck immediately before the single exact-path mutation. No cleanup, prune,
             // branch creation, freshness merge, reset or retry is authorized here.
             RequireUnredirectedRecoveryPath(path);
-            if (Directory.Exists(path) || File.Exists(path)) throw new InvalidOperationException("canonical path appeared before recovery");
-            if (readOwnerRefusal() is { } changedOwner) return Result(false, false, changedOwner);
+            if (Directory.Exists(path) || File.Exists(path)) throw new CustodyException(Kind.PathAppeared, "canonical path appeared before recovery");
+            if (readOwnerRefusal() is { } changedOwner) return Result(Kind.OwnerRefused, false, false, changedOwner);
+            var current = GoalWorktreeRegistrationListing.Read(executionDirectory, hooks ?? new());
+            RequireRecoveryListing(current);
+            var confirmed = RecoveryRegistration(current, path, branch);
+            if (confirmed is { Locked: true })
+                throw new CustodyException(Kind.LockedRegistration, "canonical registration is locked");
+            // Moving the branch also changes the HEAD reported by the registration listing.
             if (ReadRecoveryRevision(executionDirectory, $"refs/heads/{branch}^{{commit}}") != tip)
-                throw new InvalidOperationException("branch tip changed before recovery");
+                throw new CustodyException(Kind.TipChanged, "branch tip changed before recovery");
+            if (confirmed != registration)
+                throw new CustodyException(Kind.ForeignRegistration, "registration changed before recovery");
             RequireUnredirectedRecoveryPath(path);
-            if (Directory.Exists(path) || File.Exists(path)) throw new InvalidOperationException("canonical path appeared before recovery");
+            if (Directory.Exists(path) || File.Exists(path)) throw new CustodyException(Kind.PathAppeared, "canonical path appeared before recovery");
+            RequireDirective(Kind.Missing, GoalWorktreeCustodyDirective.Recover);
             var add = AddWorktree(executionDirectory, path, branch, branchExists: true,
                 recoverStaleRegistration: registration is not null);
             RequireRecoveryGit(add, "worktree add");
@@ -114,7 +146,8 @@ public static partial class GoalWorktrees
             RequireRecoveryListing(after);
             RequireUnredirectedRecoveryPath(path);
             VerifyRecoveredWorktree(executionDirectory, path, branch, tip, RecoveryRegistration(after, path, branch));
-            var recovered = Result(true, true, registration is null ? "absent registration restored" : "exact stale registration restored");
+            RequireDirective(Kind.Restored, GoalWorktreeCustodyDirective.Reuse);
+            var recovered = Result(Kind.Restored, true, true, registration is null ? "absent registration restored" : "exact stale registration restored");
             // Persist success before releasing root protection or reporting readiness.
             recordReceipt(recovered);
             return recovered;
@@ -123,24 +156,37 @@ public static partial class GoalWorktrees
         try { result = RecoverLocked(); }
         catch (OperationCanceledException ex)
         {
-            recordReceipt(Result(false, false, $"recovery interrupted: {ex.Message}"));
+            recordReceipt(Result(Kind.TransientInspection, false, false, $"recovery interrupted: {ex.Message}"));
             throw;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
             ArgumentException or System.ComponentModel.Win32Exception or TimeoutException)
         {
-            result = Result(false, false, ex.Message);
+            var kind = ex switch
+            {
+                CustodyException observed => observed.Evidence,
+                TimeoutException => Kind.TransientInspection,
+                System.ComponentModel.Win32Exception { NativeErrorCode: 32 or 33 } => Kind.TransientInspection,
+                IOException { HResult: unchecked((int)0x80070020) or unchecked((int)0x80070021) } => Kind.TransientInspection,
+                _ => Kind.Unclassified
+            };
+            result = Result(kind, false, false, ex.Message);
         }
         if (!result.Succeeded) recordReceipt(result);
         return result;
     }
 
+    private sealed class CustodyException(Kind kind, string message) : InvalidOperationException(message)
+    {
+        internal Kind Evidence { get; } = kind;
+    }
+
     private static void RequireRecoveryListing(GoalWorktreeRegistrationListing listing)
     {
         if (!listing.Succeeded || !listing.Terminated)
-            throw new InvalidOperationException($"registration listing unavailable: {listing.FailureReason ?? "unterminated listing"}");
+            throw new CustodyException(Kind.TransientInspection, $"registration listing unavailable: {listing.FailureReason ?? "unterminated listing"}");
         if (listing.Records.GroupBy(r => r.Path, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Any(g => g.Count() != 1))
-            throw new InvalidOperationException("duplicate worktree registrations");
+            throw new CustodyException(Kind.ForeignRegistration, "duplicate worktree registrations");
     }
 
     private static GoalWorktreeRegistration? RecoveryRegistration(GoalWorktreeRegistrationListing listing, string path, string branch)
@@ -149,18 +195,23 @@ public static partial class GoalWorktrees
         var canonical = GoalWorktreeLayout.NormalizePath(path);
         var matches = listing.Records.Where(r => string.Equals(r.Path, canonical, comparison)).ToArray();
         if (matches.Length > 1 || matches.Any(r => r.Branch != $"refs/heads/{branch}" || r.Bare))
-            throw new InvalidOperationException("canonical path has a foreign or ambiguous registration");
+            throw new CustodyException(Kind.ForeignRegistration, "canonical path has a foreign or ambiguous registration");
         if (listing.Records.Any(r => r.Branch == $"refs/heads/{branch}" && !string.Equals(r.Path, canonical, comparison)))
-            throw new InvalidOperationException("expected branch is registered at another path");
+            throw new CustodyException(Kind.ForeignRegistration, "expected branch is registered at another path");
         return matches.SingleOrDefault();
     }
 
     private static void VerifyRecoveredWorktree(string repo, string path, string branch, string tip, GoalWorktreeRegistration? registration)
     {
         if (!File.Exists(Path.Combine(path, ".git")) || registration is null || registration.Locked || registration.Head != tip)
-            throw new InvalidOperationException("existing directory or registration is incomplete, partial or locked");
+            throw new CustodyException(registration switch
+            {
+                { Locked: true } => Kind.LockedRegistration,
+                { Head: var head } when head != tip => Kind.StaleHead,
+                _ => Kind.PartialTree
+            }, "existing directory or registration is incomplete, partial or locked");
         if ((File.GetAttributes(Path.Combine(path, ".git")) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException("redirected worktree Git link");
+            throw new CustodyException(Kind.RedirectedPath, "redirected worktree Git link");
         GitCli.GitResult QueryPath(string directory, string operation, params string[] arguments) =>
             GitPathQuery.Run(directory, () =>
             {
@@ -174,18 +225,18 @@ public static partial class GoalWorktrees
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!string.Equals(GoalWorktreeLayout.NormalizePath(expectedCommon.Output.Trim()), GoalWorktreeLayout.NormalizePath(actualCommon.Output.Trim()), comparison) ||
             !string.Equals(GoalWorktreeLayout.NormalizePath(topLevel.Output.Trim()), GoalWorktreeLayout.NormalizePath(path), comparison))
-            throw new InvalidOperationException("worktree Git metadata belongs to a foreign repository or path");
+            throw new CustodyException(Kind.ForeignMetadata, "worktree Git metadata belongs to a foreign repository or path");
         var symbolic = GitCli.Run(path, "symbolic-ref", "--quiet", "HEAD");
         RequireRecoveryGit(symbolic, "symbolic HEAD");
         if (symbolic.Output.Trim() != $"refs/heads/{branch}" || ReadRecoveryRevision(path, "HEAD^{commit}") != tip ||
             ReadRecoveryRevision(repo, $"refs/heads/{branch}^{{commit}}") != tip)
-            throw new InvalidOperationException("recovered branch or HEAD differs from preserved branch tip");
+            throw new CustodyException(Kind.StaleHead, "recovered branch or HEAD differs from preserved branch tip");
         // Valid metadata alone also describes a failed checkout. Observe both index and
         // working tree before reuse, without refreshing, resetting or repairing either.
         var status = GitCli.Run(path, "status", "--porcelain=v1", "--untracked-files=no");
         RequireRecoveryGit(status, "tracked checkout status");
         if (!string.IsNullOrWhiteSpace(status.Output))
-            throw new InvalidOperationException("existing directory has incomplete or dirty tracked checkout state");
+            throw new CustodyException(Kind.DirtyTrackedStatus, "existing directory has incomplete or dirty tracked checkout state");
     }
 
     private static string ReadRecoveryRevision(string repo, string revision)
@@ -194,14 +245,18 @@ public static partial class GoalWorktrees
         RequireRecoveryGit(result, revision);
         var commit = result.Output.Trim();
         if (commit.Length is not (40 or 64) || !commit.All(Uri.IsHexDigit))
-            throw new InvalidOperationException($"unusable revision for {revision}");
+            throw new CustodyException(Kind.Unclassified, $"unusable revision for {revision}");
         return commit;
     }
 
     private static void RequireRecoveryGit(GitCli.GitResult result, string operation)
     {
         if (!result.ProcessStarted || result.ExitCode != 0 || result.DrainTimedOut)
-            throw new InvalidOperationException($"{operation} failed: exit={result.ExitCode} started={result.ProcessStarted} drain_timed_out={result.DrainTimedOut} {result.Error}");
+        {
+            var kind = !result.ProcessStarted || result.DrainTimedOut || result.ExitCode == -1
+                ? Kind.TransientInspection : Kind.Unclassified;
+            throw new CustodyException(kind, $"{operation} failed: exit={result.ExitCode} started={result.ProcessStarted} drain_timed_out={result.DrainTimedOut} {result.Error}");
+        }
     }
 
     private static void RequireUnredirectedRecoveryPath(string path)
@@ -212,7 +267,7 @@ public static partial class GoalWorktrees
             {
                 var attributes = File.GetAttributes(component);
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException($"redirected recovery path component: {component}");
+                    throw new CustodyException(Kind.RedirectedPath, $"redirected recovery path component: {component}");
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }
