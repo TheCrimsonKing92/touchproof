@@ -109,5 +109,50 @@ public sealed class OwnerConsoleStampedFileCacheTests : IDisposable
         Assert.Equal(2, reads);
     }
 
+    [Fact]
+    public void Get_ReloadsEqualLengthRewriteWithRestoredTimestamps()
+    {
+        File.WriteAllText(FilePath, "alpha");
+        var creation = File.GetCreationTimeUtc(FilePath);
+        var written = File.GetLastWriteTimeUtc(FilePath);
+        var reads = 0;
+        var cache = new OwnerConsoleStampedFileCache<string>(FilePath, path =>
+        {
+            reads++;
+            return File.ReadAllText(path);
+        });
+
+        Assert.Equal("alpha", cache.Get());
+        File.WriteAllText(FilePath, "omega");
+        File.SetCreationTimeUtc(FilePath, creation);
+        File.SetLastWriteTimeUtc(FilePath, written);
+
+        Assert.Equal("omega", cache.Get());
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public void Get_ReusesHeldValueAboveFingerprintLimitWhenMetadataIsUnchanged()
+    {
+        var original = new string('a', 16 * 1024 + 1);
+        File.WriteAllText(FilePath, original);
+        var creation = File.GetCreationTimeUtc(FilePath);
+        var written = File.GetLastWriteTimeUtc(FilePath);
+        var reads = 0;
+        var cache = new OwnerConsoleStampedFileCache<string>(FilePath, path =>
+        {
+            reads++;
+            return File.ReadAllText(path);
+        });
+
+        Assert.Equal(original, cache.Get());
+        File.WriteAllText(FilePath, new string('b', original.Length));
+        File.SetCreationTimeUtc(FilePath, creation);
+        File.SetLastWriteTimeUtc(FilePath, written);
+
+        Assert.Equal(original, cache.Get());
+        Assert.Equal(1, reads);
+    }
+
     public void Dispose() => SharedTestSupport.RemoveTempDirectory(_directory);
 }

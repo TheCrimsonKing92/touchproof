@@ -385,6 +385,39 @@ public sealed class AgentOutputDirectivesTests
     }
 
     [Xunit.Fact]
+    public void ParseHumanInputRequestKeepsPlannerQuestionBesideEvidence()
+    {
+        var parsed = AgentOutputDirectives.ParseHumanInputRequest("""
+            HUMAN_INPUT: Should criterion 1 change?
+            PLANNER_EVIDENCE_REQUEST: {"criterion_index":1,"evidence_key":"receipt","availability":"retrievable","store":"goal-events","needed":"stdout","reason":"inaccessible"}
+            """, AgentRole.Planner);
+
+        Assert.False(parsed.IsMalformed, parsed.Diagnostic);
+        Assert.Null(parsed.Directive);
+        Assert.Equal(1, parsed.EvidenceLineCount);
+        Assert.Collection(parsed.Directives,
+            question =>
+            {
+                Assert.Equal("Should criterion 1 change?", question.Question);
+                Assert.Null(question.PlannerEvidence);
+            },
+            evidence => Assert.Equal("receipt", evidence.PlannerEvidence?.EvidenceKey));
+    }
+
+    [Xunit.Fact]
+    public void ParseHumanInputRequestRejectsDeveloperQuestionBesideEvidence()
+    {
+        var parsed = AgentOutputDirectives.ParseHumanInputRequest("""
+            HUMAN_INPUT: Should criterion 1 change?
+            PLANNER_EVIDENCE_REQUEST: {"criterion_index":1,"evidence_key":"receipt","availability":"retrievable","store":"goal-events","needed":"stdout","reason":"inaccessible"}
+            """, AgentRole.Developer);
+
+        Assert.True(parsed.IsMalformed);
+        Assert.Empty(parsed.Directives);
+        Assert.Equal("PLANNER_EVIDENCE_REQUEST is valid only for the Planner role", parsed.Diagnostic);
+    }
+
+    [Xunit.Fact]
     public void ParseHumanInputRequestClassifiesRetrievablePlannerEvidenceAndUsesStableFingerprint()
     {
         const string first =

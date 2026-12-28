@@ -74,14 +74,15 @@ internal static class AcceptanceLaneStackReport
 
         void EndThread()
         {
-            if (threadId is null || FindTestFrame(frames) is not { } index) return;
+            if (threadId is null || FindTestFrame(frames) is not { } match) return;
+            var (index, classOnly) = match;
             testThreads++;
             if (displayed.Count >= threadLimit) return;
 
             var test = frames[index];
             var selected = frames.Take(Math.Min(index + 1, ThreadFrameLimit - 1)).ToList();
             if (index >= selected.Count) selected.Add(test);
-            var method = TestMethod(test);
+            var method = classOnly ? TestClass(test) : TestMethod(test);
             var truncated = index + 1 > selected.Count || method.Length > TextLimit || selected.Any(frame => frame.Length > TextLimit);
             displayed.Add(new(threadId, Bound(method), selected.Select(Bound).ToArray(), truncated));
         }
@@ -113,18 +114,40 @@ internal static class AcceptanceLaneStackReport
         return text.ToString();
     }
 
-    private static int? FindTestFrame(IReadOnlyList<string> frames)
+    private static (int Index, bool ClassOnly)? FindTestFrame(IReadOnlyList<string> frames)
     {
         int? application = null;
+        int? innermostTest = null;
+        var outermostManaged = -1;
         for (var i = 0; i < frames.Count; i++)
         {
             var frame = frames[i];
             if (frame == "[Native Frames]") continue;
+            outermostManaged = i;
             var module = frame.AsSpan(0, frame.IndexOf('!'));
-            if (IsTestInvoker(module, frame)) return application;
+            if (IsTestInvoker(module, frame)) return application is int index ? (index, false) : null;
             if (!IsFramework(module)) application = i;
+            if (innermostTest is null)
+            {
+                if (module.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) module = module[..^4];
+                if (module.EndsWith(".Tests", StringComparison.Ordinal))
+                    innermostTest = i;
+            }
         }
-        return null;
+        // The outermost managed frame can be the test host entry point even when no test is active.
+        return innermostTest is int fallback && fallback < outermostManaged ? (fallback, true) : null;
+    }
+
+    private static string TestClass(string frame)
+    {
+        var member = frame.AsSpan(frame.IndexOf('!') + 1);
+        var signature = member.IndexOf('(');
+        if (signature >= 0) member = member[..signature];
+        var separator = member.IndexOf('+');
+        if (separator < 0) separator = member.LastIndexOf('.');
+        var type = separator < 0 ? member : member[..separator];
+        var generic = type.IndexOf('`');
+        return (generic >= 0 ? type[..generic] : type).ToString();
     }
 
     private static bool IsTestInvoker(ReadOnlySpan<char> module, string frame) =>

@@ -27,6 +27,18 @@ internal static class PlannerEvidenceCompletion
         return hasUnattributedAttempt && (batch.IsMalformed || batch.Directives.Count != 0);
     }
 
+    // Only structured evidence may reach the recorder and later ownership projection.
+    internal static HumanInputDirective? SeparateScopeQuestion(ref HumanInputDirectiveParseResult? batch)
+    {
+        if (batch?.Directives is not [{ Kind: HumanWaitKind.SpecClarification, PlannerEvidence: null } question,
+                { PlannerEvidence: not null }, ..])
+            return null;
+
+        var evidence = batch.Directives.Skip(1).ToArray();
+        batch = batch with { Directive = evidence.Length == 1 ? evidence[0] : null, Directives = evidence };
+        return question;
+    }
+
     private static bool IsSupersededDispatch(Goal goal, TaskSpec task, TaskVerificationRecord verification,
         TaskDispatchRecord dispatch)
     {
@@ -73,6 +85,7 @@ internal static class PlannerEvidenceCompletion
         {
             briefVersion = execution.PlannerEvidenceBriefVersion;
             batch = AgentOutputDirectives.ParseHumanInputRequest(execution.AuthoritativeOutput ?? "", AgentRole.Planner);
+            SeparateScopeQuestion(ref batch);
             recordedAt = execution.CompletedAt;
         }
         return batch is not null && briefVersion == goal.AuthoritativeBrief.Version;

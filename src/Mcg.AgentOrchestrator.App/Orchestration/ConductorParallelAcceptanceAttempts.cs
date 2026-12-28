@@ -2734,7 +2734,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 }
 
                 var run = FromArtifact(candidate, artifact);
-                return PersistResultCandidate(attempt, run, verifierResultRecorded: run.Acceptance is not null);
+                return PersistResultCandidate(attempt, run, verifierResultRecorded: run.Acceptance is not null, artifact);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
             {
@@ -2890,7 +2890,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     private ConductorParallelAcceptanceAttemptDecision PersistResultCandidate(
         ConductorParallelAcceptanceAttempt attempt,
         ConductorParallelAcceptanceRunResult run,
-        bool verifierResultRecorded)
+        bool verifierResultRecorded,
+        ConductorParallelAcceptanceRunArtifact? artifact = null)
     {
         ConductorParallelAcceptanceAttempt updated;
         lock (MetadataWriteGate)
@@ -2917,6 +2918,14 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Replay)
                     return EnsureRepeatRunMeasurement(ConductorParallelAcceptanceAttemptDecision.Completed(current, run));
                 completed = decision.State.Attempt!;
+                if (completed.Outcome == ConductorParallelAcceptanceAttemptOutcome.Failed && artifact is not null)
+                {
+                    completed = completed with
+                    {
+                        ReplayResultFingerprint = HashReplayResult(JsonSerializer.Serialize(artifact, JsonOptions)),
+                        OriginalFocusedReceipt = CaptureOriginalFocusedReceipt(current, run)
+                    };
+                }
             }
             else
             {

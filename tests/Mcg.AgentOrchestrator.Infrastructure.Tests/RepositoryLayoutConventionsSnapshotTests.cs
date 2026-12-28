@@ -2,6 +2,7 @@
 public sealed class RepositoryLayoutConventionsSnapshotTests
 {
     [Theory]
+    [Xunit.Trait("Category", "FullVerificationOnly")]
     [InlineData(true)]
     [InlineData(false)]
     public void RealRepositoryOverloadsReturnIdenticalOrderedViolations(bool useSeededInventories)

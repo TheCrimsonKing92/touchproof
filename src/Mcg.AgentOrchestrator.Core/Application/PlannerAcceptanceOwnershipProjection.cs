@@ -49,7 +49,11 @@ internal sealed class PlannerAcceptanceOwnershipProjection(
                 if (!PlannerEvidenceCompletion.TryGetCurrentAcceptedBatch(goal, task, out var batch, out var brief, out var at) ||
                     batch is null || batch.Directives.Count == 0) continue;
                 var diagnostic = PlannerEvidenceRecorder.PlanOwnership(goal, task, batch, brief, at, out var planned);
-                if (diagnostic is not null) throw new InvalidOperationException(diagnostic);
+                if (diagnostic is not null)
+                {
+                    if (IsStoredOwnershipConflict(diagnostic)) throw new InvalidOperationException(diagnostic);
+                    continue;
+                }
                 // Require the original host-recorded identity/payload, never a task
                 // status or a rehydrated worker claim alone.
                 foreach (var source in planned.SelectMany(item => item.PlannerSources ?? []).Where(source =>
@@ -77,6 +81,12 @@ internal sealed class PlannerAcceptanceOwnershipProjection(
             return reconciled;
         }
     }
+
+    // Goal.PlanPlannerAcceptanceOwnership reports stored authority conflicts through
+    // the same diagnostic channel as batch validation.
+    private static bool IsStoredOwnershipConflict(string diagnostic) =>
+        diagnostic.StartsWith("Planner ownership conflict:", StringComparison.Ordinal) ||
+        diagnostic.StartsWith("Conflicting accepted Planner directive ", StringComparison.Ordinal);
 
     private static bool HasTerminalLifecycle(Goal goal) =>
         goal.LifecycleStatus is GoalStatus.Completed or GoalStatus.Failed or GoalStatus.Cancelled or GoalStatus.Superseded;

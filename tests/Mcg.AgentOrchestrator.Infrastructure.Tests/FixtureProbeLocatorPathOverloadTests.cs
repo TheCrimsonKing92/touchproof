@@ -5,6 +5,54 @@ using Mcg.AgentOrchestrator.Infrastructure.Tests;
 public sealed class FixtureProbeLocatorPathOverloadTests
 {
     private const string ProbeProject = "Mcg.AgentOrchestrator.SupervisorLaunchProbe";
+    private const string ConsoleProbe = "Mcg.AgentOrchestrator.ConsoleIoProbe";
+
+    [Fact]
+    public void ManagedRunnerClosure_FindsConsoleIoProbeApphost() => WithManagedClosure((closure, sibling) =>
+    {
+        File.WriteAllText(Path.Combine(closure, ConsoleProbe + ".exe"), "apphost");
+
+        Assert.Equal(closure, FixtureProbeLocator.FindDirectory(closure, "Debug", ConsoleProbe, ConsoleProbe + ".exe"));
+        Assert.Equal([sibling, closure],
+            FixtureProbeLocator.TriedPaths(closure, "Debug", ConsoleProbe, ConsoleProbe + ".exe"));
+    });
+
+    [Fact]
+    public void ManagedRunnerClosure_WithoutApphostReturnsNullAndReportsClosure() => WithManagedClosure((closure, sibling) =>
+    {
+        Assert.Null(FixtureProbeLocator.FindDirectory(closure, "Debug", ConsoleProbe, ConsoleProbe + ".exe"));
+        Assert.Equal([sibling, closure],
+            FixtureProbeLocator.TriedPaths(closure, "Debug", ConsoleProbe, ConsoleProbe + ".exe"));
+    });
+
+    [Fact]
+    public void ProbeExecutable_MissingApphostMessageNamesEveryTriedPath() => WithManagedClosure((closure, _) =>
+    {
+        var paths = FixtureProbeLocator.TriedPaths(closure, "Debug", ConsoleProbe, ConsoleProbe + ".exe");
+        Assert.NotEmpty(paths);
+        var error = Assert.Throws<Xunit.Sdk.TrueException>(() =>
+            ProcessTreeGuiSuppressionTestsProcessErrorMode.ProbeExecutable(closure, "Debug"));
+
+        Assert.Contains("Console I/O probe apphost was not built.", error.Message);
+        Assert.All(paths, path => Assert.Contains(path, error.Message));
+    });
+
+    private static void WithManagedClosure(Action<string, string> verify)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var summary = Path.Combine(root.FullName, "summary");
+            var closure = Directory.CreateDirectory(Path.Combine(summary, ".c", "closure-token")).FullName;
+            File.WriteAllText(Path.Combine(closure, ".mcg-mtp-closure.json"), "{}");
+            File.WriteAllText(Path.Combine(closure, ConsoleProbe + ".dll"), "assembly");
+            verify(closure, Path.Combine(summary, ConsoleProbe, "Debug"));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
 
     [Theory]
     [InlineData(ProbeProject)]

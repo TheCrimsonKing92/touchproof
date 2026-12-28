@@ -17,6 +17,7 @@ public sealed class BoardFillSnapshotMeasurementTests(ITestOutputHelper output)
     private static readonly HashSet<string> NoExclusions = [];
 
     [Fact(Skip = "Requires the Windows SQLite VFS and per-thread CPU accounting.", SkipUnless = nameof(IsWindows))]
+    [Xunit.Trait("Category", "FullVerificationOnly")]
     public void Three_arms_report_cost_through_the_first_matching_scheduling_decision()
     {
         const string full = "current-full";
@@ -439,6 +440,7 @@ public sealed class BoardFillSnapshotMeasurementTests(ITestOutputHelper output)
     }
 
     [Fact(Skip = "Requires the Windows SQLite VFS and per-thread CPU accounting.", SkipUnless = nameof(IsWindows))]
+    [Xunit.Trait("Category", "FullVerificationOnly")]
     public void Bounded_windows_report_paired_costs_and_freshness()
     {
         // JIT both arms and the probe before collecting bounded measurements.

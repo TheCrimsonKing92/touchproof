@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class PlannerMalformedBatchStewardTriggerTests : WorkerDispatchTestSupport
 {
     [Xunit.Fact]
-    public void Malformed_batch_records_rejection_rule_and_arms_steward_trigger()
+    public void Planner_question_and_evidence_wait_together_without_contract_rejection()
     {
         var root = CreateTempDirectory();
         try
@@ -13,7 +13,7 @@ public sealed class PlannerMalformedBatchStewardTriggerTests : WorkerDispatchTes
             var kernel = new AgentOrchestratorKernel();
             var planner = new TaskSpec(TaskId.New(), "Plan the implementation.", AgentRole.Planner);
             var developer = new TaskSpec(TaskId.New(), "Implement the plan.", AgentRole.Developer);
-            var goal = kernel.CreateGoal("Route a malformed Planner batch", [planner, developer]);
+            var goal = kernel.CreateGoal("Route a Planner question with evidence", [planner, developer]);
             kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
             var now = DateTimeOffset.UtcNow;
             kernel.RecordTaskDispatch(goal.Id, planner.Id, new TaskDispatchRecord("planner-worker", "planner.exe", root, now));
@@ -27,21 +27,22 @@ public sealed class PlannerMalformedBatchStewardTriggerTests : WorkerDispatchTes
                 WorkerResultBlock("none", "source inspection", "not-run - Planner role", commit: "none",
                     blockers: "exact-blocker - criterion ruling needed"));
 
-            // Direct recording isolates the missing kernel rule from runner classification.
+            // Direct recording isolates the kernel from runner classification.
             kernel.RecordDispatchExecutionResult(goal.Id, planner.Id,
                 new TaskVerificationRecord("planner.exe", root, 0, output, string.Empty, now, WorkerResultPresent: true));
 
-            Assert.Equal(WorkTaskStatus.Failed, planner.Status);
-            Assert.Equal("Malformed PLANNER_EVIDENCE_REQUEST: substantive HUMAN_INPUT and Planner evidence are ambiguous; use evidence lines for every requirement.",
-                planner.LastVerification!.OrchestratorFailureReason);
-            Assert.Equal("planner-output-contract-rejected", planner.LastVerification.CompletionVerdictRule);
+            Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+            Assert.Null(planner.LastVerification!.OrchestratorFailureReason);
+            Assert.NotEqual("planner-output-contract-rejected", planner.LastVerification.CompletionVerdictRule);
             Assert.False(planner.LastVerification.CompletionVerdictVerifiedSuccess);
-            Assert.Empty(kernel.GetPendingHumanInput(goal.Id));
+            var pending = kernel.GetPendingHumanInput(goal.Id);
+            Assert.Equal(2, pending.Count);
+            Assert.Contains(pending, request => request.Kind == HumanWaitKind.SpecClarification &&
+                request.Question.Contains("Should criterion 1 change?", StringComparison.Ordinal));
+            Assert.Contains(pending, request => request.PlannerEvidence?.EvidenceKey == "receipt");
             Assert.False(goal.IsTerminal);
-            var trigger = Assert.Single(new ConductorStewardTriggerDetector().Detect(goal));
-            Assert.Equal(ConductorStewardTriggerKind.PlannerOutputContractRejected, trigger.Kind);
-            Assert.Equal(planner.Id.Value, trigger.TaskId);
-            Assert.Equal(candidate, trigger.CandidateSha);
+            Assert.DoesNotContain(new ConductorStewardTriggerDetector().Detect(goal),
+                trigger => trigger.Kind == ConductorStewardTriggerKind.PlannerOutputContractRejected);
         }
         finally
         {
