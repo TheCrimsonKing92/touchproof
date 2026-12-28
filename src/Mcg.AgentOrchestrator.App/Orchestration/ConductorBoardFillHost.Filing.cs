@@ -28,9 +28,10 @@ internal sealed partial class ConductorBoardFillHost
         var items = backlog.ToDictionary(item => item.Id, StringComparer.Ordinal);
         var candidates = ReadRounds().Where(round => round.Assessment?.Fileable == true && !round.StaleHead &&
             !(round.Filings ?? []).Any(attempt => attempt.Terminal) &&
+            items.TryGetValue(round.BacklogItemId, out var item) && !BoardFillReadyItemSelector.IsOwnerGated(item) &&
             ((round.Filings ?? []).Any(attempt => attempt.Result is null) ||
-                (admissionOpen || (round.Filings ?? []).Count > 0) && RetryReady(round, now)) &&
-            items.TryGetValue(round.BacklogItemId, out var item) && !BoardFillReadyItemSelector.IsOwnerGated(item))
+                (admissionOpen || (round.Filings ?? []).Count > 0 &&
+                    (!HeldAtTarget(round) || ChangeStamp(item) != round.ChangeStamp)) && RetryReady(round, now)))
             .Where(round =>
             {
                 if (epicMembers.Contains(round.BacklogItemId)) return true;

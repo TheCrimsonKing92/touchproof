@@ -211,10 +211,12 @@ public sealed class OwnerConsoleDecisionsViewTests
         Assert.Equal(1, scene.View.BoardPane.Value!.SelectedCell.Y);
         Assert.Empty(scene.Bells.Tiers);
 
+        await scene.SettlePreviewAsync();
         var beforeOpen = scene.Reads();
         await scene.PressAsync(new Key('d'));
         Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
         Assert.Equal(EscalationLine, Assert.Single(scene.View.DecisionLines));
+        await scene.SettlePreviewAsync();
         Assert.Equal(beforeOpen, scene.Reads());
         await scene.PressAsync(Key.CursorDown);
         await scene.PressAsync(Key.Enter);
@@ -296,17 +298,20 @@ public sealed class OwnerConsoleDecisionsViewTests
         scene.AddTwoDecisions();
         await scene.RenderAsync();
         _ = screen.Lines();
+        await scene.SettlePreviewAsync();
         var beforeOpen = scene.Reads();
 
         await scene.PressAsync(new Key('d'));
         Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
         Assert.Contains(screen.Lines(), line => line.StartsWith("│╭┤DECISIONS", StringComparison.Ordinal));
+        await scene.SettlePreviewAsync();
         Assert.Equal(beforeOpen, scene.Reads());
 
         var beforeClose = scene.Reads();
         await scene.PressAsync(Key.Esc);
         Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
         Assert.Contains(screen.Lines(), line => line.StartsWith("│╭┤BOARD", StringComparison.Ordinal));
+        await scene.SettlePreviewAsync();
         Assert.Equal(beforeClose, scene.Reads());
     }
 
@@ -423,6 +428,33 @@ public sealed class OwnerConsoleDecisionsViewTests
         {
             await View.HandleKeyAsync(key);
             Assert.True(key.Handled);
+        }
+
+        internal async Task SettlePreviewAsync()
+        {
+            var load = View.PreviewLoad;
+            var timers = App.TimedEvents;
+            // Screen initializes the app without running its loop, so pump the queued preview apply.
+            while (!load.IsCompleted && timers is not null)
+            {
+                var added = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Wake(object? sender, EventArgs args) => added.TrySetResult();
+
+                timers.Added += Wake;
+                try
+                {
+                    timers.RunTimers();
+                    if (!load.IsCompleted && timers.Timeouts.Count == 0)
+                    {
+                        await TestHangGuard.WaitAsync(Task.WhenAny(load, added.Task), "decisions view preview publication");
+                    }
+                }
+                finally
+                {
+                    timers.Added -= Wake;
+                }
+            }
+            await TestHangGuard.WaitAsync(load, "decisions view preview completion");
         }
 
         internal (int State, int Queue, int Questions, int Tail, int Refreshes, Task Preview) Reads() =>

@@ -1,5 +1,3 @@
-using Mcg.AgentOrchestrator.Core;
-
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class LaunchBudgetGuardClasses
@@ -18,16 +16,11 @@ internal static class LaunchBudgetGuardClasses
     internal static IEnumerable<string> Select(IReadOnlyList<string> changedFiles,
         IReadOnlyList<AcceptanceTestClassDescriptor> inventory)
     {
-        // Match PreTesterReverseDependencySelections.ShippingSourcePaths, including path normalization.
-        var changedPaths = changedFiles.Select(path => string.Join('/', path.Replace('\\', '/')
-            .Split('/', StringSplitOptions.RemoveEmptyEntries).Where(segment => segment != ".")));
-        if (!RepositoryChangeClassifier.Classify(changedPaths).Files.Any(file =>
-            file.Categories.Contains(RepositoryChangeCategory.Source) && !file.IsGeneratedArtifact &&
-            file.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase)))
-            return [];
+        var changedPaths = GuardClassCallPaths.ChangedSources(changedFiles);
 
         // Apply only where these selectors resolve in the candidate's lane inventory.
         var classNames = inventory.Select(test => test.FullName.Split('.', '+')[^1]).ToHashSet(StringComparer.Ordinal);
-        return Entries.Select(entry => entry.TestClass).Where(classNames.Contains);
+        return Entries.Select(entry => entry.TestClass)
+            .Where(name => classNames.Contains(name) && GuardClassCallPaths.LaunchBudget[name].Any(changedPaths.Contains));
     }
 }
