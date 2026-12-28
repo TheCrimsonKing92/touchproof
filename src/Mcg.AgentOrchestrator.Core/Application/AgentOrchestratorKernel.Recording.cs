@@ -255,14 +255,14 @@ public sealed partial class AgentOrchestratorKernel
             parsedHumanInput = new(null, null);
             verification = verification with { HumanInputQuestion = null };
         }
-        var humanInputQuestion = verification.HumanInputQuestion ?? parsedHumanInput.Directive?.Question;
+        var humanInputQuestion = verification.HumanInputQuestion ?? parsedHumanInput.Directive?.Question
+            ?? IncompleteScopeBlockerRequest.BuildQuestion(task, verification);
         if (humanInputQuestion is not null)
         {
             var testNames = AgentOutputDirectives.ResolveHumanInputTestNames(verification.AuthoritativeStandardOutput,
                 task.RequiredRole, humanInputQuestion, parsedHumanInput.Directive?.TestNames);
             var rawQuestion = humanInputQuestion;
-            string? accompanyingBlocker = null;
-            if (WorkerResultBlockers.TryFindBlocker(verification, out accompanyingBlocker))
+            if (WorkerResultBlockers.TryFindBlocker(verification, out var accompanyingBlocker))
             {
                 humanInputQuestion += $"{Environment.NewLine}Accompanying WORKER_RESULT blocker evidence: {accompanyingBlocker}";
             }
