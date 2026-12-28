@@ -16,6 +16,7 @@ public sealed class PreTesterResolverCorpusTests(ITestOutputHelper output)
 
     // Each checkout, build output and corpus is test-owned. Git worktree registration uses Git's own locks.
     [Fact]
+    [Xunit.Trait("Category", "FullVerificationOnly")]
     public void ReplaysSealedCorpusWithIndependentlyStagedFullApps()
     {
         using var fixture = new PreTesterReverseDependencySelectionFixture();

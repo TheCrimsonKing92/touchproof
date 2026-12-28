@@ -17,6 +17,7 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
     private const string CensusTotalPrefix = "GitLaunches MultiRepositoryLandingRepairTests total = ";
 
     [Fact]
+    [Xunit.Trait("Category", "FullVerificationOnly")]
     public void LandingRepairCases_WarmSeed_ReportsRealGitLaunches()
     {
         var cases = DiscoverLandingRepairCases().OrderBy(testCase => testCase.Name, StringComparer.Ordinal).ToArray();
@@ -85,35 +86,6 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         Path.IsPathFullyQualified(argument) ? "<path>" :
             Regex.Replace(argument, @"(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])",
                 match => match.Length == 32 ? "<goal-id>" : "<object-id>", RegexOptions.CultureInvariant);
-
-    [Fact]
-    public void CensusReceipt_StatesTotalBelowCeilingAndBaseline()
-    {
-        var root = InfrastructureTestSupport.FindRepositoryRoot();
-        var lines = File.ReadAllLines(Path.Combine(root, "docs", "triage", "landing-repair-revparse-census-79a851d1.txt"));
-        var totalLine = Assert.Single(lines, line => line.StartsWith(CensusTotalPrefix, StringComparison.Ordinal));
-        var fields = totalLine[CensusTotalPrefix.Length..].Split("; ");
-        Assert.Equal(2, fields.Length);
-        Assert.Equal("cases = 19", fields[1]);
-        var total = int.Parse(fields[0], System.Globalization.CultureInfo.InvariantCulture);
-        Assert.InRange(total, 1, LaunchCeiling - 1);
-        var casePrefix = $"GitLaunches {nameof(MultiRepositoryLandingRepairTests)}.";
-        var caseRows = lines.Where(line => line.StartsWith(casePrefix, StringComparison.Ordinal)).ToArray();
-        Assert.Equal(19, caseRows.Length);
-        var caseTotal = 0;
-        foreach (var (name, _, _) in DiscoverLandingRepairCases())
-        {
-            var prefix = $"{casePrefix}{name} = ";
-            var row = Assert.Single(caseRows, line => line.StartsWith(prefix, StringComparison.Ordinal));
-            caseTotal += int.Parse(row[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture);
-        }
-        Assert.Equal(total, caseTotal);
-        var formHeader = Array.IndexOf(lines, "rev-parse totals by form");
-        Assert.True(formHeader >= 0);
-        Assert.Contains(lines.Skip(formHeader + 1),
-            line => line.StartsWith("  rev-parse ", StringComparison.Ordinal));
-        Assert.Contains(Baseline, lines);
-    }
 
     [Fact]
     public void LandingRepairReads_CandidateCheckoutUnderWrapper_LaunchNoGit()

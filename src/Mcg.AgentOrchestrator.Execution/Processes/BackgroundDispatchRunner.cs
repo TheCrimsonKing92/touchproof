@@ -893,9 +893,8 @@ public sealed partial class BackgroundDispatchRunner
             verification = null;
         }
 
-        if (outcome.FailedRoundReceipt is { } failedReceipt && verification is { Succeeded: false } &&
-            task.LastProcess?.WasCancelled != true && !outcome.ProcessRecord.WasCancelled)
-            kernel.RecordFailedRoundCheckpointReceipt(goalId, taskId, failedReceipt);
+        if (task.RequiredRole == AgentRole.Developer && verification is { Succeeded: false })
+            outcome.RecordFailedRoundReceiptOrDecline(kernel, goalId, taskId, task.LastProcess);
         kernel.RecordTaskProcessRefreshed(goalId, taskId, outcome.ProcessRecord, verification, outcome.ProviderFailureKind);
         if (verification is not null && HasCurrentCompletionBuildWorker(task) &&
             task.CompletionBuildEvidence is { Applied: false } completedBuild)

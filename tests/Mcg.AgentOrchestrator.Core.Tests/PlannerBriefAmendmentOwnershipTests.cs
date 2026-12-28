@@ -66,6 +66,71 @@ public sealed class PlannerBriefAmendmentOwnershipTests
         Assert.Empty(goal.CriterionEvidenceObligations);
     }
 
+    [Fact]
+    public void NormalizeSkipsEntireRejectedBatch()
+    {
+        var (kernel, goal) = RejectedBatchGoal();
+
+        var exception = Record.Exception(() => kernel.NormalizeGoalLifecycleState(goal.Id, "Replay rejected batch"));
+
+        Assert.Null(exception);
+        Assert.Empty(goal.CriterionEvidenceObligations);
+    }
+
+    [Fact]
+    public void RejectedBatchReplayIsIdempotent()
+    {
+        var (kernel, goal) = RejectedBatchGoal();
+        int OwnershipRecords() => goal.Timeline.Count(item =>
+            item.Message.StartsWith("PLANNER_EXECUTION_OWNERSHIP", StringComparison.Ordinal));
+
+        var before = OwnershipRecords();
+        kernel.NormalizeGoalLifecycleState(goal.Id, "Replay rejected batch");
+        Assert.Empty(goal.CriterionEvidenceObligations);
+        Assert.Equal(before, OwnershipRecords());
+
+        kernel.NormalizeGoalLifecycleState(goal.Id, "Repeat rejected batch replay");
+        Assert.Empty(goal.CriterionEvidenceObligations);
+        Assert.Equal(before, OwnershipRecords());
+    }
+
+    private static (AgentOrchestratorKernel, Goal) RejectedBatchGoal()
+    {
+        const string result = "WORKER_RESULT:\nfiles: none\ncommands: inspect\ntests: not-run - Planner\ncommit: none\nblockers: none\nmodel_fit: fixture/model - adequate\nskills: none\nconfidence: high\nEND_WORKER_RESULT";
+        var (kernel, goal, planner) = Create();
+        kernel.ActivateGoal(goal.Id, DefaultAgents());
+        kernel.RecordTaskDispatch(goal.Id, planner.Id, new TaskDispatchRecord("fixture", "plan", @"C:\fixture", DateTimeOffset.UtcNow));
+        kernel.RecordDispatchExecutionResult(goal.Id, planner.Id, new TaskVerificationRecord("plan", @"C:\fixture", 0,
+            Evidence + "\n" + result, "", DateTimeOffset.UtcNow, WorkerResultPresent: true,
+            DispatchAttemptAt: planner.LastDispatch!.DispatchedAt));
+        Assert.Equal(WorkTaskStatus.Completed, planner.Status);
+        Assert.Single(goal.CriterionEvidenceObligations);
+
+        // Replay the recorded directive alongside an out-of-range sibling on a one-criterion goal.
+        var invalid = Evidence.Replace("criterion_index\":1", "criterion_index\":2").Replace("execution", "other");
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(Evidence + "\n" + invalid, AgentRole.Planner);
+        var snapshot = kernel.ExportSnapshot();
+        var saved = Assert.Single(snapshot.Goals);
+        var task = Assert.Single(saved.Tasks);
+        // Restore merges the matching history row into the latest verification.
+        var verification = task.LastVerification! with { PlannerEvidenceBatch = batch };
+        var restored = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = [saved with
+            {
+                CriterionEvidenceObligations = [],
+                Tasks = [task with { LastVerification = verification, VerificationHistory = [verification] }]
+            }]
+        });
+        var current = restored.GetGoal(goal.Id);
+        Assert.True(PlannerEvidenceCompletion.TryGetCurrentAcceptedBatch(current, restored.GetTask(goal.Id, planner.Id),
+            out var accepted, out _, out _));
+        Assert.Equal(2, accepted!.Directives.Count);
+        Assert.Equal(Rejection, PlannerEvidenceRecorder.PlanOwnership(current, restored.GetTask(goal.Id, planner.Id),
+            accepted, current.AuthoritativeBrief.Version, DateTimeOffset.UtcNow, out _));
+        return (restored, current);
+    }
+
     private static HumanInputDirective Amendment() => AgentOutputDirectives.ParseHumanInputRequest(
         """
         PLANNER_BRIEF_AMENDMENT: {"criterion_index":1,"defect":"Conflicts with regression.","evidence":"Existing.cs:1","proposed_text":"Preserve behavior."}
