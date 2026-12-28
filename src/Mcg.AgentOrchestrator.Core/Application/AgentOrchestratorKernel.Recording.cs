@@ -149,12 +149,10 @@ public sealed partial class AgentOrchestratorKernel
             return;
         }
 
-        if (providerFailureKind != ProviderFailureKind.Unknown &&
-            verification.ProviderFailureKind == ProviderFailureKind.Unknown)
-        {
+        if (providerFailureKind != ProviderFailureKind.Unknown && verification.ProviderFailureKind == ProviderFailureKind.Unknown)
             verification = verification with { ProviderFailureKind = providerFailureKind };
-        }
 
+        var scopeQuestion = PlannerEvidenceCompletion.SeparateScopeQuestion(ref incomingPlannerBatch);
         if (incomingPlannerBatch is not null)
             verification = verification with { PlannerEvidenceBatch = incomingPlannerBatch };
 
@@ -250,9 +248,11 @@ public sealed partial class AgentOrchestratorKernel
             return;
         if (parsedHumanInput.Directives.Any(item => item.PlannerEvidence is not null))
         {
-            if (!HumanInputAnswerRouting.IsPlannerContractRejected(task, verification) && HumanInputAnswerRouting.RecordPlannerDispatchWait(
-                this, goal, task, verification, parsedHumanInput, capturedPlannerArtifact, _humanInputRequestLock)) return;
-            parsedHumanInput = new(null, null);
+            if (HumanInputAnswerRouting.IsPlannerContractRejected(task, verification)) scopeQuestion = null;
+            else if (HumanInputAnswerRouting.RecordPlannerDispatchWait(
+                this, goal, task, verification, parsedHumanInput, capturedPlannerArtifact, _humanInputRequestLock) &&
+                (scopeQuestion is null || task.Status != WorkTaskStatus.WaitingForHuman)) return;
+            parsedHumanInput = new(scopeQuestion, null);
             verification = verification with { HumanInputQuestion = null };
         }
         var humanInputQuestion = verification.HumanInputQuestion ?? parsedHumanInput.Directive?.Question

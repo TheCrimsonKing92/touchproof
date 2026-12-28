@@ -205,6 +205,73 @@ public sealed class ConductorStewardDeterministicRouteTests
             "target citation 'src/Foo*.cs' does not exist and is not marked as a new file"), "unused"));
     }
 
+    [Xunit.Fact]
+    public void Selector_refusal_routes_all_five_classes_to_the_rejected_planner()
+    {
+        var trigger = Trigger("worker stderr\n[orchestrator Planner output contract rejection]\n" +
+            "Planner gate test obligation selectors match no declared test class: " +
+            "'AlphaTimelineTests', 'BravoLedgerTests', 'CharlieGateTests', 'DeltaRouteTests', 'EchoBundleTests'. " +
+            "Name a declared test class, an exact Class.Method, or a class the current brief creates, then replan.");
+
+        var output = new ConductorStewardDeterministicRoute().TryBuild(trigger, "unused");
+
+        Xunit.Assert.NotNull(output);
+        var route = ConductorStewardAdjudicationParser.Parse(output);
+        Xunit.Assert.Equal("route", route.Kind);
+        Xunit.Assert.Equal("ContractClarification", route.Cause);
+        Xunit.Assert.Equal(trigger.TaskId, route.TargetTaskId);
+        Xunit.Assert.Contains("'AlphaTimelineTests', 'BravoLedgerTests', 'CharlieGateTests', 'DeltaRouteTests', 'EchoBundleTests'", route.Text);
+        Xunit.Assert.Contains("declared test class", route.Text);
+        Xunit.Assert.Contains("exact Class.Method", route.Text);
+        Xunit.Assert.Contains("name the class with its tests/ path", route.Text);
+        Xunit.Assert.Contains("PLANNER_BRIEF_AMENDMENT", route.Text);
+        Xunit.Assert.Contains("then replan", route.Text);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("AlphaTests")]
+    [Xunit.InlineData("''")]
+    [Xunit.InlineData("AlphaTests. Name a declared test class like 'ExampleTests'")]
+    [Xunit.InlineData("'Unbalanced\"")]
+    public void Unparseable_selector_list_defers_to_model(string list)
+    {
+        var trigger = Trigger("worker 'noise'\n[orchestrator Planner output contract rejection]\n" +
+            "selectors match no declared test class: " + list);
+        Xunit.Assert.Null(new ConductorStewardDeterministicRoute().TryBuild(trigger, "unused"));
+    }
+
+    [Xunit.Fact]
+    public void Only_planner_refusal_list_contributes_quoted_selectors()
+    {
+        var trigger = Trigger("'unrelated'\nselectors match no declared test class: \"Bravo\", 'Alpha', 'Bravo'. " +
+            "Name a declared test class like 'Example'.");
+        var router = new ConductorStewardDeterministicRoute();
+        var route = ConductorStewardAdjudicationParser.Parse(router.TryBuild(trigger, "unused")!);
+        Xunit.Assert.Contains("'Bravo', 'Alpha'.", route.Text);
+        Xunit.Assert.DoesNotContain("Example", route.Text);
+        Xunit.Assert.DoesNotContain("unrelated", route.Text);
+        Xunit.Assert.Null(router.TryBuild(trigger with { Kind = ConductorStewardTriggerKind.VerifyingWithoutLiveGate }, "unused"));
+    }
+
+    [Xunit.Fact]
+    public void Unquoted_selector_preserves_exact_section_criterion_and_citation_corrections()
+    {
+        var trigger = Trigger("missing required section 'integration seams'; criterion 4 is unmapped; " +
+            "was not parsed as a mapping: '4. maps to tests';\n" +
+            "target citation 'src/Foo*.cs' does not exist and is not marked as a new file;\n" +
+            "selectors match no declared test class: Unknown");
+        var output = new ConductorStewardDeterministicRoute(new FixedFiles()).TryBuild(trigger, "unused");
+        const string rule = "Write the disposition and non-empty one-sentence plan summary on the same mapping line: N. maps to <subject>. disposition=planned; plan=<non-empty one-sentence summary>.";
+        Xunit.Assert.Equal("Missing required section 'integration seams'. Include that exact heading and its substantive content. " +
+            "Required headings are premise validity; acceptance criterion mapping; target seams and symbols; ownership and lifecycle; integration seams; verification commands and classes; risks and stop conditions; external and edge contracts. " +
+            "Offending diagnostic: 'missing required section 'integration seams''. " +
+            $"Acceptance criterion 4 is unmapped. {rule} Offending line: '4. maps to tests'. " +
+            "Offending target citation: 'src/Foo*.cs'. " +
+            "Cite a concrete repository-relative file path that exists at HEAD, without wildcards, or explicitly mark the path as new. " +
+            $"{rule} Tracked files matching the cited stem 'Foo': src/FooOne.cs, src/FooTwo.cs.",
+            ConductorStewardAdjudicationParser.Parse(output!).Text);
+    }
+
     private static ConductorStewardTrigger Trigger(string evidence) => new(
         "goal", "task", "sha", ConductorStewardTriggerKind.PlannerOutputContractRejected,
         DateTimeOffset.UtcNow, evidence, "", ["planner-rule=planner-output-contract-rejected"], ["Repair failure"]);
