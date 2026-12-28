@@ -7,7 +7,8 @@ public enum UnchangedCandidateAction
 {
     Proceed,
     Hold,
-    Route
+    Route,
+    Escalate
 }
 
 public sealed record UnchangedCandidateFacts(string GoalId)
@@ -20,6 +21,8 @@ public sealed record UnchangedCandidateFacts(string GoalId)
     public string PriorVerdict { get; init; } = string.Empty;
     public string CandidateIdentity { get; init; } = string.Empty;
     public string RoutedFindingIds { get; private init; } = string.Empty;
+
+    public string RecoveryRetry { get; init; } = string.Empty;
 
     internal bool HasReviewerFindingRoute =>
         Role == nameof(AgentRole.Reviewer) && PriorVerdict == "needs-work" && RoutedFindingIds.Length > 0;
@@ -54,6 +57,8 @@ public sealed record UnchangedCandidateFacts(string GoalId)
             new("priorVerdict", PriorVerdict),
             new("candidateIdentity", CandidateIdentity)
         };
+        if (RecoveryRetry.Length > 0)
+            facts.Add(new("recoveryRetry", RecoveryRetry));
         if (HasReviewerFindingRoute)
             facts.Add(new(RoutedFindingIdsFact, RoutedFindingIds));
         return facts.AsReadOnly();
@@ -87,6 +92,13 @@ public sealed record UnchangedCandidateFacts(string GoalId)
         if (facts.Count == 6)
             return restored;
 
+        if (values.TryGetValue("recoveryRetry", out var recovery))
+        {
+            if (restored.Role != nameof(AgentRole.Developer) || restored.PriorVerdict != "revision-requested" ||
+                string.IsNullOrWhiteSpace(recovery))
+                throw new InvalidOperationException("Invalid Developer recovery retry.");
+            return restored with { RecoveryRetry = recovery };
+        }
         var recordedIds = Read(RoutedFindingIdsFact);
         string[]? ids;
         try
@@ -140,6 +152,17 @@ public static class UnchangedCandidatePolicy
                 $"verdictTask={facts.PriorVerdictTaskId} verdictAt={facts.PriorVerdictAt} " +
                 $"identity={facts.CandidateIdentity} exit=developer-retry cause={RetryCause.NewSourceFinding} " +
                 $"routedFindingIds={facts.RoutedFindingIds}", facts);
+
+        if (facts.Role == nameof(AgentRole.Developer) && facts.PriorVerdict == "revision-requested" &&
+            facts.RecoveryRetry.Length > 0)
+        {
+            var admitted = facts.RecoveryRetry == nameof(RetryCause.ContractClarification);
+            return new(admitted ? UnchangedCandidateAction.Route : UnchangedCandidateAction.Escalate, 3,
+                admitted ? "developer-automatic-retry" : "developer-automatic-retry-failed",
+                $"UNCHANGED_CANDIDATE_RECOVERY verdict={facts.PriorVerdict} verdictTask={facts.PriorVerdictTaskId} " +
+                $"verdictAt={facts.PriorVerdictAt} identity={facts.CandidateIdentity} " +
+                (admitted ? $"exit=developer-retry cause={facts.RecoveryRetry}" : $"exit=escalate step={facts.RecoveryRetry}"), facts);
+        }
 
         // Rung 1: attribute the unchanged-candidate hold using only the supplied facts.
         return new(UnchangedCandidateAction.Hold, 1, "unchanged-candidate",

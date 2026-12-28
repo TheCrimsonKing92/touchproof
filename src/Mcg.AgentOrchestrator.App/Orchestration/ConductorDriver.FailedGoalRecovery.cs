@@ -159,6 +159,14 @@ internal sealed partial class ConductorDriver
         if (!application.Applied && application.Conflict is null) return MakeResult(goal.Id.Value, goalPrefix, policy, FindingRoundBatchCoordinator.ClosedHold(state, decision.Identity));
         if (application.Conflict is { } conflictMessage)
         {
+            if (conflictMessage.StartsWith("unchanged-candidate-recovery-retry-not-issued:", StringComparison.Ordinal) &&
+                goal.FindTask(targetTaskId) is { RequiredRole: AgentRole.Developer,
+                    LastVerification: { AssignedScopeComplete: false, CandidateIdentity: { } candidate } verdict })
+            {
+                var hold = new UnchangedCandidateHoldReason(AgentRole.Developer, targetTaskId, verdict.CompletedAt,
+                    "revision-requested", candidate);
+                return EscalateRecoveryRetry(goal, goalPrefix, policy, state, UnchangedCandidateFacts.From(goal.Id, hold), conflictMessage);
+            }
             var conflictReason = $"ACTIONABLE_CANDIDATE_RED_LIFECYCLE_CONFLICT: {decision.Reason} " +
                 $"Developer retry was not applied because {conflictMessage} No additional downstream dispatch was started.";
             var escalated = Escalate(goal, goalPrefix, policy, state, conflictReason);

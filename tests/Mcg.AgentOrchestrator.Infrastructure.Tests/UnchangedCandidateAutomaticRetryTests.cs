@@ -48,6 +48,38 @@ public sealed class UnchangedCandidateAutomaticRetryTests
     }
 
     [Fact]
+    public void RecoveryRetryIssuanceFailureNamesTheFailedStep()
+    {
+        var scenario = new Scenario(rejectRetry: true);
+        var result = scenario.Driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Permissive);
+
+        var escalation = Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
+        Assert.Contains("unchanged-candidate-recovery-retry-not-issued", Assert.Single(scenario.Escalations), StringComparison.Ordinal);
+        Assert.Empty(scenario.Starts);
+        var decision = Assert.IsType<PolicyDecisionRecord>(escalation.Decision);
+        Assert.Equal(UnchangedCandidatePolicy.StageName, decision.Stage);
+        Assert.Equal("Escalate", decision.Action);
+        Assert.Equal("developer-automatic-retry-failed", decision.DiscriminatingEvidence);
+        Assert.Contains("retry refused by fixture", decision.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RecoveryRetryBoundToOtherCandidateDoesNotAuthorizeRedispatch()
+    {
+        var scenario = new Scenario();
+        var task = scenario.Developer;
+        var verdict = Assert.IsType<TaskVerificationRecord>(task.LastVerification);
+        var other = verdict with { CandidateIdentity = new CandidateIdentity("other", "base", "manifest") };
+        scenario.Kernel.RetryTaskAutomatically(scenario.Goal.Id, task.Id,
+            "recovery\nconductor_recovery_retry attempt=" + FailedGoalFindingObservation.BuildAttemptIdentity(task),
+            RetryCause.ContractClarification);
+        scenario.Kernel.RecordTaskNote(scenario.Goal.Id, task.Id, UnchangedCandidateRule.RecoveryMarker(task, other));
+
+        Assert.Null(UnchangedCandidateRule.RecoveryFacts(scenario.Goal, task, scenario.Identity));
+        Assert.NotNull(UnchangedCandidateRule.Evaluate(scenario.Goal, task, scenario.Identity));
+    }
+
+    [Fact]
     public void DeveloperVerdictWithoutRecoveryRetryHoldsAndEscalatesAfterConsecutiveHolds()
     {
         var scenario = new Scenario();
@@ -87,7 +119,7 @@ public sealed class UnchangedCandidateAutomaticRetryTests
         internal List<TaskId> Starts { get; } = [];
         internal List<string> Escalations { get; } = [];
 
-        internal Scenario(bool recordDecision = true)
+        internal Scenario(bool recordDecision = true, bool rejectRetry = false)
         {
             Kernel = new AgentOrchestratorKernel(Clock);
             Goal = Kernel.CreateGoal("Recover incomplete scope", [Developer]);
@@ -105,6 +137,7 @@ public sealed class UnchangedCandidateAutomaticRetryTests
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 recordCriterionRetryFeedback: Kernel.RecordCriterionRetryFeedback,
                 retryTaskWithCause: (goalId, taskId, message, round, cause) =>
+                    rejectRetry ? throw new InvalidOperationException("retry refused by fixture") :
                     Kernel.RetryTaskAutomatically(goalId, taskId, message, cause, retryRoundKind: round),
                 dispatchAndStart: goal =>
                 {
