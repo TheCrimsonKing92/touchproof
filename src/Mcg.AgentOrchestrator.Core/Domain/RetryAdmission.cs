@@ -638,7 +638,7 @@ public static class RetryAdmissionPolicy
                 paidRoute,
                 RetryCause.UnchangedContextRepeat,
                 RetryAdmissionDecision.Prevented,
-                ResolveRoute(cause, openBlockingFindings ?? []),
+                ResolveRoute(cause, task.RequiredRole, openBlockingFindings ?? []),
                 linkedDispatchAt,
                 recordedAt,
                 priorSameContext?.LinkedDispatchAt ?? task.DispatchHistory.LastOrDefault(
@@ -725,6 +725,7 @@ public static class RetryAdmissionPolicy
 
     private static RetryAdmissionRoute ResolveRoute(
         RetryCause cause,
+        AgentRole heldRole,
         IReadOnlyList<ReviewFinding> openBlockingFindings)
     {
         if (cause is RetryCause.ProviderInterruption or RetryCause.EnvironmentApparatusFailure)
@@ -732,7 +733,9 @@ public static class RetryAdmissionPolicy
         if (cause is RetryCause.ContractClarification or RetryCause.Unknown)
             return RetryAdmissionRoute.HumanClarification;
         if (cause == RetryCause.CriterionEvidenceOwnerMismatch)
-            return RetryAdmissionRoute.EvidenceLane;
+            return heldRole == AgentRole.Planner
+                ? RetryAdmissionRoute.HumanClarification
+                : RetryAdmissionRoute.EvidenceLane;
         if (cause == RetryCause.NewTestFinding)
             return RetryAdmissionRoute.EvidenceLane;
         if (cause is RetryCause.NewSourceFinding or RetryCause.MainDriftConflict)
