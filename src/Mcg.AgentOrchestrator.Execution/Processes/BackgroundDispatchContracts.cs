@@ -27,7 +27,20 @@ public sealed record DispatchRefreshOutcome(
     CompletionBuildEvidenceOperation? PendingBuildEvidence = null,
     TaskIntentSuppressionReceipt? IntentSuppression = null)
 {
+    internal string? FailedRoundReceiptDecline { get; init; }
     public IReadOnlyDictionary<string, long>? WtCalls { get; init; }
+
+    internal void RecordFailedRoundReceiptOrDecline(
+        AgentOrchestratorKernel kernel, GoalId goalId, TaskId taskId, TaskProcessRecord? previousProcess)
+    {
+        var reason = previousProcess?.WasCancelled == true || ProcessRecord.WasCancelled
+            ? "cancelled"
+            : FailedRoundReceiptDecline;
+        if (reason is null && FailedRoundReceipt is { } receipt)
+            kernel.RecordFailedRoundCheckpointReceipt(goalId, taskId, receipt);
+        else
+            kernel.RecordTaskNote(goalId, taskId, $"FailedRoundReceiptDeclined: reason={reason ?? "worktree-not-inspected"}");
+    }
 }
 
 public sealed record DispatchDiagnosticPayload(int ExitCode, string StandardOutput, string StandardError);

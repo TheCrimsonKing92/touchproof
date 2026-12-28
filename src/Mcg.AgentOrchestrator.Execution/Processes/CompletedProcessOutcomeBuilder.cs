@@ -318,6 +318,7 @@ internal sealed class CompletedProcessOutcomeBuilder
         var buildEvidenceAllowsResultCommit = true;
         InterruptedWorkCheckpointDisposition? checkpointDisposition = null;
         FailedRoundCheckpointReceipt? failedRoundReceipt = null;
+        string? receiptDecline = null;
         var completedProcess = processRecord with
         { CompletedAt = processRecord.CompletedAt ?? _clock.UtcNow, ExitCode = observedExitCode };
         DispatchRefreshOutcome AwaitBuild(CompletionBuildEvidenceOperation? operation) => new(
@@ -746,10 +747,17 @@ internal sealed class CompletedProcessOutcomeBuilder
                     standardErrorDiagnostic = AppendDiagnostic(standardErrorDiagnostic ?? string.Empty, failure);
             }
 
-            failedRoundReceipt = TryBuildFailedRoundReceipt(task, BuildDispatchId(goalId, taskId, task.LastDispatch),
-                worktreeEvidence, orchestratorCommitted || (commitAttempted && commitAttempt.Succeeded),
-                checkpointDisposition?.IsCheckpoint == true,
-                task.LastDispatch.SandboxLowIntegrity && !lowIntegrityConfinementEvidence, processRecord.WasCancelled);
+            if (task.RequiredRole == AgentRole.Developer)
+            {
+                receiptDecline = FailedRoundReceiptDeclineReason(worktreeEvidence,
+                    orchestratorCommitted || (commitAttempted && commitAttempt.Succeeded),
+                    checkpointDisposition?.IsCheckpoint == true,
+                    task.LastDispatch.SandboxLowIntegrity && !lowIntegrityConfinementEvidence,
+                    processRecord.WasCancelled);
+                if (receiptDecline is null)
+                    failedRoundReceipt = new(BuildDispatchId(goalId, taskId, task.LastDispatch),
+                        worktreeEvidence.DirtyStateHash, worktreeEvidence.DirtyPaths.ToArray());
+            }
 
             // The subscription Tester terminal report is required independently of git
             // evidence: a relevant commit cannot replace it. Other implementation roles
@@ -757,6 +765,7 @@ internal sealed class CompletedProcessOutcomeBuilder
         }
         else if (completedWorktreeInspection is { IsAvailable: false } unavailableInspection)
         {
+            receiptDecline = "worktree-unavailable";
             standardErrorDiagnostic = AppendDiagnostic(
                 standardErrorDiagnostic ?? string.Empty,
                 $"Completed dispatch worktree inspection {(unavailableInspection.IsUnsafe ? "unsafe" : "unavailable")}; " +
@@ -928,7 +937,11 @@ internal sealed class CompletedProcessOutcomeBuilder
             ProviderUsage: providerUsage.Usage,
             ProviderUsageUnavailableReason: providerUsage.UnavailableReason,
             DispatchAttemptAt: contextReceiptAttemptAt, ReceiptlessUsageAttemptAt: receiptlessUsageAttemptAt, FailedRoundReceipt: failedRoundReceipt,
-            SkillsReceipt: ResolveSkillsReceipt(goalId, taskId, dispatchAttempt, processRecord.StandardOutputPath, verification)) { WtCalls = wtCalls };
+            SkillsReceipt: ResolveSkillsReceipt(goalId, taskId, dispatchAttempt, processRecord.StandardOutputPath, verification))
+        {
+            WtCalls = wtCalls,
+            FailedRoundReceiptDecline = receiptDecline
+        };
         if (currentBuild is { IsPending: false })
             completionBudgets.TryRemove(currentBuild.Id, out _);
         _processLogReader.Evict(processRecord);
@@ -1142,16 +1155,16 @@ internal sealed class CompletedProcessOutcomeBuilder
         return host with { Diagnostic = AppendDiagnostic(AppendDiagnostic(host.Diagnostic, build.Diagnostic), diagnostic) };
     }
 
-    private static FailedRoundCheckpointReceipt? TryBuildFailedRoundReceipt(
-        TaskSpec task, string dispatchId, GoalWorktreeDispatchEvidence evidence,
-        bool committed, bool checkpointed, bool lowIntegrityRefused, bool wasCancelled)
+    internal static string? FailedRoundReceiptDeclineReason(
+        GoalWorktreeDispatchEvidence evidence, bool committed, bool checkpointed,
+        bool lowIntegrityRefused, bool wasCancelled)
     {
-        // Final failure is checked in ApplyRefreshOutcome, after wrapper reconciliation.
-        if (task.RequiredRole != AgentRole.Developer || committed || checkpointed ||
-            lowIntegrityRefused || wasCancelled || evidence.CommitsAfterDispatch != 0 ||
-            evidence.IsClean || evidence.DirtyPaths.Count == 0)
-            return null;
-        return new(dispatchId, evidence.DirtyStateHash, evidence.DirtyPaths.ToArray());
+        if (wasCancelled) return "cancelled";
+        if (checkpointed) return "checkpointed";
+        if (committed || evidence.CommitsAfterDispatch != 0) return "committed";
+        if (lowIntegrityRefused) return "low-integrity-refused";
+        if (evidence.IsClean || evidence.DirtyPaths.Count == 0) return "worktree-clean";
+        return null;
     }
 
     private string WithDeferredNoChangeDecline(

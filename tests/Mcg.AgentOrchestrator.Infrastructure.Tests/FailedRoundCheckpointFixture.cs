@@ -117,6 +117,86 @@ internal sealed class FailedRoundCheckpointFixture : WorkerDispatchTestSupport, 
         return result.StandardOutput.Trim();
     }
 
+    internal void CompleteRetry(string output, int exitCode, Action edit, bool compilerFailure = false,
+        bool missingSetup = false, bool separateExitRefresh = false)
+    {
+        var head = Git(Worktree, "rev-parse", "HEAD");
+        var at = DateTimeOffset.Parse(Git(Worktree, "show", "-s", "--format=%cI", head),
+            System.Globalization.CultureInfo.InvariantCulture);
+        at = at.AddMinutes(18);
+        Assert.Equal("", Git(Worktree, "log", "-1", "--format=%H", $"--since={at:O}"));
+        Kernel.RecordTaskDispatch(Goal.Id, Worker.Id,
+            new TaskDispatchRecord("codex-cli", "worker command", Worktree, at,
+                BaseCommit: head, WorktreeHeadSha: head, SandboxLowIntegrity: compilerFailure,
+                DirtyStateHash: DispatchWorktreeCommitter.ComputeDirtyStateHash("")));
+        var logs = Directory.CreateDirectory(Path.Combine(_root, $"round-{Worker.DispatchHistory.Count}")).FullName;
+        var process = Process with
+        {
+            StartedAt = at,
+            StandardOutputPath = Path.Combine(logs, "out.log"),
+            StandardErrorPath = Path.Combine(logs, "err.log"),
+            ExitCodePath = Path.Combine(logs, "exit.txt"),
+            ChildExitRecordPath = compilerFailure ? Path.Combine(logs, "child-exit.json") : null
+        };
+        Kernel.RecordTaskProcessStarted(Goal.Id, Worker.Id, process);
+        if (compilerFailure && !missingSetup)
+        {
+            OrchestratorWorktreeGitExclude.Apply(Worktree);
+            var sandbox = Directory.CreateDirectory(Path.Combine(Worktree, ".mcg-sandbox"));
+            File.WriteAllText(Path.Combine(sandbox.FullName, DispatchProcessHost.LowIntegritySetupArtifactName), "{}");
+            Assert.Empty(Git(Worktree, "status", "--short"));
+        }
+        edit();
+        File.WriteAllText(process.StandardOutputPath, output);
+        var stderr = compilerFailure ? """
+            {"event":"sandbox-prep","phase":"receipt-hit"}
+            {"event":"sandbox-prep","phase":"launch-preflight"}
+            Reading prompt from stdin...
+            WARNING: This thread is configured to ask a human for approval. codex exec runs non-interactively and immediately rejects approval requests it receives.
+            """ : "";
+        File.WriteAllText(process.StandardErrorPath, stderr);
+        File.WriteAllText(process.ExitCodePath, exitCode.ToString());
+        var end = at.AddMinutes(1);
+        if (process.ChildExitRecordPath is { } childExit)
+            File.WriteAllText(childExit, System.Text.Json.JsonSerializer.Serialize(
+                new DispatchProcessHost.DispatchChildExitRecord(888888, 0, end, WorkerIntegrity:
+                    new DispatchProcessHost.WorkerExecutionIntegrityObservation(
+                        Worker.Id.Value, at, head, Worker.LastDispatch!.DirtyStateHash,
+                        new SpawnProcessIdentity(777777, at.AddSeconds(1), "pwsh.exe"), at.AddSeconds(2), true,
+                        "Native execution token query confirmed S-1-16-4096 on the live owned worker handle.", 888888)), System.Text.Json.JsonSerializerOptions.Web));
+        WriteHeartbeat(process, end, end, "completed", new FileInfo(process.StandardOutputPath).Length,
+            new FileInfo(process.StandardErrorPath).Length, childPid: compilerFailure ? 888888 : null, exitFileExists: true);
+        var verificationAt = end;
+        if (separateExitRefresh)
+        {
+            // Model an attached build under reconciliation. A reported worker compiler
+            // failure by itself short-circuits creation of a new completion build.
+            var pending = new CompletionBuildEvidenceOperation(
+                "retry-build", Goal.Id.Value, Worker.Id.Value, at, DispatchId, Worktree, "digest",
+                ["src/Feature/Feature.csproj"], process with { CompletedAt = end, ExitCode = exitCode },
+                end.AddMinutes(5), CompletionBuildEvidencePhase.Pending, StateDatabase, Worktree,
+                Path.Combine(logs, "result.json"), 123, end);
+            Kernel.RecordCompletionBuildEvidence(Goal.Id, Worker.Id, pending);
+            Runner.RefreshLatestProcess(Kernel, Goal.Id, Worker.Id);
+            Assert.True(Worker.CompletionBuildEvidence!.IsPending);
+            Assert.Equal(0, Worker.LastProcess!.ExitCode);
+            Assert.True(DispatchProcessCompletionState.IsExitedWithoutAppliedCompletion(Worker, Worker.LastProcess!));
+            Assert.Null(Worker.LastDispatch!.FailedRoundCheckpointReceipt);
+            verificationAt = end.AddSeconds(68);
+            Kernel.RecordCompletionBuildEvidence(Goal.Id, Worker.Id, pending with
+            {
+                Phase = CompletionBuildEvidencePhase.CompilerFailure,
+                Diagnostic = "Managed build compiler exit 1"
+            });
+        }
+        var runner = new BackgroundDispatchRunner(new TestClock(verificationAt), isStillRunning: _ => false,
+            tryKillOwnedProcess: _ => false, findBuildDaemons: _ => [], tryKillBuildDaemon: _ => false,
+            resolveWorkerBuildReceiptPath: _ => Path.Combine(_root, "absent-build-receipt.json"));
+        runner.RefreshLatestProcess(Kernel, Goal.Id, Worker.Id);
+        if (separateExitRefresh)
+            Assert.True(Worker.CompletionBuildEvidence!.Applied);
+    }
+
     public void Dispose()
     {
         Git(Repository, "worktree", "remove", "--force", Worktree);
