@@ -29,7 +29,7 @@ public sealed partial class AgentOrchestratorKernel
             FindingEvidenceRequest: findingEvidenceRequest, PreReviewMappingSuppression: preReviewMappingSuppression,
             TaskRetryCause: taskRetryCause, ProviderUnavailableHold: providerUnavailableHold);
         goal.Append(progressEvent);
-        _eventWriter.ObserveTimelineAppend(progressEvent);
+        _eventWriter.AppendTimelineEvent(progressEvent);
     }
 
     public bool RecordTaskRequeueSkipped(

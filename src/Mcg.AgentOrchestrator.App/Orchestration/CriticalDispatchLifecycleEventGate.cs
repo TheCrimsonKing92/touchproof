@@ -91,9 +91,7 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
         }
     }
 
-    public void AppendTimelineEvent(ProgressEvent progressEvent) => ObserveTimelineAppend(progressEvent);
-
-    public void ObserveTimelineAppend(ProgressEvent progressEvent)
+    public void AppendTimelineEvent(ProgressEvent progressEvent)
     {
         lock (_sync)
         {

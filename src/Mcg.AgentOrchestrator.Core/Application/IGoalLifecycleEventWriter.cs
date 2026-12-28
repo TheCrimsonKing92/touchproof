@@ -35,7 +35,6 @@ public sealed record ProgressiveReviewGlanceCircuitReceipt(
 public interface IGoalLifecycleEventWriter
 {
     // Synchronous progress notification. The goal save owns timeline persistence.
-    void ObserveTimelineAppend(ProgressEvent entry) => AppendTimelineEvent(entry);
     void AppendTimelineEvent(ProgressEvent progressEvent) { }
     void AppendGoalCreated(GoalId goalId, string objective);
     void AppendClarificationNeeded(GoalId goalId, string clarificationId);

@@ -8,6 +8,7 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
     [Theory]
     [InlineData("writer.AppendTimelineEvent(entry);")]
     [InlineData("writer?.AppendTimelineEvent(entry);")]
+    [InlineData("_eventWriter.AppendTimelineEvent(progressEvent);")]
     [InlineData("GoalEventsJournal.AddProgressFields(entry, obj);")]
     [InlineData("var forged = new { progressKind = entry.Kind };")]
     [InlineData("GoalEventsJournal.Deliver(directory, entry, id);")]
@@ -67,8 +68,12 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
             {
                 var target = call.Expression.GetLastToken().ValueText;
                 var receiver = (call.Expression as MemberAccessExpressionSyntax)?.Expression;
+                // Both receivers are interface-typed. The concrete journal overload must
+                // never receive these synchronous notifications.
                 var forwardsTimeline = path == "Mcg.AgentOrchestrator.App/Orchestration/CriticalDispatchLifecycleEventGate.cs" &&
-                    name is "Release" or "EndHold" or "ObserveTimelineAppend" && receiver?.ToString() == "inner";
+                    name is "Release" or "EndHold" or "AppendTimelineEvent" && receiver?.ToString() == "inner" ||
+                    path == "Mcg.AgentOrchestrator.Core/Application/AgentOrchestratorKernel.DefaultTasks.cs" &&
+                    name == "Append" && call.ToString() == "_eventWriter.AppendTimelineEvent(progressEvent)";
                 if (target == "AppendTimelineEvent" && !forwardsTimeline ||
                     target == "Append" && receiver?.GetLastToken().ValueText == "GoalEventsJournal" &&
                         !(path == "Mcg.AgentOrchestrator.Infrastructure/GoalLifecycleEventWriter.cs" && name == "Append") ||
