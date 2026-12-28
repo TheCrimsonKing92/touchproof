@@ -316,6 +316,126 @@ public sealed class ConductorMissingWorktreeRecoveryTests : GoalWorktreeRecovery
         Assert.Null(f.Goal.Tasks.Single().LastProcess);
     }
 
+    [Xunit.Fact]
+    public void UnrelatedTrackedEditStopsBeforeDispatchAndPreservesWork()
+    {
+        using var f = new MissingFixture();
+        Assert.True(f.Recover().Succeeded);
+        GoalOperationJournal.Begin(f.Repo, f.Goal, "conductor:workspace-preparation", operationInstanceId: "interrupted");
+        var file = Path.Combine(f.Path, "unique-goal.txt");
+        File.WriteAllText(file, "unrelated local edit");
+        var bytes = File.ReadAllBytes(file);
+        var prepared = false;
+        var driver = Driver(f, f.Coordinator(), _ =>
+        {
+            prepared = true;
+            return DispatchStartOutcome.Started();
+        }, _ => throw new InvalidOperationException("Unexpected integration"));
+        var commands = new List<string>();
+        using (ObserveCheckout(f, commands))
+        {
+            var result = driver.AdvanceOnce(f.Goal, ConductorAutonomyPolicy.Permissive);
+            var stop = Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
+            Assert.Equal("workspace-preparation-failed", stop.Decision!.DiscriminatingEvidence);
+        }
+        Assert.False(prepared);
+        Assert.Null(f.Goal.Tasks.Single().LastProcess);
+        Assert.Contains(commands, command => command.Contains("status --porcelain", StringComparison.Ordinal));
+        Assert.DoesNotContain(commands, IsCheckoutMutation);
+        var receipt = RecoveryReceipt(f, GoalOperationStatus.Failed);
+        Assert.StartsWith("custody=ambiguous-preserved reason=DirtyTrackedStatus ", receipt);
+        Assert.Contains(f.Path, receipt);
+        Assert.Contains(f.Branch, receipt);
+
+        // A linked path and a new coordinator must still honor the failed receipt.
+        commands.Clear();
+        var restarted = f.Coordinator();
+        using (ObserveCheckout(f, commands))
+            Assert.Throws<InvalidOperationException>(() => PrepareCheckout(f, restarted));
+        Assert.Empty(commands);
+        Assert.Equal(receipt, RecoveryReceipt(f, GoalOperationStatus.Failed));
+        Assert.Equal(bytes, File.ReadAllBytes(file));
+        f.AssertRestored();
+    }
+
+    [Xunit.Fact]
+    public void MissingTreeRecoversAtBranchTip()
+    {
+        using var f = new MissingFixture();
+        var coordinator = f.Coordinator();
+        var commands = new List<string>();
+        using (ObserveCheckout(f, commands))
+        {
+            using var scope = PrepareCheckout(f, coordinator);
+            Assert.NotNull(scope);
+            scope.Complete("fixture preparation finished");
+        }
+        Assert.Contains("worktree add", Assert.Single(commands, IsCheckoutMutation));
+        Assert.Contains(f.Tip, RecoveryReceipt(f, GoalOperationStatus.Completed));
+        f.AssertRestored();
+    }
+
+    [Xunit.Fact]
+    public void HeldLeaseRecordsRefusalWithoutTouchingWorktree()
+    {
+        using var f = new MissingFixture();
+        var coordinator = f.Coordinator();
+        using var held = coordinator.TryBegin(f.Goal, "competing-preparation").Scope;
+        Assert.NotNull(held);
+        var root = Path.GetDirectoryName(f.Path)!;
+        var entries = Directory.GetFileSystemEntries(root);
+        var modified = Directory.GetLastWriteTimeUtc(root);
+        var listing = GoalWorktreeRegistrationListing.RunGit(f.Repo).Output;
+        var commands = new List<string>();
+        using (ObserveCheckout(f, commands))
+            Assert.Throws<ConductorDriver.EvidenceMutationLeaseUnavailableException>(() => PrepareCheckout(f, coordinator));
+        Assert.Empty(commands);
+        Assert.False(Directory.Exists(f.Path));
+        Assert.Equal(entries, Directory.GetFileSystemEntries(root));
+        Assert.Equal(modified, Directory.GetLastWriteTimeUtc(root));
+        Assert.Equal(listing, GoalWorktreeRegistrationListing.RunGit(f.Repo).Output);
+        Assert.Contains("lifecycle owner unavailable:", RecoveryReceipt(f, GoalOperationStatus.Failed));
+        held.Complete("fixture owner finished");
+    }
+
+    [Xunit.Fact]
+    public void PathAppearingAtOwnerRecheckPreventsAdd()
+    {
+        using var f = new MissingFixture();
+        var checks = 0;
+        var commands = new List<string>();
+        using (ObserveCheckout(f, commands))
+            Assert.Throws<InvalidOperationException>(() => ConductorMissingWorktreeRecovery.Prepare(
+                f.Repo, f.Goal, f.Coordinator(), () => f.Kernel.Goals.ToArray(), _ =>
+                {
+                    if (++checks == 2) Directory.CreateDirectory(f.Path);
+                    return false;
+                }));
+        Assert.Equal(2, checks);
+        Assert.True(Directory.Exists(f.Path));
+        Assert.DoesNotContain(commands, IsCheckoutMutation);
+        Assert.Contains("reason=PathAppeared", RecoveryReceipt(f, GoalOperationStatus.Failed));
+        f.AssertTip();
+    }
+
+    private static GoalEvidenceOperationScope? PrepareCheckout(MissingFixture f, GoalEvidenceOperationCoordinator coordinator) =>
+        ConductorMissingWorktreeRecovery.Prepare(f.Repo, f.Goal, coordinator, () => f.Kernel.Goals.ToArray(), _ => false);
+
+    private static string RecoveryReceipt(MissingFixture f, GoalOperationStatus status) =>
+        Assert.Single(GoalOperationJournal.Read(f.Repo, f.Goal.Id).Entries, entry =>
+            entry.Operation == ConductorMissingWorktreeRecovery.Operation && entry.Status == status).Detail!;
+
+    private static IDisposable ObserveCheckout(MissingFixture f, List<string> commands) =>
+        FixtureGitLaunchBudget.ObserveThreadStarts(info =>
+        {
+            if (info.WorkingDirectory == f.Repo || info.WorkingDirectory == f.Path || info.ArgumentList.Contains(f.Path))
+                commands.Add(string.Join(" ", info.ArgumentList));
+        });
+
+    private static bool IsCheckoutMutation(string command) =>
+        command.Contains("worktree add", StringComparison.Ordinal) ||
+        command.Contains("worktree remove", StringComparison.Ordinal);
+
     private static ConductorDriver Driver(MissingFixture f, GoalEvidenceOperationCoordinator coordinator,
         Func<Goal, DispatchStartOutcome> prepare, Func<Goal, DeveloperBranchIntegrationResult> integrate,
         Func<Goal, GoalEvidenceOperationScope?>? recover = null) => new(
