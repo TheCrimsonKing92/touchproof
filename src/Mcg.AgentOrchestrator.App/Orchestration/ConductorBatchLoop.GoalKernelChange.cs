@@ -5,6 +5,12 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Captures kernel mutation before the loop adds its own disposition telemetry.
 internal static class GoalKernelChange
 {
+    // A fresh watch reports the current hold to the console. Polling a pending
+    // build without a transition should not create another policy decision.
+    internal static bool IsUnchangedBuildPoll(Goal goal, IReadOnlyCollection<GoalId> changedGoalIds) =>
+        !changedGoalIds.Contains(goal.Id) && goal.PendingTimeline.Count == 0 &&
+        goal.Tasks.Any(task => task.CompletionBuildEvidence is { IsPending: true });
+
     internal static void IncludePendingTimeline(AgentOrchestratorKernel kernel, ISet<GoalId> changedGoalIds)
     {
         changedGoalIds.UnionWith(kernel.RefreshState.TerminalWrites.Keys);

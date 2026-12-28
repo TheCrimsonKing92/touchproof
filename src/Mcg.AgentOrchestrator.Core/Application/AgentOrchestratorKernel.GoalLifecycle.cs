@@ -1918,7 +1918,7 @@ public sealed partial class AgentOrchestratorKernel
                 PlannerBriefAmendmentAnswer.Apply(this, goal, request, answer, origin, scopeGrantEdit);
             var answeredAt = _clock.UtcNow;
             if (HumanInputSubmission.TryCompleteGateEvidence(request, goal, answer, answeredAt,
-                    gatedDeliverableIds, origin, supersedeSiblings, _eventWriter, () => RefreshGoalStatus(goal)))
+                    gatedDeliverableIds, origin, supersedeSiblings, _eventWriter.AppendTimelineEvent, () => RefreshGoalStatus(goal)))
                 return null;
             var transcription = OperatorAnswerTranscriptionRoute.ValidateTarget(goal, request,
                 _humanInputRequests.Values, EnsureGoalCanResumeWork, origin, isAutoDefaulted);
@@ -2410,7 +2410,7 @@ public sealed partial class AgentOrchestratorKernel
     }
 
     public void RecordGoalDeliveredForReview(GoalId goalId, GoalDeliveredForReview delivery) =>
-        GetGoal(goalId).RecordDeliveredForReview(delivery);
+        GetGoal(goalId).RecordDeliveredForReview(delivery, _eventWriter.AppendTimelineEvent);
 
     public void RecordRemovalReferenceCensus(GoalId goalId, string renderedCensus) =>
         Append(GetGoal(goalId), null, ProgressKind.RemovalReferenceCensusRecorded,

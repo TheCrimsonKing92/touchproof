@@ -748,12 +748,12 @@ internal sealed partial class ConductorBatchLoop
                 pass.ChangedGoalLines,
                 ShouldAlwaysEmitDisposition(result.Outcome))))
             {
-                // Changed held advances are already included by the before/after comparison.
                 if (!result.IsHeld)
                     pass.ChangedGoalIds.Add(goal.Id);
                 Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {label} [{policy.Name}] → {ConductorOutcomeText.Format(result.Outcome)}");
-                ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {pass.Tick}: {ConductorOutcomeText.Format(result.Outcome)}",
-                    VerifiedAcceptanceEscalationDecision.BuildTickOutcomePayload(result.Outcome)));
+                if (!GoalKernelChange.IsUnchangedBuildPoll(goal, pass.ChangedGoalIds))
+                    ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {pass.Tick}: {ConductorOutcomeText.Format(result.Outcome)}",
+                        VerifiedAcceptanceEscalationDecision.BuildTickOutcomePayload(result.Outcome)));
             }
 
             if (result.WasExecuted)        { pass.Advanced++; }
@@ -1405,8 +1405,6 @@ internal sealed partial class ConductorBatchLoop
             var changedGoalIds = RunJanitorialPhase("api-hold-identity-migration", nextTick,
                 () => HoldIdentityMigration.Apply(kernel))?.ToHashSet() ?? [];
             changedGoalIds.UnionWith(hostedChangedGoalIds.Concat(intentBoundary.ChangedGoalIds.Except(intentBoundary.DurableGoalIds)));
-            GoalKernelChange.IncludePendingTimeline(kernel, changedGoalIds);
-
             var parkedExcludedCount = scopedGoals.Count(g => g.Status == GoalStatus.Parked);
             var terminalExcludedCount = scopedGoals.Count(ConductorWorkingSet.IsPreWalkExcludedTerminalGoal);
             var preWalkCandidates = scopedGoals
@@ -1454,9 +1452,13 @@ internal sealed partial class ConductorBatchLoop
                     !admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()))
                     RunJanitorialPhase("main-full-verification-idle", nextTick, () => idleVerification.Service(0,
                         () => CanAdmitIdleMainVerification(driver, policy.AcceptanceWidth, nextTick)));
-                GoalKernelChange.IncludePendingTimeline(kernel, changedGoalIds);
-                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 || changedGoalIds.Count > 0 ||
-                    failedRelaunchRetry is { RetryScheduled: true })
+                // Pending entries need a save, but do not by themselves warrant
+                // another pass. A deferred checkpoint must still reach idle sleep.
+                var intentTick = preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 ||
+                    changedGoalIds.Count > 0 || failedRelaunchRetry is { RetryScheduled: true };
+                if (checkpointGoalTick is not null || persistGoalTick is not null || persistTick is not null)
+                    GoalKernelChange.IncludePendingTimeline(kernel, changedGoalIds);
+                if (intentTick || changedGoalIds.Count > 0)
                 {
                     totalTicks++;
                     var intentTickLines = new List<string>();
@@ -1539,7 +1541,7 @@ internal sealed partial class ConductorBatchLoop
                         pass.Reason = "idle";
                         continue;
                     }
-                    if (!(keepAliveWhenIdle && watchInterval is not null))
+                    if (intentTick && !(keepAliveWhenIdle && watchInterval is not null))
                     {
                         pass.Reason = "idle";
                         continue;
@@ -1644,6 +1646,7 @@ internal sealed partial class ConductorBatchLoop
                 break;
             }
             blockedRecheckCycles = 0;
+            GoalKernelChange.IncludePendingTimeline(kernel, changedGoalIds);
             totalTicks++;
             var tickLines = new List<string>();
             ConductorTickStepLedger.Measure("admission-pre-batch", () =>

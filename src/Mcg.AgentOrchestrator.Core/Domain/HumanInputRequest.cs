@@ -547,7 +547,7 @@ internal static class HumanInputSubmission
     internal static bool TryCompleteGateEvidence(
         HumanInputRequest request, Goal goal, string answer, DateTimeOffset answeredAt,
         IReadOnlyList<string>? gatedDeliverableIds, HumanInputAnswerOrigin origin,
-        bool supersedeSiblings, IGoalLifecycleEventWriter eventWriter, Action refreshGoalStatus)
+        bool supersedeSiblings, Action<ProgressEvent> observe, Action refreshGoalStatus)
     {
         if (supersedeSiblings || request.Kind != HumanWaitKind.ProspectiveAcceptanceEvidence ||
             !GateTestObligation.IsAcceptanceGateOwner(request.EvidenceOwner) ||
@@ -564,7 +564,8 @@ internal static class HumanInputSubmission
         var receipt = new ProgressEvent(goal.Id, request.TaskId,
             ProgressKind.HumanInputReceived, answer, answeredAt);
 
-        // If persistence throws, the original request and its answer history remain pending.
+        // Reject the staged receipt before changing the live answer history.
+        observe(receipt);
         request.Complete(answer, answeredAt, deliverableIds, origin, goal.AuthoritativeBrief.Version);
         goal.Append(receipt);
         return true;

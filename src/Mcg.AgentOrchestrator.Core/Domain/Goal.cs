@@ -246,15 +246,16 @@ public sealed class Goal
         Repositories = declaration;
     }
 
-    internal void RecordDeliveredForReview(GoalDeliveredForReview delivery)
+    internal void RecordDeliveredForReview(GoalDeliveredForReview delivery, Action<ProgressEvent> observe)
     {
         if (Status != GoalStatus.Verified)
             throw new InvalidOperationException("Only a verified goal can be delivered for review.");
         var reason = DeliveredForReviewHold.Text(delivery);
         var progress = new ProgressEvent(Id, null, ProgressKind.GoalPolicyDecision, reason, delivery.DeliveredAt);
+        observe(progress);
+        Append(progress);
         DeliveredForReview = delivery;
         CurrentHold = new GoalHoldState(GoalHoldState.BuildIdentity("Verified", reason), "Verified", reason, delivery.DeliveredAt);
-        Append(progress);
     }
 
     public GoalLandingBlocker? LandingBlocker { get; private set; }
