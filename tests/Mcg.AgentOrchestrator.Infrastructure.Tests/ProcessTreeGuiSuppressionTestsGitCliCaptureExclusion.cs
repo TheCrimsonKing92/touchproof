@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Support = ProcessTreeGuiSuppressionTestsHandleListSupport;
 
@@ -21,6 +22,7 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
     {
         // The bypass case is the negative control: the same live git commands retain the file.
         const int count = 3;
+        var probeCommand = HoldProbeCommand();
         var root = ProcessTreeGuiSuppressionTestsProcessErrorMode.CreateRoot();
         var output = Path.Combine(root, "native.out");
         var error = Path.Combine(root, "native.err");
@@ -32,6 +34,7 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
         var ready = Enumerable.Range(0, count).Select(i =>
             new EventWaitHandle(false, EventResetMode.ManualReset, key + $"-ready-{i}")).ToArray();
         var children = new Process?[count];
+        var results = new string?[count];
         var failures = new ConcurrentQueue<Exception>();
         var threads = Enumerable.Range(0, count).Select(index => new Thread(() =>
         {
@@ -39,7 +42,7 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
             try
             {
                 GitCli.StartInfoObserver = start => Support.PinEnvironment(start, root);
-                var alias = "!" + ShellQuote(ProcessTreeGuiSuppressionTestsProcessErrorMode.ProbeExecutable().Replace('\\', '/')) +
+                var alias = "!" + string.Join(" ", probeCommand.Select(path => ShellQuote(path.Replace('\\', '/')))) +
                     " --hold-for-event " + ShellQuote(key + $"-ready-{index}") + " " + ShellQuote(releaseName);
                 string[] args = ["-c", "alias.mcg-capture-hold=" + alias, "mcg-capture-hold"];
                 if (sharedPolicy)
@@ -51,6 +54,7 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
                             launched.Signal();
                             attempts.Signal();
                         });
+                    results[index] = $"exit code={result.ExitCode}; stderr={result.Error}";
                     Assert.True(result.Succeeded, result.Error);
                 }
                 else
@@ -69,6 +73,7 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
                         }
                         return didStart;
                     });
+                    results[index] = $"exit code={result.ExitCode}; stderr={result.StandardError}";
                     Assert.True(result.Succeeded, result.ToString());
                 }
             }
@@ -97,8 +102,19 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
             }
 
             Assert.True(launched.Wait(TimeSpan.FromSeconds(60)), "Git children did not start after the window closed.");
-            foreach (var signal in ready)
-                Assert.True(signal.WaitOne(TimeSpan.FromSeconds(60)), "Git alias probe did not signal readiness.");
+            for (var index = 0; index < ready.Length; index++)
+            {
+                Assert.True(ready[index].WaitOne(TimeSpan.FromSeconds(60)),
+                    $"Git alias probe {index} did not signal readiness. Command: {string.Join(" ", probeCommand)}. {ReadinessStatus(index)}");
+            }
+
+            string ReadinessStatus(int index)
+            {
+                // The launch thread owns the Git result and drains the alias's stderr.
+                var finished = !threads[index].IsAlive;
+                return (finished ? results[index] : "Git still running; exit code and stderr pending.") +
+                    Environment.NewLine + string.Join(Environment.NewLine, failures);
+            }
             Assert.Empty(failures);
             foreach (var child in children)
             {
@@ -137,14 +153,19 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
             {
                 foreach (var thread in threads)
                 {
-                    if (thread.Join(TimeSpan.FromSeconds(60))) continue;
+                    Assert.True(thread.Join(TimeSpan.FromSeconds(60)) || KillChildrenAndJoin(thread),
+                        "Git launch thread did not finish after release/cleanup.");
+                }
+
+                bool KillChildrenAndJoin(Thread thread)
+                {
                     // Exact children captured at creation are the only permitted cleanup targets.
                     foreach (var child in children)
                     {
                         try { if (child is not null && !child.HasExited) child.Kill(entireProcessTree: true); }
                         catch (InvalidOperationException) { }
                     }
-                    Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "Git launch thread did not finish after release/cleanup.");
+                    return thread.Join(TimeSpan.FromSeconds(60));
                 }
             }
             foreach (var signal in ready) signal.Dispose();
@@ -154,7 +175,7 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
     }
 
     [Xunit.Fact(Skip = "Requires Windows inheritable capture handles.", SkipUnless = nameof(IsWindows))]
-    public void NativeCapture_UnrelatedLaunchInsideWindowHoldsCaptureUntilItExits()
+    public async Task NativeCapture_UnrelatedLaunchInsideWindowHoldsCaptureUntilItExits()
     {
         var timeout = TimeSpan.FromSeconds(60);
         var key = $"Local\\mcg-capture-control-{Guid.NewGuid():N}";
@@ -166,13 +187,33 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
         using var insideRelease = new EventWaitHandle(false, EventResetMode.ManualReset, insideReleaseName);
         using var afterReady = new EventWaitHandle(false, EventResetMode.ManualReset, afterReadyName);
         using var afterRelease = new EventWaitHandle(false, EventResetMode.ManualReset, afterReleaseName);
-        var probeExecutable = ProcessTreeGuiSuppressionTestsProcessErrorMode.ProbeExecutable();
+        var probeCommand = HoldProbeCommand();
         var root = ProcessTreeGuiSuppressionTestsProcessErrorMode.CreateRoot();
         var output = Path.Combine(root, "native.out");
         var error = Path.Combine(root, "native.err");
         string[] paths = [output, error];
         Process? inside = null;
         Process? after = null;
+        var stderr = new Dictionary<Process, Task<string>>();
+
+        Process StartHoldProbe(string readyName, string releaseName)
+        {
+            var start = new ProcessStartInfo(probeCommand[0])
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root,
+                RedirectStandardError = true
+            };
+            foreach (var argument in probeCommand.Skip(1)) start.ArgumentList.Add(argument);
+            start.ArgumentList.Add("--hold-for-event");
+            start.ArgumentList.Add(readyName);
+            start.ArgumentList.Add(releaseName);
+            ProcessTreeGuiSuppressionTestsProcessErrorMode.PinEnvironment(start, root);
+            var probe = Process.Start(start) ?? throw new InvalidOperationException("Console I/O hold probe did not start.");
+            stderr.Add(probe, probe.StandardError.ReadToEndAsync());
+            return probe;
+        }
 
         try
         {
@@ -188,8 +229,8 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
 
             after = StartHoldProbe(afterReadyName, afterReleaseName);
             Assert.NotNull(inside);
-            Assert.True(insideReady.WaitOne(timeout), "In-window probe did not signal readiness.");
-            Assert.True(afterReady.WaitOne(timeout), "Probe launched after the window did not signal readiness.");
+            await WaitForReady(insideReady, inside, "In-window probe");
+            await WaitForReady(afterReady, after, "Probe launched after the window");
             Assert.False(inside.HasExited);
             Assert.False(after.HasExited);
             testOutput.WriteLine($"in-window-probe-pid={inside.Id}; after-window-probe-pid={after.Id}");
@@ -240,18 +281,28 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
             Directory.Delete(root, recursive: true);
         }
 
-        Process StartHoldProbe(string readyName, string releaseName)
+        async Task WaitForReady(EventWaitHandle ready, Process probe, string label)
         {
-            var start = new ProcessStartInfo(probeExecutable)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = root,
-                ArgumentList = { "--hold-for-event", readyName, releaseName }
-            };
-            ProcessTreeGuiSuppressionTestsProcessErrorMode.PinEnvironment(start, root);
-            return Process.Start(start) ?? throw new InvalidOperationException("Console I/O hold probe did not start.");
+            var signaled = ready.WaitOne(timeout);
+            var status = !signaled && probe.HasExited
+                ? $"exit code={probe.ExitCode}; stderr={await stderr[probe].WaitAsync(timeout)}"
+                : "still running; exit code and stderr pending";
+            Assert.True(signaled, $"{label} did not signal readiness. Command: {string.Join(" ", probeCommand)}; {status}");
         }
+
+    }
+
+    private static string[] HoldProbeCommand()
+    {
+        var apphost = ProcessTreeGuiSuppressionTestsProcessErrorMode.ProbeExecutable();
+        var directory = Path.GetDirectoryName(apphost)!;
+        if (!File.Exists(Path.Combine(directory, ".mcg-mtp-closure.json"))) return [apphost];
+
+        // A Low-labelled closure apphost can lose access to the parent's named events.
+        // Use the installed host for the same probe assembly and runtime as the test.
+        var runtime = RuntimeEnvironment.GetRuntimeDirectory();
+        var host = Path.GetFullPath(Path.Combine(runtime, "..", "..", "..", "dotnet.exe"));
+        return [host, Path.ChangeExtension(apphost, ".dll")];
     }
 
     private (int[] Pids, string Diagnostic) ObserveCaptureHolders(string path, string phase)
