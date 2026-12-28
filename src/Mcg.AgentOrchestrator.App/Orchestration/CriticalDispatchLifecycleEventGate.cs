@@ -76,13 +76,6 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
             var goal = hold.Kernel.Goals.FirstOrDefault(goal => goal.Id == hold.GoalId);
             foreach (var entry in hold.Pending)
             {
-                // A rebase carries unsaved records by reference. A speculative dispatch
-                // carried into a replacement aggregate did not survive the checkpoint.
-                if (goal is not null && goal != hold.Original && goal.PendingTimeline.Any(item => ReferenceEquals(item, entry)))
-                {
-                    goal.RemoveStagedProgress(entry);
-                    continue;
-                }
                 if (goal?.Timeline.Any(current =>
                     current.Kind == entry.Kind && current.OccurredAt == entry.OccurredAt &&
                     current.TaskId == entry.TaskId && current.Message == entry.Message) == true)
@@ -133,7 +126,6 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
     {
         internal GoalId GoalId { get; } = goalId;
         internal AgentOrchestratorKernel Kernel { get; } = kernel;
-        internal Goal Original { get; } = kernel.GetGoal(goalId);
         internal List<ProgressEvent> Pending { get; } = [];
         private int _disposed;
 

@@ -121,7 +121,7 @@ public sealed partial class AgentOrchestratorKernel
     public void ReplaceGoalWithSnapshot(GoalSnapshot snapshot)
     {
         var goal = Goal.FromSnapshot(snapshot);
-        if (_goals.TryGetValue(goal.Id, out var previous))
+        if (snapshot.CapturedPendingTimeline is null && _goals.TryGetValue(goal.Id, out var previous))
             goal.CarryPendingFrom(previous);
         _goals[goal.Id] = goal;
         _knownDependencyGoalStatuses[goal.Id] = goal.Status.ToString();

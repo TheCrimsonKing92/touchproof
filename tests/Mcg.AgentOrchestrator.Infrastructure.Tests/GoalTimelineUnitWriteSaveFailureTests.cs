@@ -7,6 +7,34 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class GoalTimelineUnitWriteSaveFailureTests
 {
     [Fact]
+    public async Task FailedVerificationOnlyCheckpointsProgressPendingBeforeCompletion()
+    {
+        using var fixture = new OperatorProgressCompletionFixture();
+        await fixture.Save();
+        var writer = new GoalLifecycleEventWriter(fixture.Workspace.GoalLifecycleEventsDirectory);
+        var intent = await fixture.Enqueue(fixture.Completion());
+        fixture.Kernel.RecordGoalPolicyDecision(fixture.GoalId, "before completion");
+        var pending = StateLogEntry.FromProgressEvent(Assert.Single(fixture.Goal.PendingTimeline));
+
+        var error = Assert.Throws<InvalidOperationException>(() => OperatorProgressCompletion.Apply(
+            fixture.Kernel, fixture.Goal, fixture.Task, intent, fixture.Completion(), null, _ =>
+            {
+                Assert.Equal(WorkTaskStatus.Completed, fixture.Task.Status);
+                throw new InvalidOperationException("verification failed");
+            }));
+        Assert.Equal("verification failed", error.Message);
+        Assert.Equal(pending, StateLogEntry.FromProgressEvent(Assert.Single(fixture.Goal.PendingTimeline)));
+        await fixture.Save();
+        await fixture.Reload();
+        var stored = fixture.Goal.Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+        var logged = GoalTimelineUnitWriteTestSupport.Read(writer, fixture.GoalId);
+        Assert.Single(stored, entry => entry == pending);
+        Assert.Single(logged, line => line.Entry == pending);
+        Assert.DoesNotContain(stored, entry => entry.Kind == nameof(ProgressKind.TaskCompleted));
+        Assert.DoesNotContain(logged, line => line.Entry.Kind == nameof(ProgressKind.TaskCompleted));
+    }
+
+    [Fact]
     public async Task RollbackRetainsBatchAndRetryPublishesOnce()
     {
         using var fixture = new GoalTaskHistoryTestFixture();

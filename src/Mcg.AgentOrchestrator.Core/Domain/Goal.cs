@@ -1719,6 +1719,7 @@ public sealed class Goal
             DeliveredForReview: DeliveredForReview, Repositories: Repositories)
         {
             TickRowVersion = includeDeferredRows ? null : _tickRowVersion,
+            CapturedPendingTimeline = pending,
             AcknowledgeTimeline = pending.Count == 0 ? null : () =>
             {
                 lock (_timelineLock)
@@ -1776,6 +1777,8 @@ public sealed class Goal
         goal.RestoreClarificationRoundCount(snapshot.ClarificationRoundCount);
 
         goal._tickRowVersion = snapshot.TickRowVersion;
+        if (snapshot.CapturedPendingTimeline is { } capturedPending)
+            goal._pendingTimeline = capturedPending.ToImmutableList();
         goal._deferredTimeline = snapshot.DeferredTimeline;
         if (snapshot.DeferredTimeline is { } deferred)
         {
