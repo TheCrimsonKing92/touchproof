@@ -123,6 +123,107 @@ public sealed class RetryAdmissionTests
     }
 
     [Xunit.Fact]
+    public void PlannerOwnerMismatchRepeatRoutesToHumanClarification()
+    {
+        var planner = new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner);
+
+        var result = EvaluateRepeatedRetry(planner, RetryCause.CriterionEvidenceOwnerMismatch);
+
+        Assert.Equal(RetryAdmissionDecision.Prevented, result.Decision);
+        Assert.Equal(RetryCause.UnchangedContextRepeat, result.Receipt.Cause);
+        Assert.Equal(RetryAdmissionRoute.HumanClarification, result.Receipt.Route);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(AgentRole.Ideation, RetryCause.NewTestFinding)]
+    [Xunit.InlineData(AgentRole.Researcher, RetryCause.NewTestFinding)]
+    [Xunit.InlineData(AgentRole.Developer, RetryCause.NewTestFinding)]
+    [Xunit.InlineData(AgentRole.Tester, RetryCause.NewTestFinding)]
+    [Xunit.InlineData(AgentRole.Reviewer, RetryCause.NewTestFinding)]
+    [Xunit.InlineData(AgentRole.Ideation, RetryCause.CriterionEvidenceOwnerMismatch)]
+    [Xunit.InlineData(AgentRole.Researcher, RetryCause.CriterionEvidenceOwnerMismatch)]
+    [Xunit.InlineData(AgentRole.Developer, RetryCause.CriterionEvidenceOwnerMismatch)]
+    [Xunit.InlineData(AgentRole.Tester, RetryCause.CriterionEvidenceOwnerMismatch)]
+    [Xunit.InlineData(AgentRole.Reviewer, RetryCause.CriterionEvidenceOwnerMismatch)]
+    public void NonPlannerPreventedRetryKeepsEvidenceLane(AgentRole role, RetryCause cause)
+    {
+        var result = EvaluateRepeatedRetry(new TaskSpec(TaskId.New(), "Retry evidence", role), cause);
+
+        Assert.Equal(RetryAdmissionDecision.Prevented, result.Decision);
+        Assert.Equal(RetryAdmissionRoute.EvidenceLane, result.Receipt.Route);
+    }
+
+    [Xunit.Fact]
+    public void PlannerOwnerMismatchHoldRequestsHumanOnceAndLeavesTesterFailed()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var planner = new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner);
+        var tester = new TaskSpec(TaskId.New(), "Verify", AgentRole.Tester);
+        var goal = kernel.CreateGoal("Clarify evidence ownership", [planner, tester]);
+        var model = new ModelProfile("OpenAI", "test", ModelCapability.Text, SubscriptionMode.ApiKey);
+        kernel.ActivateGoal(goal.Id,
+        [
+            new AgentDefinition(new AgentId("planner"), "Planner", AgentRole.Planner, model),
+            new AgentDefinition(new AgentId("tester"), "Tester", AgentRole.Tester, model)
+        ]);
+        tester.SetStatus(WorkTaskStatus.Failed);
+        planner.SetStatus(WorkTaskStatus.Running);
+        var result = EvaluateRepeatedRetry(planner, RetryCause.CriterionEvidenceOwnerMismatch);
+        Assert.Equal(RetryAdmissionDecision.Prevented, result.Decision);
+        Assert.Equal(RetryAdmissionRoute.HumanClarification, result.Receipt.Route);
+
+        kernel.ApplyPreparedRetryAdmission(goal.Id, planner.Id, result);
+
+        Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+        Assert.Equal(RetryAdmissionRoute.HumanClarification, planner.RetryAdmissionHoldRoute);
+        var request = Assert.Single(kernel.HumanInputRequests);
+        Assert.Equal(goal.Id, request.GoalId);
+        Assert.False(request.IsCompleted);
+        Assert.False(request.IsAutoDefaultable);
+        var fingerprint = result.Receipt.Fingerprint;
+        Assert.Equal($"retry-admission:{fingerprint.Value}:clarification", request.QuestionFingerprint);
+        Assert.Equal(WorkTaskStatus.Failed, tester.Status);
+        Assert.Equal(RetryCause.Unknown, tester.PendingRetryCause);
+
+        var later = result.Receipt.LinkedDispatchAt.AddMinutes(1);
+        var repeat = RetryAdmissionPolicy.Evaluate(
+            planner, fingerprint, PaidRouteClassification.Paid, RetryCause.CriterionEvidenceOwnerMismatch,
+            later, later);
+        Assert.Equal(RetryAdmissionDecision.Prevented, repeat.Decision);
+        Assert.Equal(fingerprint, repeat.Receipt.Fingerprint);
+        Assert.Equal(RetryAdmissionRoute.HumanClarification, repeat.Receipt.Route);
+        Assert.NotEqual(result.Receipt.ReceiptId, repeat.Receipt.ReceiptId);
+        kernel.ApplyPreparedRetryAdmission(goal.Id, planner.Id, repeat);
+
+        Assert.Equal(repeat.Receipt.ReceiptId, planner.RetryAdmissionHistory[^1].ReceiptId);
+        Assert.Same(request, Assert.Single(kernel.HumanInputRequests));
+        Assert.False(request.IsCompleted);
+        Assert.Equal(WorkTaskStatus.Failed, tester.Status);
+        Assert.DoesNotContain(goal.Timeline, entry => entry.Kind == ProgressKind.TaskRetried);
+    }
+
+    private static RetryAdmissionResult EvaluateRepeatedRetry(TaskSpec task, RetryCause cause)
+    {
+        var first = DateTimeOffset.Parse("2026-08-25T12:01:00Z");
+        var second = first.AddMinutes(1);
+        var fingerprint = RetryContextFingerprintBuilder.Build(Input() with { Role = task.RequiredRole });
+        task.RecordDispatch(Dispatch(first, fingerprint));
+        var allowed = RetryAdmissionPolicy.Evaluate(
+            task, fingerprint, PaidRouteClassification.Paid, cause, first, first);
+        Assert.Equal(RetryAdmissionDecision.Allowed, allowed.Decision);
+        task.RecordRetryAdmission(allowed.Receipt);
+        task.MarkRetryAdmissionStarted(first, first.AddSeconds(1));
+        task.RecordVerification(new TaskVerificationRecord(
+            "worker", "worktree", 1, "", "failed", first.AddSeconds(2),
+            DispatchStartedAt: first.AddSeconds(1)));
+        task.RecordRetry(second.AddSeconds(-1), cause);
+        task.RecordDispatch(Dispatch(second, fingerprint));
+
+        return RetryAdmissionPolicy.Evaluate(
+            task, fingerprint, PaidRouteClassification.Paid, task.PendingRetryCause, second, second);
+    }
+
+    [Xunit.Fact]
     public void IdenticalNonPaidRetryIsAlsoPrevented()
     {
         var task = RetryingTask();

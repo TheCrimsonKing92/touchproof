@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static Mcg.AgentOrchestrator.App.Orchestration.WorktreeCustodyTransitions;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -37,10 +38,15 @@ internal static class ConductorMissingWorktreeRecovery
         Func<IReadOnlyList<Goal>> readGoals, Func<GoalId, bool> hasGateOwner,
         GoalWorktreeCleanupHooks? hooks = null, Action<string>? workspaceRestored = null)
     {
-        if (GoalWorktrees.TryResolve(executionDirectory, goal.Id) is not null &&
-            !HasUnreceiptedRecovery(executionDirectory, goal.Id)) return null;
+        var entries = GoalOperationJournal.ReadStrict(executionDirectory, goal.Id).Entries;
+        var entry = Enter(entries,
+            () => GoalWorktrees.TryResolve(executionDirectory, goal.Id) is not null);
+        if (entry.State == State.AmbiguousPreserved)
+            throw new InvalidOperationException($"Goal worktree recovery refused: {entry.Detail}");
+        if (entry.State == State.Prepared) return null;
+
         var start = coordinator.TryBegin(goal, "conductor:workspace-preparation");
-        if (start.Scope is not { } ownership)
+        if (AfterLease(start.Acquired) == State.LeaseUnavailable)
         {
             RecordReceipt(executionDirectory, goal, new GoalWorktreeRecoveryResult(goal.Id,
                 GoalWorktrees.WorktreePath(executionDirectory, goal.Id), GoalWorktrees.BranchName(goal.Id), null,
@@ -48,12 +54,13 @@ internal static class ConductorMissingWorktreeRecovery
             throw new ConductorDriver.EvidenceMutationLeaseUnavailableException(
                 $"GOAL_OPERATION_BLOCKED goal={goal.Id.Value} operation={Operation} reason=owner-unavailable lease={start.LeaseFact?.RecoveryStatus}");
         }
+        var ownership = start.Scope!;
         try
         {
             var result = GoalWorktrees.RecoverMissing(executionDirectory, goal.Id,
                 () => OwnerRefusal(goal.Id, readGoals(), hasGateOwner),
-                receipt => RecordReceipt(executionDirectory, goal, receipt), hooks);
-            if (!result.Succeeded)
+                receipt => RecordReceipt(executionDirectory, goal, receipt), hooks, Decide);
+            if (Complete(AfterRecovery(result.Custody)) != State.Prepared)
                 throw new InvalidOperationException($"Goal worktree recovery refused: {result.Observation}");
             workspaceRestored?.Invoke(result.CanonicalPath);
             return ownership;
@@ -65,30 +72,11 @@ internal static class ConductorMissingWorktreeRecovery
         }
     }
 
-    private static bool HasUnreceiptedRecovery(string executionDirectory, GoalId goalId)
-    {
-        // A directory left by a failed receipt write must not bypass recovery on the next tick.
-        // Journal history selects revalidation; only current state under the root lock grants it.
-        var entries = GoalOperationJournal.ReadStrict(executionDirectory, goalId).Entries;
-        var lastRecovery = -1;
-        var lastBegin = -1;
-        for (var index = 0; index < entries.Count; index++)
-        {
-            if (entries[index].Operation == Operation) lastRecovery = index;
-            if (entries[index].Status == GoalOperationStatus.Begin &&
-                entries[index].Operation is "conductor:workspace-preparation" or "conductor:workspace-create")
-                lastBegin = index;
-        }
-        if (lastRecovery >= 0 && entries[lastRecovery].Status != GoalOperationStatus.Completed) return true;
-        if (lastBegin < 0 || lastRecovery > lastBegin) return false;
-        return !entries.Skip(lastBegin + 1).Any(entry => entry.Operation == entries[lastBegin].Operation &&
-            entry.OperationInstanceId == entries[lastBegin].OperationInstanceId && entry.Status == GoalOperationStatus.Completed);
-    }
-
     internal static void RecordReceipt(string executionDirectory, Goal goal, GoalWorktreeRecoveryResult receipt)
     {
         var detail = $"goal={receipt.GoalId.Value} path={receipt.CanonicalPath} branch={receipt.Branch} " +
             $"preserved_tip={receipt.PreservedTip ?? "unavailable"} recreated={receipt.Recreated} observation={receipt.Observation}";
+        detail = ReceiptDetail(receipt, detail);
         // Recovery's receipt must not terminalize the still-held preparation lease:
         // a terminal lease is eligible for reclamation by another operation.
         if (receipt.Succeeded) GoalOperationJournal.Completed(executionDirectory, goal, Operation, detail);

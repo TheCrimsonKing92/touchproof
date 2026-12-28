@@ -360,6 +360,33 @@ The sole owning writer is `src/Mcg.AgentOrchestrator.Core/Application/SelectionD
 | 8 | Unclassified | Every expected identity executed and none failed | ExecutedPass | `SelectionDispositionReducer.Reduce` confirms complete passing execution. | Terminal |
 | 9 | Unclassified | Remaining evidence includes an unexecuted expected skip without corroboration | AmbiguousOrMissingResults | `SelectionDispositionReducer.Reduce` withholds a pass. | Terminal |
 
+## K19. Goal worktree custody
+
+**States.** Missing, LeaseUnavailable, Recovering, OwnerRefused, Verified, Prepared, and AmbiguousPreserved.
+
+`WorktreeCustodyTransitions` owns the missing-worktree decision. A resolved
+checkout with no outstanding recovery enters Prepared directly. An incomplete
+preparation requires verification even if the Git link resolves.
+
+| From | Named exit | Bound | Destination and evidence |
+| --- | --- | --- | --- |
+| Missing | AfterLease | current tick | Recovering on acquisition, LeaseUnavailable on refusal. |
+| LeaseUnavailable | Complete | current tick | Record the refusal and return to Missing for a later tick. |
+| Recovering | AfterRecovery | held 30-minute lease | Verified on verified reuse or restoration at the preserved tip, OwnerRefused on either owner check, Missing on transient inspection failure, AmbiguousPreserved on unsafe or unclassified evidence. |
+| OwnerRefused | Complete | current tick | Record the refusal and return to Missing for a later tick. |
+| Verified | Complete | current tick | Prepared after the recovery receipt under the root lock. |
+
+Under the lease and root lock, only a confirmed missing checkout authorizes
+one exact-path add. A changed path or branch tip, tracked edits, a partial
+tree, a redirected path or Git link, locked or foreign registrations, stale
+HEAD and foreign metadata preserve the checkout. A temporary inspection
+failure such as an unavailable listing permits a later tick.
+
+**Terminal states.** Prepared ends a successful attempt. AmbiguousPreserved
+(ambiguous-preserved) ends automatic recovery. The failed receipt identifies
+the path, branch and reason. Restart, lease expiry and a resolving path leave
+the stop in force pending explicit intervention.
+
 ## Gaps
 
 1. **96061fbd, M1 Released with a persisted Passed receipt.** The tick limit releases the in-memory hold, but the stored pass has no invalidation writer. Restart also loses the release latch. Apply the [M1 durable invalidation on release](#m1-merge-train-receipts-and-holds) within one tick.
@@ -384,6 +411,8 @@ The sole owning writer is `src/Mcg.AgentOrchestrator.Core/Application/SelectionD
 20. **M8 checkpoint rows.** Input and completed prefixes share the bisection outcome table under derived keys. A member sweep interrupted before persistence starts again under the next owning pass's sweep bound.
 21. **M7 operator and holder writers.** The `OperatorCancel`, `SupersededMainStop` and `HolderLease` partials retain their own stop, invalidation and holder-settlement metadata writes.
 
+22. **K19 creation.** The separate `ConductorWorkspacePreparation.Create` route checks existing directories independently of the missing-worktree receipt.
+
 ## Enforcement follow-ups
 
 1. **Merge-train receipts and holds.** Add `MergeTrainReceiptTransitions.Apply` as the sole transition function for receipt dispositions, hold bookkeeping and intent resolution. Route receipt saves, hold observations and release, normal landing and prepared-landing recovery through it. Add a model test that drives every non-terminal M1 state to an exit within its bound, including release and restart, interrupted preparation and suppression expiry.
@@ -394,3 +423,4 @@ The sole owning writer is `src/Mcg.AgentOrchestrator.Core/Application/SelectionD
 6. **Merge-train failure attribution.** `MergeTrainAttributionTransitions.Apply` owns attribution outcome writes. The model and ownership tests cover bounded exits, prefix recovery, runner refusals and replay. Inconclusive and Unavailable outcomes use the retained hung-lane evidence described in Gap 17.
 
 Each follow-up confirms or adjusts its proposed bounds and exercises expiry with a controlled tick or clock. Cover successful exit, timeout and replay for every applicable state. Exercise rejected transitions so deadlines cannot grant landing authority or revive a terminal binding.
+7. **K19 temporary source-arm restoration.** Check clean HEAD and arm identity before exact-text mutation and cover interruption during restoration.

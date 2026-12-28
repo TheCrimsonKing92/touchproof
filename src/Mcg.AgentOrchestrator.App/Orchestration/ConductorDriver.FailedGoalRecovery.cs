@@ -147,16 +147,17 @@ internal sealed partial class ConductorDriver
         }
         ApplyPendingFailedGoalNotes(goal, pendingNotes);
         var targetTaskId = SandboxPreparationStartStatus.RecoveryTarget(goal, decision, _recordTaskNote);
+        var recoveryAttempt = FailedGoalRetryApplicationExecutor.RecoveryAttempt.Capture(goal, targetTaskId, decision);
         var application = FindingRoundBatchCoordinator.ApplyRetry(this, goal, verifyingFindingObservation?.BatchClosure,
             () => IsFailedGoalRecoveryContextCurrent(goal, policy, state, decision, out _),
             () =>
             {
                 FindingEvidenceContinuationCoordinator.RecordObservation(this, goal, targetTaskId, decision, verifyingFindingObservation);
-                return FailedGoalRetryApplicationExecutor.Apply(goal.Id, targetTaskId, decision,
-                    () => BuildCriterionRetryFeedback(goal, targetTaskId, decision),
-                    _recordTaskNote, _recordCriterionRetryFeedback, _retryTask, _retryTaskWithCauseReceipt);
+                return FailedGoalRetryApplicationExecutor.Apply(goal.Id, targetTaskId, decision, () => BuildCriterionRetryFeedback(goal, targetTaskId, decision),
+                    _recordTaskNote, _recordCriterionRetryFeedback, _retryTask, _retryTaskWithCauseReceipt, recoveryAttempt);
             });
-        if (!application.Applied && application.Conflict is null) return MakeResult(goal.Id.Value, goalPrefix, policy, FindingRoundBatchCoordinator.ClosedHold(state, decision.Identity));
+        if (RecoveryRetryIssuer.CheckApplication(goal, goalPrefix, policy, state, decision, targetTaskId, application, recoveryAttempt) is { } failed)
+            return failed;
         if (application.Conflict is { } conflictMessage)
         {
             var conflictReason = $"ACTIONABLE_CANDIDATE_RED_LIFECYCLE_CONFLICT: {decision.Reason} " +
@@ -171,17 +172,8 @@ internal sealed partial class ConductorDriver
             };
         }
         var refreshedGoal = GetCurrentGoal(goal);
-        var refreshedTarget = refreshedGoal.Tasks.FirstOrDefault(task => task.Id == targetTaskId);
-        if (refreshedTarget is null || refreshedTarget.Status is not (WorkTaskStatus.Assigned or WorkTaskStatus.Pending) ||
-            refreshedGoal.Tasks.Any(task => task.LastProcess is { IsRunning: true }))
-        {
-            var targetChangedReason = $"{decision.Reason} Dispatch start was re-observed and held because the target attempt changed after retry application (stale-recovery-facts).";
-            return MakeResult(refreshedGoal.Id.Value, goalPrefix, policy,
-                new ConductorAdvanceOutcome.Held(
-                    GoalLifecycle.ResolveState(refreshedGoal, GetFacts(refreshedGoal)),
-                    targetChangedReason)
-                { Decision = FailedGoalRecoveryDecisionRecords.StaleRecoveryFacts(decision.Identity, targetChangedReason) });
-        }
+        if (RecoveryRetryIssuer.CheckTarget(refreshedGoal, goalPrefix, policy, targetTaskId, decision, GetFacts) is { } heldRetry)
+            return heldRetry;
         return ExecuteDispatchAndStart(refreshedGoal, goalPrefix, policy, GoalLifecycleState.WorkspaceReady);
     }
 
