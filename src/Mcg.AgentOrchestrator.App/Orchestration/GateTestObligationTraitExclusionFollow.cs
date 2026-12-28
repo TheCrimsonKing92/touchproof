@@ -14,7 +14,7 @@ internal static class GateTestObligationTraitExclusionFollow
 
     private static readonly JsonSerializerOptions CheckJsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly (string Key, string Value)[] KnownExclusions =
-        [("Category", "HostIntegration"), ("Category", "AcceptanceOptIn")];
+        [("Category", "HostIntegration"), ("Category", "AcceptanceOptIn"), ("Category", "FullVerificationOnly")];
 
     internal static Result Follow(Result result, IReadOnlyList<Source> sources,
         string orchestratorDirectory, string candidateSha, GoalId goalId, string? repositoryDirectory)
@@ -114,7 +114,7 @@ internal static class GateTestObligationTraitExclusionFollow
         return projects.Values.Any(exclusions => exclusions.Length > 0) ? projects : null;
     }
 
-    private static (string Key, string Value)[]? ReadCheckExclusions(AcceptanceManifestCheck check,
+    internal static (string Key, string Value)[]? ReadCheckExclusions(AcceptanceManifestCheck check,
         AcceptanceGateEngineSettings settings)
     {
         if (AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check))
@@ -128,9 +128,12 @@ internal static class GateTestObligationTraitExclusionFollow
             if (!string.IsNullOrWhiteSpace(filter))
                 arguments.AddRange(AcceptanceCheckCommandBuilder.TranslateMtpFilter(filter));
 
-            // Unattended structural discovery omits opt-in tests from required coverage.
+            // Mirror the exclusions used by unattended structural discovery.
             var unattendedDiscovery = settings.EnforceStructuralCoverage && string.IsNullOrWhiteSpace(filter) &&
                 !arguments.Any(argument => argument.StartsWith("--filter-", StringComparison.OrdinalIgnoreCase));
+            if (unattendedDiscovery && settings.BalancedLanePool is { } pool &&
+                AcceptancePolicyShardPlanner.IsBroadInfrastructureTestCheck(check))
+                arguments.AddRange(pool.TraitExclusions.SelectMany(AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter));
             return KnownExclusions.Where(exclusion =>
                 AcceptanceCheckCommandBuilder.HasMtpTraitExclusion(arguments, $"{exclusion.Key}={exclusion.Value}") ||
                 (exclusion.Value == "HostIntegration" &&
