@@ -36,6 +36,87 @@ public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
         Assert.Equal(expectedClass, result);
     }
 
+    [Fact]
+    public async Task ReadinessWaitFailsAtOnceWhenProbeExitsWithoutPublishing()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var directory = Directory.CreateTempSubdirectory("mcg-no-priority-");
+        try
+        {
+            var receiptPath = Path.Combine(directory.FullName, "priority.json");
+            // ConsoleIoProbe's stdin mode exits cleanly without writing a priority receipt.
+            using var probe = StartProbe("--repeat", "0");
+            try
+            {
+                var readiness = WaitForProbeReadinessAsync(probe, receiptPath);
+                probe.StandardInput.WriteLine("negative-control");
+                probe.StandardInput.Close();
+                var error = await Assert.ThrowsAsync<Xunit.Sdk.XunitException>(() => readiness);
+                Assert.Contains("exit=True exitCode=0", error.Message);
+                Assert.Contains("STDIN:negative-control", error.Message);
+                Assert.Contains("EMARK:after", error.Message);
+            }
+            finally
+            {
+                if (!probe.HasExited) probe.Kill(entireProcessTree: true);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static Process StartProbe(params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        startInfo.ArgumentList.Add(ResolveProbeAssembly());
+        foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
+        return ProcessTreeGuiSuppression.Start(startInfo)
+            ?? throw new InvalidOperationException("The priority probe did not start.");
+    }
+
+    private static async Task WaitForProbeReadinessAsync(Process probe, string receiptPath)
+    {
+        var stdout = probe.StandardOutput.ReadToEndAsync();
+        var stderr = probe.StandardError.ReadToEndAsync();
+        // Like RealProcessShardProbe's ShardProbeSynchronization.WaitForSignalAsync, watch the
+        // atomic move into place and check for publication after subscribing.
+        using var watcher = new FileSystemWatcher(Path.GetDirectoryName(receiptPath)!, Path.GetFileName(receiptPath));
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        watcher.Created += (_, _) => published.TrySetResult();
+        watcher.Renamed += (_, _) => published.TrySetResult();
+        watcher.Error += (_, error) => published.TrySetException(error.GetException());
+        watcher.EnableRaisingEvents = true;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var exit = probe.WaitForExitAsync(cancellation.Token);
+        try
+        {
+            if (File.Exists(receiptPath)) return;
+            var winner = await TestHangGuard.WaitAsync(Task.WhenAny(published.Task, exit),
+                $"Priority probe pid={probe.Id} readiness or exit");
+            await winner;
+            if (File.Exists(receiptPath)) return;
+
+            var output = await TestHangGuard.WaitAsync(stdout, "Priority probe stdout");
+            var errors = await TestHangGuard.WaitAsync(stderr, "Priority probe stderr");
+            throw new Xunit.Sdk.XunitException(
+                $"Priority probe did not publish readiness. exit={probe.HasExited} exitCode={probe.ExitCode} stdout={output} stderr={errors}");
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+        }
+    }
+
     private static async Task CheckInheritance(bool lowerPriority, ProcessPriorityClass expectedClass)
     {
         var directory = Path.Combine(Path.GetTempPath(), "mcg-priority-probe", Guid.NewGuid().ToString("n"));
@@ -44,33 +125,9 @@ public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
         Process? grandchild = null;
         try
         {
-            var assembly = ResolveProbeAssembly();
             var receiptPath = Path.Combine(directory, "priority.json");
-            var startInfo = new ProcessStartInfo("dotnet")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            startInfo.ArgumentList.Add(assembly);
-            startInfo.ArgumentList.Add("--priority-grandchild");
-            startInfo.ArgumentList.Add(lowerPriority.ToString());
-            startInfo.ArgumentList.Add(receiptPath);
-            parent = ProcessTreeGuiSuppression.Start(startInfo)
-                ?? throw new InvalidOperationException("The priority probe did not start.");
-            var stdout = parent.StandardOutput.ReadToEndAsync();
-            var stderr = parent.StandardError.ReadToEndAsync();
-
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-            while (!File.Exists(receiptPath) && !parent.HasExited && DateTimeOffset.UtcNow < deadline)
-            {
-                await Task.Delay(10, TestContext.Current.CancellationToken);
-            }
-
-            Assert.True(File.Exists(receiptPath),
-                $"Priority probe did not publish readiness. exit={parent.HasExited}");
+            parent = StartProbe("--priority-grandchild", lowerPriority.ToString(), receiptPath);
+            await WaitForProbeReadinessAsync(parent, receiptPath);
             using var document = JsonDocument.Parse(File.ReadAllText(receiptPath));
             var receipt = document.RootElement;
             grandchild = Process.GetProcessById(receipt.GetProperty("GrandchildPid").GetInt32());
@@ -79,18 +136,14 @@ public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
             Assert.Equal(expectedClass, grandchild.PriorityClass);
 
             parent.StandardInput.Close();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await parent.WaitForExitAsync(timeout.Token);
+            await TestHangGuard.WaitAsync(parent.WaitForExitAsync(TestContext.Current.CancellationToken), "Priority probe exit");
             Assert.Equal(0, parent.ExitCode);
-            _ = await stdout;
-            _ = await stderr;
         }
         finally
         {
             if (parent is not null)
             {
                 try { parent.StandardInput.Close(); } catch { }
-                try { if (!parent.HasExited) parent.WaitForExit(5000); } catch { }
                 try { if (!parent.HasExited) parent.Kill(entireProcessTree: true); } catch { }
                 parent.Dispose();
             }
