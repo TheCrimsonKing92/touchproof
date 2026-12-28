@@ -109,14 +109,27 @@ public sealed class WorkerBuildTreeOutputReuseTests
 
         Assert.Equal(WorkerBuildOutcome.CompilerFailure, legacy.Response.Outcome);
         Assert.Equal(1, legacy.Response.CompilerExitCode);
-        Assert.Equal("Host observed compiler/build exit failure.", legacy.Response.Diagnostic);
+        Assert.Equal(Expected(legacyFixture, legacy.Response), legacy.Response.Diagnostic);
         Assert.Equal(Project, Assert.Single(legacy.Launches));
         Assert.Equal("skipped-compiler-failed restore=not-found", legacy.Receipt.RefusalReason);
         Assert.Equal(legacy.Response.Outcome, deferred.Response.Outcome);
         Assert.Equal(legacy.Response.CompilerExitCode, deferred.Response.CompilerExitCode);
-        Assert.Equal(legacy.Response.Diagnostic, deferred.Response.Diagnostic);
+        Assert.Equal(Expected(deferredFixture, deferred.Response), deferred.Response.Diagnostic);
+        Assert.Equal(legacy.Response.Diagnostic.Replace(legacyFixture.Root, "<root>").Split(Environment.NewLine).SkipLast(1),
+            deferred.Response.Diagnostic.Replace(deferredFixture.Root, "<root>").Split(Environment.NewLine).SkipLast(1));
         Assert.Equal(Project, Assert.Single(deferred.Launches));
         Assert.Equal(legacy.Receipt.RefusalReason, deferred.Receipt.RefusalReason);
+
+        static string Expected(WorkerBuildRequestFixture fixture, WorkerBuildResponse response)
+        {
+            var directory = fixture.InvocationLogDirectory(response.InvocationId);
+            var stdout = Path.Combine(directory, "0.out.log");
+            var stderr = Path.Combine(directory, "0.err.log");
+            var errors = WorkerBuildLogErrorReader.Read([stdout, stderr]);
+            Assert.NotNull(errors);
+            return "Host observed compiler/build exit failure." + Environment.NewLine +
+                errors.Format(10) + Environment.NewLine + $"worker build logs: stdout={stdout}; stderr={stderr}";
+        }
     }
 
     [Theory]

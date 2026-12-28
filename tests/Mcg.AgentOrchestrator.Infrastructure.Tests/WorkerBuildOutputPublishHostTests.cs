@@ -181,7 +181,9 @@ public sealed class WorkerBuildOutputPublishHostTests
         Assert.Equal(compilerExit, run.Response.CompilerExitCode);
         Assert.Equal(outcome == WorkerBuildOutcome.Success
             ? "Host observed all scoped compiler/build exits successfully."
-            : "Host observed compiler/build exit failure.", run.Response.Diagnostic);
+            : "Host observed compiler/build exit failure." + Environment.NewLine +
+              $"worker build logs: stdout={Path.Combine(fixture.InvocationLogDirectory(run.Response.InvocationId), "0.out.log")}; " +
+              $"stderr={Path.Combine(fixture.InvocationLogDirectory(run.Response.InvocationId), "0.err.log")}", run.Response.Diagnostic);
         var restoreReason = scenario switch
         {
             "compiler-exit" or "changed-tree" or "cancelled" => "not-found",
