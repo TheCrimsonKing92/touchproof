@@ -7,6 +7,7 @@ internal static class GoalKernelChange
 {
     internal static void IncludePendingTimeline(AgentOrchestratorKernel kernel, ISet<GoalId> changedGoalIds)
     {
+        changedGoalIds.UnionWith(kernel.RefreshState.TerminalWrites.Keys);
         foreach (var goal in kernel.Goals)
             if (goal.PendingTimeline.Count > 0)
                 changedGoalIds.Add(goal.Id);

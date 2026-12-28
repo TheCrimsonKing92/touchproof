@@ -893,7 +893,7 @@ internal static partial class CliPersistentStateRunner
         currentGoal = loopCurrentGoal;
 
         void Persist(AgentOrchestratorKernel checkpoint) =>
-            PersistGoals(checkpoint, checkpoint.Goals.Select(goal => goal.Id).ToArray());
+            PersistGoals(checkpoint, checkpoint.Goals.Select(goal => goal.Id).Concat(checkpoint.RefreshState.TerminalWrites.Keys).ToArray());
 
         void PersistGoals(AgentOrchestratorKernel checkpoint, IReadOnlyCollection<GoalId> changedGoalIds)
         {
@@ -1027,7 +1027,7 @@ internal static partial class CliPersistentStateRunner
         // A successful handoff has transferred the lease and authority to the successor. All incumbent
         // tick state was persisted before handoff; do not write once the successor owns the loop.
         if (conductLoopLease.IsHeld && !CliShadowStartCommand.IsNoDispatch(args))
-            _ = CheckpointGoals(kernel, kernel.Goals.Select(goal => goal.Id).ToArray());
+            _ = CheckpointGoals(kernel, kernel.Goals.Select(goal => goal.Id).Concat(kernel.RefreshState.TerminalWrites.Keys).ToArray());
         currentGoal = loopCurrentGoal;
         return shouldSave;
     }
@@ -1157,6 +1157,11 @@ internal static partial class CliPersistentStateRunner
                 group => (IReadOnlyList<HumanInputRequestSnapshot>)group.ToArray(),
                 StringComparer.Ordinal);
         var requests = new List<GoalSnapshotSaveRequest>(changedGoalIds.Count);
+        foreach (var (id, write) in checkpoint.RefreshState.TerminalWrites)
+        {
+            if (changed.Contains(id.Value))
+                requests.Add(new GoalSnapshotSaveRequest(write.Baseline, write.Current));
+        }
         var holds = new List<GoalSnapshotCheckpointResult>();
         foreach (var goal in checkpointSnapshot.Goals.Where(goal => changed.Contains(goal.Id)))
         {

@@ -6,6 +6,44 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class GoalTimelineUnitWriteSequenceTests
 {
+    [Fact]
+    public async Task CancelledRefreshCheckpointsPendingTimelineAfterEviction()
+    {
+        using var fixture = new GoalTaskHistoryTestFixture();
+        var workspace = OrchestratorWorkspace.ForDirectory(Path.GetDirectoryName(fixture.DatabasePath)!);
+        StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        var kernel = new AgentOrchestratorKernel();
+        var id = CreateGoal(kernel, "cancel").Id;
+        await repository.SaveAsync(kernel);
+        var external = await repository.LoadAsync();
+        external.CancelGoal(id, "Operator cancelled");
+        await repository.SaveAsync(external);
+        kernel.RecordGoalPolicyDecision(id, "Decision before refresh");
+        kernel.RecordGoalPolicyDecision(id, "Second decision before refresh");
+        var pending = kernel.GetGoal(id).PendingTimeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+        Assert.Equal(2, pending.Length);
+        kernel.RefreshTrackedGoals((await repository.LoadAsync()).ExportSnapshot());
+        Assert.Empty(kernel.Goals);
+
+        var changed = new HashSet<GoalId>();
+        GoalKernelChange.IncludePendingTimeline(kernel, changed);
+        var requests = CliPersistentStateRunner.BuildConductLoopCheckpointRequests(kernel, changed,
+            new Dictionary<string, GoalSnapshot>(), repository, workspace.SqliteStatePath, true, out var holds);
+        Assert.Empty(holds);
+        var result = Assert.Single(await repository.CheckpointGoalSnapshotsAsync(requests));
+        Assert.True(result.IsDurable);
+        CliPersistentStateRunner.RebaseCheckpointAfterDurableSave(kernel, result.SaveResult!);
+        Assert.Empty(kernel.Goals);
+        Assert.Empty(kernel.RefreshState.TerminalWrites);
+        var stored = (await repository.LoadAsync()).GetGoal(id);
+        Assert.Equal(GoalStatus.Cancelled, stored.Status);
+        var timeline = stored.Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+        Assert.Equal(pending, timeline.TakeLast(pending.Length).ToArray());
+        var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
+        Assert.Empty(StateLogDivergenceComparer.Compare(timeline, GoalTimelineUnitWriteTestSupport.Read(writer, id)).Items);
+    }
+
     [Theory]
     [InlineData("background")]
     [InlineData("train")]

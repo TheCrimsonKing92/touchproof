@@ -1,0 +1,31 @@
+namespace Mcg.AgentOrchestrator.Core;
+
+internal sealed class TrackedGoalRefresh
+{
+    private readonly Dictionary<GoalId, (GoalSnapshot Baseline, GoalSnapshot Current)> _terminalWrites = [];
+    internal IReadOnlyDictionary<GoalId, (GoalSnapshot Baseline, GoalSnapshot Current)> TerminalWrites => _terminalWrites;
+
+    internal Goal? RestoreTracked(GoalSnapshot stored, IReadOnlyDictionary<GoalId, Goal> tracked)
+    {
+        if (!tracked.TryGetValue(new GoalId(stored.Id), out var previous))
+            return null;
+
+        var goal = Goal.FromSnapshot(stored);
+        goal.CarryPendingFrom(previous);
+        return goal;
+    }
+
+    internal bool TryStageEviction(GoalSnapshot stored, Goal goal)
+    {
+        if (goal.Status != GoalStatus.Completed && !GoalStatusSemantics.ExcludesFromConductorWorkingSet(goal.Status))
+            return false;
+
+        // Keep the persisted terminal state as the merge baseline until the checkpoint commits.
+        if (goal.PendingTimeline.Count > 0)
+            _terminalWrites[goal.Id] = (stored, goal.ToSnapshot(includeDeferredRows: false));
+        return true;
+    }
+
+    internal void CompleteTerminalWrite(GoalId id) => _terminalWrites.Remove(id);
+    internal void Clear() => _terminalWrites.Clear();
+}

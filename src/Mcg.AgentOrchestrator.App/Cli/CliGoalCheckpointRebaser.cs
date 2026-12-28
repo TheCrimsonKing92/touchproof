@@ -11,6 +11,14 @@ internal static class CliGoalCheckpointRebaser
         ArgumentNullException.ThrowIfNull(checkpoint);
         ArgumentNullException.ThrowIfNull(result);
 
+        var id = new GoalId(result.GoalId);
+        if (checkpoint.RefreshState.TerminalWrites.ContainsKey(id))
+        {
+            if (result.Disposition is GoalSnapshotSaveDisposition.Saved or GoalSnapshotSaveDisposition.Merged)
+                checkpoint.RefreshState.CompleteTerminalWrite(id);
+            return false;
+        }
+
         if (result.Disposition is GoalSnapshotSaveDisposition.Saved or GoalSnapshotSaveDisposition.Merged)
             checkpoint.ReleaseDispatchStartRecovery(new GoalId(result.GoalId));
 
