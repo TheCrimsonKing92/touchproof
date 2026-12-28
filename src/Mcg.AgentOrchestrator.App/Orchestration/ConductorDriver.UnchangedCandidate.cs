@@ -106,6 +106,11 @@ internal sealed partial class ConductorDriver
                 return true;
             }
         }
+        if (RecoveryRetryIssuer.CheckAdmission(goal, goalPrefix, policy, fromState, ready, identity, kernel) is { } escalation)
+        {
+            result = escalation;
+            return true;
+        }
         var reasons = ready.Select(task => UnchangedCandidateRule.Evaluate(goal, task, identity)).ToArray();
         if (reasons.Any(reason => reason is null)) { ResetUnchangedCandidateHold(goal.Id); return false; }
         var typed = reasons[0]!;
@@ -116,6 +121,9 @@ internal sealed partial class ConductorDriver
         result = outcome;
         return true;
     }
+
+    private FailedGoalRecoveryRetryIssuer RecoveryRetryIssuer =>
+        new(ResetUnchangedCandidateHold, RecordEscalation, MakeResult, _unchangedCandidateReinstatementKernel ?? _cohortKernel ?? _conductorTickKernel);
 
     private void TryRecordCandidateIdentityFailure(GoalId goalId, AgentRole role, string failure)
     {
