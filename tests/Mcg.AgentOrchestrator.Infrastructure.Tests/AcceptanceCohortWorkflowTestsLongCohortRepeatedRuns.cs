@@ -12,6 +12,7 @@ public sealed class AcceptanceCohortWorkflowTestsLongCohortRepeatedRuns(CohortCa
     : AcceptanceCohortWorkflowBackgroundSupport, IClassFixture<CohortCandidateTemplate>
 {
     [Fact]
+    [Xunit.Trait("Category", "FullVerificationOnly")]
     public async Task ProductionBatch_LongCohortGateLandsBothGoalsAcrossRepeatedRuns()
     {
         // xUnit serializes a class's tests. Run its sibling bodies explicitly, with fresh

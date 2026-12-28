@@ -119,11 +119,12 @@ public sealed partial class GoalAcceptanceVerifier
         bool ownerApprovalSatisfied, IReadOnlyList<AcceptanceCheckResult> completedChecks,
         CancellationToken cancellationToken = default)
     {
+        var projectHome = (_executionContext as AcceptanceRunExecutionOwner)?.ProjectHomeDirectory;
+        var candidateSettings = AcceptanceGateEngineSettings.Load(worktreePath, projectHome);
         if (_executionContext is null)
         {
-            var settings = AcceptanceGateEngineSettings.Load(worktreePath);
             await using var owner = AcceptanceExecutionOwners.CreateAttemptForVerifierCompatibility(
-                worktreePath, goalId, null, cancellationToken, settings,
+                worktreePath, goalId, null, cancellationToken, candidateSettings,
                 new AcceptanceAttemptIdentityResolvers(
                     path => _testOverrides.ResolvePartitionVerdictCandidateTreeShaForTests?.Invoke(path),
                     path => _testOverrides.ResolvePartitionVerdictMainShaForTests?.Invoke(path),
@@ -132,11 +133,10 @@ public sealed partial class GoalAcceptanceVerifier
             return await scopedVerifier.RunStructuralCoverageForTests(worktreePath, goalId, changedFiles,
                 ownerApprovalSatisfied, completedChecks, cancellationToken).ConfigureAwait(false);
         }
-        var plan = CreateEffectiveGatePlan(worktreePath, changedFiles, EngineSettings,
-            (_executionContext as AcceptanceRunExecutionOwner)?.ProjectHomeDirectory);
+        var plan = CreateEffectiveGatePlan(worktreePath, changedFiles, candidateSettings, projectHome);
         var preparation = await PrepareStructuralCoverageCheckAsync(plan.Checks, plan.InfrastructureTestLanes,
             worktreePath, goalId, null, null, null, LoadSanctionedTestRemovals(worktreePath),
-            plan.Manifest.Checks, EngineSettings, ownerApprovalSatisfied, cancellationToken).ConfigureAwait(false);
+            plan.Manifest.Checks, candidateSettings, ownerApprovalSatisfied, cancellationToken).ConfigureAwait(false);
         return await EvaluateStructuralCoverageCheckAsync(preparation, completedChecks, cancellationToken).ConfigureAwait(false);
     }
 
