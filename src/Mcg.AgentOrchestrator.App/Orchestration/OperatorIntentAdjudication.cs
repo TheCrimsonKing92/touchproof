@@ -18,12 +18,13 @@ internal sealed class OperatorIntentAdjudication(
     int regateCap = ApparatusRedGate.DefaultPerGoalRegateCap,
     Func<GoalId, bool>? hasLiveAcceptanceAttempt = null,
     Func<Goal, PassedGateHold?>? passedGateHold = null,
-    Func<Goal, PassedGateHold, string, bool>? requestPassedGateRegate = null)
+    Func<Goal, PassedGateHold, string, bool>? requestPassedGateRegate = null,
+    string? executionDirectory = null)
 {
     private const string TemplateVersion = "operator-adjudication-v1";
     internal const string StewardAssurance = "steward";
 
-    public void Apply(
+    public AgentRole? Apply(
         AgentOrchestratorKernel kernel,
         Goal goal,
         TaskSpec task,
@@ -101,6 +102,7 @@ internal sealed class OperatorIntentAdjudication(
             kernel.ReconcileGoalAcceptanceVerified(goal.Id,
                 "Operator reopen-regate released stranded acceptance for re-gating.");
 
+        AgentRole? routeNextRole = null;
         switch (shape)
         {
             case "close":
@@ -164,6 +166,7 @@ internal sealed class OperatorIntentAdjudication(
                 CompleteAndVerify(kernel, goal, task, payload, now, CorrectionSource(intent));
                 break;
             case "route":
+                routeNextRole = task.RequiredRole;
                 // A decision can survive an uncheckpointed goal. Reuse the retry only
                 // when this snapshot also contains it, and still finish its decision effect.
                 // The kernel appends the event after recording the task's retry timestamp.
@@ -178,16 +181,21 @@ internal sealed class OperatorIntentAdjudication(
                     !ConductorStewardCaseEAdmission.AdmitsReviewerRetry(goal, task, payload, ResolveHead(goal.Id)))
                     Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
                         "steward-capability-boundary", now, recordTimeline);
+                var retryTarget = task is { Status: WorkTaskStatus.Failed, RequiredRole: AgentRole.Tester,
+                    LastVerification.MergedReviewFindings: { } findings }
+                    ? TesterFindingOwnerRoute.BuildTrigger(goal, task, findings, executionDirectory)?.TargetTask ?? task
+                    : task;
+                routeNextRole = retryTarget.RequiredRole;
                 if (cancelLatestProcess is not null)
-                    UpstreamRouteCancellation.Cancel(kernel, goal, task, cancelLatestProcess, markGoalMutated);
+                    UpstreamRouteCancellation.Cancel(kernel, goal, retryTarget, cancelLatestProcess, markGoalMutated);
                 kernel.RetryTaskWithAuthoritativeFeedback(
                     goal.Id,
-                    task.Id,
+                    retryTarget.Id,
                     payload.Text,
                     retryCause!.Value,
                     invalidateDownstream: true,
                     correctionSource: CorrectionSource(intent));
-                OperatorRouteNoteAdmission.RetainFollowingRoute(kernel, goal, task, intent, payload, retryCause.Value, now);
+                OperatorRouteNoteAdmission.RetainFollowingRoute(kernel, goal, retryTarget, intent, payload, retryCause.Value, now);
                 break;
             default:
                 throw new InvalidOperationException($"Unsupported adjudication shape '{shape}'.");
@@ -203,6 +211,7 @@ internal sealed class OperatorIntentAdjudication(
             throw new InvalidOperationException($"Decision effect was unexpectedly rejected: {applied.Receipt.Result}");
         if (recordTimeline)
             RecordTimeline(kernel, goal, task, intent, receipt.Id, "applied");
+        return routeNextRole;
     }
 
     private static void RecordRouteRuling(AgentOrchestratorKernel kernel, Goal goal,

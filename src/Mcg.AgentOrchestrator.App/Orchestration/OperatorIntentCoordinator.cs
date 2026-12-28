@@ -65,7 +65,8 @@ internal sealed partial class OperatorIntentCoordinator
         Func<Goal, PassedGateHold?>? passedGateHold = null,
         Func<Goal, PassedGateHold, string, bool>? requestPassedGateRegate = null,
         string? orchestratorDirectory = null,
-        int ticksExaminedLimit = TaskIntentAdmissionLimits.DefaultTicksExaminedLimit)
+        int ticksExaminedLimit = TaskIntentAdmissionLimits.DefaultTicksExaminedLimit,
+        string? executionDirectory = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ticksExaminedLimit);
         _ticksExaminedLimit = ticksExaminedLimit;
@@ -82,7 +83,7 @@ internal sealed partial class OperatorIntentCoordinator
         _adjudication = decisions is null ? null : new OperatorIntentAdjudication(
             decisions, goalStateVersionResolver!, evidenceResolver ?? new AdjudicationEvidenceResolver(),
             goalHeadResolver, apparatusRegateIndex, apparatusRegateCap, hasLiveAcceptanceAttempt,
-            passedGateHold, requestPassedGateRegate);
+            passedGateHold, requestPassedGateRegate, executionDirectory);
     }
 
     private static Func<string, CancellationToken, Task<long?>> BuildGoalStateVersionReader(string stateDirectory)
@@ -112,6 +113,7 @@ internal sealed partial class OperatorIntentCoordinator
         return new(
             SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory),
             orchestratorDirectory: workspace.OrchestratorDirectory,
+            executionDirectory: workspace.ExecutionDirectory,
             goalHeadResolver: goalId => ResolveGoalHead(workspace.ExecutionDirectory, goalId),
             decisions: collaboration,
             goalStateVersionResolver: goalId => versionReader(goalId.Value, CancellationToken.None).GetAwaiter().GetResult(),
@@ -397,9 +399,10 @@ internal sealed partial class OperatorIntentCoordinator
                 }
 
                 string? attributionRetirement = null;
+                AgentRole? routeNextRole = null;
                 if (retryClarification != RetryClarificationHandling.Resumed)
                 {
-                    Apply(kernel, goal, intent, () => mutated = true, lifecycleState, out attributionRetirement);
+                    Apply(kernel, goal, intent, () => mutated = true, lifecycleState, out attributionRetirement, out routeNextRole);
                 }
                 kernel.RecordOperatorIntentApplied(
                     goal.Id,
@@ -423,10 +426,13 @@ internal sealed partial class OperatorIntentCoordinator
                     (intent.TaskId is null ? "." : $" task {intent.TaskId[..Math.Min(8, intent.TaskId.Length)]}.");
                 if (blocker is not null)
                     outcome += " " + OperatorIntentEffectCheck.Describe(blocker);
-                outcome += OperatorRouteNoteAdmission.Outcome(goal, intent.TaskId, intent.Id);
                 outcome += AnswerOutcome(goal, intent);
                 if (attributionRetirement is not null)
                     outcome += " " + attributionRetirement;
+                if (routeNextRole is { } role)
+                    outcome += $" next-role={role}";
+                // Worker admission recognizes queued notes by their exact terminal suffix.
+                outcome += OperatorRouteNoteAdmission.Outcome(goal, intent.TaskId, intent.Id);
                 AddPendingCompletion(goal.Id.Value, intent.Id, outcome);
                 lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} goal={goal.Id.Value[..8]} result={(retryClarification == RetryClarificationHandling.Resumed ? "retry-resumed-pending-commit" : "applied-pending-commit")}");
                 mutated = true;
@@ -650,9 +656,11 @@ internal sealed partial class OperatorIntentCoordinator
         OperatorIntentRecord intent,
         Action markGoalMutated,
         GoalLifecycleState? lifecycleState,
-        out string? attributionRetirement)
+        out string? attributionRetirement,
+        out AgentRole? routeNextRole)
     {
         attributionRetirement = null;
+        routeNextRole = null;
         ValidateCompletedDutyIntent(goal, intent);
         switch (intent.Verb)
         {
@@ -863,7 +871,7 @@ internal sealed partial class OperatorIntentCoordinator
 
             case OperatorIntentVerbs.Adjudicate:
                 var adjudication = Deserialize<AdjudicateOperatorIntentPayload>(intent);
-                (_adjudication ?? throw new InvalidOperationException("Operator adjudication is not configured."))
+                routeNextRole = (_adjudication ?? throw new InvalidOperationException("Operator adjudication is not configured."))
                     .Apply(kernel, goal, task, intent, adjudication, _utcNow(),
                         cancelLatestProcess: CancelLatestProcess, markGoalMutated: markGoalMutated);
                 break;
