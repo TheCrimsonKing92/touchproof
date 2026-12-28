@@ -618,12 +618,6 @@
     "count": 1
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProcessTreeGuiSuppressionTestsBelowNormalInheritance.cs",
-    "member": "ProcessTreeGuiSuppressionTestsBelowNormalInheritance.CheckInheritance(System.Boolean, System.Diagnostics.ProcessPriorityClass)",
-    "id": "MCG0001",
-    "count": 1
-  },
-  {
     "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProgressiveReviewGlanceCompletionHandoffTests.cs",
     "member": "ProgressiveReviewGlanceCompletionHandoffTests.MeasureSaturated(System.Collections.Generic.List\u003CSystem.String\u003E)",
     "id": "MCG0001",
