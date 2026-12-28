@@ -91,10 +91,18 @@ internal sealed partial class ConductorStewardTriggerDetector(
                 (needsInspection?.Invoke(ConductorStewardTriggerKind.PlannerOutputContractRejected,
                     task.Id.Value, candidateSha) ?? true))
             {
+                var evidence = verification.AuthoritativeStandardError ?? verification.StandardError;
+                var reason = verification.OrchestratorFailureReason;
+                if (!string.IsNullOrWhiteSpace(reason) &&
+                    !string.Equals(ConductorStewardDeterministicRoute.LastRejectionPayload(evidence)?.Trim(),
+                        reason.Trim(), StringComparison.Ordinal))
+                {
+                    evidence += $"\n{ConductorStewardDeterministicRoute.RejectionMarker}\n{reason}\n";
+                }
                 result.Add(new ConductorStewardTrigger(goal.Id.Value, task.Id.Value, candidateSha,
                     ConductorStewardTriggerKind.PlannerOutputContractRejected,
                     verification.DispatchStartedAt ?? dispatch.DispatchedAt,
-                    verification.AuthoritativeStandardError ?? verification.StandardError,
+                    evidence,
                     workerResult,
                     [$"planner-rule={verification.CompletionVerdictRule}", $"candidate-sha={candidateSha}"], criteria));
             }
