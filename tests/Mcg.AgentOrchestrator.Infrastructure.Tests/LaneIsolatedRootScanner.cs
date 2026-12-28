@@ -4,9 +4,28 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
+public sealed class LaneIsolatedRootScannerTests
+{
+    [Fact]
+    public void Reserved_exclusion_is_valid_before_tagging() =>
+        LaneIsolatedRootScanner.ValidateFilter("Category!=FullVerificationOnly", []);
+
+    [Fact]
+    public void Unknown_exclusion_still_requires_a_matching_trait()
+    {
+        var error = Record.Exception(() =>
+            LaneIsolatedRootScanner.ValidateFilter("Category!=NoSuchTrait", []));
+        Assert.NotNull(error);
+        Assert.Equal("Lane token 'Category=NoSuchTrait' resolves to no test trait.", error.Message);
+    }
+}
+
 internal static class LaneIsolatedRootScanner
 {
     internal const string RootVariable = "MCG_DOTNET_ISOLATED_ROOT";
+
+    // Reserved for goal 633c5aa8's tagging.
+    private const string ReservedTraitExclusion = "Category=FullVerificationOnly";
 
     // laneName is either one lane ("DotnetBuildSlots 1") or an isolation constraint name
     // ("GoalAcceptanceVerifier"), which selects every numbered lane of that constraint.
@@ -117,6 +136,9 @@ internal static class LaneIsolatedRootScanner
             var pattern = arguments[index + 1];
             if (arguments[index] == "--filter-not-trait")
             {
+                if (pattern == ReservedTraitExclusion)
+                    continue;
+
                 Assert.True(testTypes.SelectMany(type => type.GetMethods())
                     .SelectMany(method => method.GetCustomAttributesData())
                     .Any(attribute => attribute.AttributeType == typeof(Xunit.TraitAttribute) &&
