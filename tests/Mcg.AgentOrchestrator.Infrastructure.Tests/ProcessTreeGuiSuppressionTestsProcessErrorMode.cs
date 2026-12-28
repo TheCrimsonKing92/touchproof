@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -288,11 +289,19 @@ public sealed class ProcessTreeGuiSuppressionTestsProcessErrorMode
 
     internal static string ProbeExecutable()
     {
-        const string name = "Mcg.AgentOrchestrator.ConsoleIoProbe.exe";
-        var directory = FixtureProbeLocator.FindDirectory(typeof(ProcessTreeGuiSuppressionTestsProcessErrorMode),
-            "Mcg.AgentOrchestrator.ConsoleIoProbe", name);
-        Assert.True(directory is not null, "Console I/O probe apphost was not built.");
-        return Path.Combine(directory!, name);
+        var assembly = typeof(ProcessTreeGuiSuppressionTestsProcessErrorMode).Assembly;
+        return ProbeExecutable(Path.GetDirectoryName(assembly.Location)!,
+            assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration);
+    }
+
+    internal static string ProbeExecutable(string closureDirectory, string configuration)
+    {
+        const string project = "Mcg.AgentOrchestrator.ConsoleIoProbe";
+        const string name = project + ".exe";
+        var location = FixtureProbeLocator.Locate(closureDirectory, configuration, project, name);
+        Assert.True(location.Directory is not null,
+            $"Console I/O probe apphost was not built. Tried: {string.Join("; ", location.TriedPaths)}");
+        return Path.Combine(location.Directory!, name);
     }
 
     internal static string CreateRoot()
