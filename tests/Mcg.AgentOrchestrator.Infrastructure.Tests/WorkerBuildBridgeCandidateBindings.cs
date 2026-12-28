@@ -34,7 +34,7 @@ internal sealed class WorkerBuildBridgeCandidateBindings
         var receipt = File.ReadAllLines(receiptPath).Select(line => line.TrimEnd('\r').Split('\t')).ToArray();
         string Header(string key) => receipt.Single(row => row.Length >= 2 && row[0] == "K" && row[1] == key).ElementAtOrDefault(2) ?? "";
         Require(Header("schemaVersion") == "2", "Unsupported host receipt.");
-        Require(Path.GetFullPath(Header("repositoryRoot")).TrimEnd(Path.DirectorySeparatorChar).Equals(SourceGraph.Root, StringComparison.OrdinalIgnoreCase), "Host receipt belongs to another candidate.");
+        RequireReceiptSourcesMatchCandidate(receipt, SourceGraph.Root);
         Require(Header("assemblyLeaf") == Path.GetFileName(host.Location) &&
             Header("assemblySha256").Equals(Hash(host.Location), StringComparison.OrdinalIgnoreCase), "Host receipt assembly mismatch.");
         Require(ReadIdentity(host.Location).Mvid == host.ManifestModule.ModuleVersionId, "Loaded host MVID mismatch.");
@@ -211,6 +211,35 @@ internal sealed class WorkerBuildBridgeCandidateBindings
 
     private static bool IsLiteral(string? value) => !string.IsNullOrWhiteSpace(value) && value.IndexOfAny(['$', '@', '%', '*', '?', ';']) < 0;
     internal static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+    internal static void RequireReceiptSourcesMatchCandidate(IReadOnlyList<string[]> receipt, string candidateRoot)
+    {
+        const string mismatch = "Host receipt belongs to another candidate.";
+        var roots = receipt.Where(row => row is ["K", "repositoryRoot", ..]).ToArray();
+        Require(roots.Length == 1 && roots[0].Length == 3 && Path.IsPathFullyQualified(roots[0][2]), mismatch);
+        var foundSource = false;
+        try
+        {
+            // The compile tree may be gone. Only open files in the candidate checkout.
+            var recordedRoot = Path.GetFullPath(roots[0][2]);
+            foreach (var row in receipt)
+            {
+                if (row is not ["S", "source", ..]) continue;
+                Require(row.Length == 4 && Path.IsPathFullyQualified(row[2]), mismatch);
+                var relative = Path.GetRelativePath(recordedRoot, row[2]);
+                Require(!Path.IsPathRooted(relative) && relative is not ("." or "..") &&
+                    !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal), mismatch);
+                var file = Path.Combine(candidateRoot, relative);
+                Require(File.Exists(file) && Hash(file).Equals(row[3], StringComparison.OrdinalIgnoreCase), mismatch);
+                foundSource = true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new InvalidOperationException(mismatch, ex);
+        }
+        Require(foundSource, mismatch);
+    }
+
     internal static string Canonical(string path)
     {
         path = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
