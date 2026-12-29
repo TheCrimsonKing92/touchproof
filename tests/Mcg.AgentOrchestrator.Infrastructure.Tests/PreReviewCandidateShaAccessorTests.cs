@@ -34,15 +34,6 @@ public sealed class PreReviewCandidateShaAccessorTests
         Assert.Equal(0, fixture.PlannerCalls);
         Assert.Empty(fixture.Operations);
 
-        if (state == "unborn")
-        {
-            // The full path continues to diff main...HEAD, which requires a commit.
-            Assert.Null(GoalTargetImpactPlanScope.ResolveCandidateSha(goal, fixture.Root));
-            var failure = Assert.Throws<InvalidOperationException>(() => driver.GetPreReviewEvidenceContext(goal));
-            Assert.Contains("git changed-file discovery failed", failure.Message);
-            return;
-        }
-
         using var full = new GitLaunches();
         Assert.Equal(candidate, driver.GetPreReviewEvidenceContext(goal).CandidateSha);
         var fullCommands = full.Commands;
