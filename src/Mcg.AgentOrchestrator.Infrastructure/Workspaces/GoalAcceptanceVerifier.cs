@@ -3172,45 +3172,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             path => EngineSettings.BaseBuildCacheEnabled ? _testOverrides.ResolveBaseBuildMainShaForTests?.Invoke(path) ??
                 ResolveGitScalar(path, "merge-base", "HEAD", IntegrationBranch) : null);
 
-    internal static string? ResolveGitScalar(string worktreePath, params string[] arguments)
-    {
-        var handled = GitMetadataLookup.TryAnswerRead(worktreePath, arguments, Environment.GetEnvironmentVariable, out var answer);
-        if (arguments is ["rev-parse", var revision] && !revision.StartsWith('-'))
-            GitAncestryMemo.RecordResolverResult(handled);
-        if (handled) return answer.ExitCode == 0 ? ParseSha(answer.Output) : null;
-        try
-        {
-            if (arguments is ["merge-base", var first, var second] && !first.StartsWith('-') && !second.StartsWith('-'))
-                return CommitPairReadMemo.Shared.ResolveMergeBaseScalar(worktreePath, first, second);
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = "git",
-                WorkingDirectory = worktreePath,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            foreach (var argument in arguments)
-                startInfo.ArgumentList.Add(argument);
-            using var process = GitExecutable.Prepare(startInfo)
-                ? HandleListProcessLauncher.StartSuppressed(startInfo)
-                : HandleListProcessLauncher.Start(startInfo);
-            if (!process.WaitForExit(GitCli.DefaultTimeoutMilliseconds))
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
-                return null;
-            }
-            return process.ExitCode == 0 ? ParseSha(process.StandardOutput.ReadToEnd()) : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            return null;
-        }
-
-        static string? ParseSha(string output) => output.Trim() is { Length: >= 7 } sha && sha.All(Uri.IsHexDigit)
-            ? sha : null;
-    }
+    internal static string? ResolveGitScalar(string worktreePath, params string[] arguments) => AcceptanceGitScalarResolver.Resolve(worktreePath, arguments);
 
     private static bool GateUsesStableSlot(int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease) =>
         stableSlotIndex.HasValue || stableSlotLease is not null;

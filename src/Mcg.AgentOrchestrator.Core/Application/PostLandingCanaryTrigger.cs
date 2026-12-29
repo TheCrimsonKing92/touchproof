@@ -126,6 +126,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGateProgressReporter",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGateShardCancellation",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/InfrastructureShardResources",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGitScalarResolver",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGitTextResolver",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceHermeticEnvironment",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceHostTestSettings",
