@@ -19,7 +19,7 @@ internal sealed class OwnerGoalChangeSummaryQuery(
 {
     internal const int MaxArtifactBytes = 1_056_000;
     private readonly OwnerGoalRangeReadCache _cache = new(changes);
-    private readonly OwnerGoalSummarySectionReader _sections = new(artifact, acceptance);
+    private readonly OwnerGoalVerifiedSectionReader _artifacts = new(artifact, acceptance);
 
     internal static OwnerGoalChangeSummaryQuery ForWorkspace(OrchestratorWorkspace workspace) => new(
         async (id, token) =>
@@ -50,17 +50,15 @@ internal sealed class OwnerGoalChangeSummaryQuery(
         mergeBase: (candidate, token) => Task.Run(() => OwnerGoalCommittedRangeReader.ReadMergeBase(
             workspace.RootDirectory, workspace.IntegrationBranch, candidate), token));
 
-    internal async Task<OwnerGoalChangeSummary> LoadAsync(Goal goal, CancellationToken token)
+    internal async Task<OwnerGoalChangeSummary> LoadAsync(Goal goal, CancellationToken token,
+        OwnerGoalSummaryReads? reads = null)
     {
         token.ThrowIfCancellationRequested();
         using var request = _cache.BeginRangeRequest();
-        GoalPromotionFact? landed = null;
-        string? promotionFailure = promotion is null ? "promotion query unavailable" : null;
-        try { if (promotion is not null) landed = await promotion(goal.Id.Value, token); }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        { promotionFailure = ex.GetType().Name; }
-        if (landed is not null && landed.GoalId != goal.Id.Value)
-        { landed = null; promotionFailure = "mismatched goal identity"; }
+        reads ??= new();
+        var sections = reads.Sections(_artifacts, acceptance);
+        var (landed, promotionFailure) = await reads.ReadPromotionAsync(promotion, goal, token);
+
 
         var dispatches = goal.Tasks.SelectMany(task => task.DispatchHistory)
             .Where(item => FullRevision(item.ResultCommit)).OrderByDescending(item => item.DispatchedAt).ToArray();
@@ -78,13 +76,14 @@ internal sealed class OwnerGoalChangeSummaryQuery(
         var observedRange = changes is not null && FullRevision(basis) && FullRevision(candidate)
             ? new CommittedRange(basis!, candidate!) : null;
         _cache.ResolveRange(request, whole: false, observedRange);
-        var planned = await _sections.PlannedAsync(goal, token);
+        var planned = await sections.PlannedAsync(goal, token);
         var observed = new OwnerGoalSummarySection("unavailable — no committed comparison", [], "recorded dispatch/promotion identities");
         if (observedRange is not null)
         {
             try
             {
                 var facts = await _cache.SharedChangesAsync(request, observedRange, token).WaitAsync(token);
+                if (!facts.Available) reads.Complete = false;
                 observed = facts.Available
                     ? new(facts.TotalFiles == 0 ? "observed empty committed range" : $"observed {facts.TotalFiles} files (file scope: {FileAreas(facts.Files)})",
                         facts.Files.Take(20).Select(BoundItem).ToArray(),
@@ -95,15 +94,16 @@ internal sealed class OwnerGoalChangeSummaryQuery(
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                reads.Complete = false;
                 observed = new("unavailable — " + ex.GetType().Name, [], $"Git {basis}..{candidate}");
             }
         }
         var previewChanges = await WholeGoalChangesAsync(request, candidate, landed, promotionRange, promotionFailure, token);
-        var reported = await _sections.ReportedAsync(goal, candidate, token);
+        var reported = await sections.ReportedAsync(goal, candidate, token);
         var landing = landed is null
             ? promotionFailure is null ? "landing not recorded" : "landing unavailable — " + promotionFailure
             : $"landed candidate {landed.CandidateRevision} at {landed.PromotedAt:yyyy-MM-dd HH:mm} UTC; main {landed.PromotedMainRevision}; {landed.Provenance}";
-        var (verified, previewEvidence) = await _sections.VerifiedAsync(goal, candidate, landed, token);
+        var (verified, previewEvidence) = await sections.VerifiedAsync(goal, candidate, landed, token);
         return new(goal.Id.Value, goal.AuthoritativeBrief.Version, EffectiveAcceptanceCriteriaVersion.ComputeForGoal(goal),
             candidate, planned, observed, reported, verified, landing)
         {
@@ -120,21 +120,22 @@ internal sealed class OwnerGoalChangeSummaryQuery(
             return new(OwnerGoalPreviewChangeKind.None, [], 0);
         }
         var unavailable = new OwnerGoalPreviewChanges(OwnerGoalPreviewChangeKind.Unavailable, [], 0);
+
+        OwnerGoalPreviewChanges Decline()
+        {
+            _cache.ResolveRange(request, whole: true, null);
+            return unavailable;
+        }
+
         try
         {
             // Promotion failures cannot safely be treated as unlanded goals: main may already contain the candidate.
             if ((landed is not null && !promotionRange) || (promotion is not null && promotionFailure is not null))
-            {
-                _cache.ResolveRange(request, whole: true, null);
-                return unavailable;
-            }
+                return Decline();
             var basis = landed is not null ? landed.PriorMainRevision :
                 mergeBase is not null ? await mergeBase(candidate, token).WaitAsync(token) : null;
             if (!FullRevision(basis) || !FullRevision(candidate))
-            {
-                _cache.ResolveRange(request, whole: true, null);
-                return unavailable;
-            }
+                return Decline();
             // Applicability is resolved anew before sharing immutable committed range facts.
             var range = new CommittedRange(basis!, candidate);
             _cache.ResolveRange(request, whole: true, range);
@@ -145,8 +146,7 @@ internal sealed class OwnerGoalChangeSummaryQuery(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _cache.ResolveRange(request, whole: true, null);
-            return unavailable;
+            return Decline();
         }
     }
 }

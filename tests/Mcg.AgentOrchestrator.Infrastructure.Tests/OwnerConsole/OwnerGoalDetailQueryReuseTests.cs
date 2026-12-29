@@ -92,6 +92,23 @@ public sealed class OwnerGoalDetailQueryReuseTests : IDisposable, IOrchestratorS
     }
 
     [Fact]
+    public async Task FailedPromotionReadRetriesThenReusesRecoveredSummaryWithUnchangedIdentity()
+    {
+        var summary = new OwnerGoalChangeSummaryQuery(promotion: (_, _) => _loads == 1
+            ? throw new IOException("temporary failure")
+            : Task.FromResult<GoalPromotionFact?>(null));
+        var query = new OwnerGoalDetailQuery(this, new Tail(), summary: summary,
+            repositoryDirectory: _root, integrationBranch: "main");
+
+        var degraded = await query.LoadSummaryAsync(Ids[0], Token);
+        Assert.Equal("landing unavailable — IOException", degraded!.Landing);
+        var recovered = await query.LoadSummaryAsync(Ids[0], Token);
+        Assert.Equal("landing not recorded", recovered!.Landing);
+        Assert.Same(recovered, await query.LoadSummaryAsync(Ids[0], Token));
+        Assert.Equal(2, _loads);
+    }
+
+    [Fact]
     public async Task ChangedDuringReadIsStaleAndRetried()
     {
         _duringRead = () => _version = "2026-01-03T00:00:00Z";

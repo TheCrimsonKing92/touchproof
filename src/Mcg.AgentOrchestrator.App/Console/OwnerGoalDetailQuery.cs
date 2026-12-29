@@ -79,12 +79,14 @@ internal sealed class OwnerGoalDetailQuery(IOrchestratorStateQueries state, IGoa
             }
         }
 
-        var loaded = await ReadSummaryAsync(goalId, token);
+        var reads = new OwnerGoalSummaryReads();
+        var loaded = await ReadSummaryAsync(goalId, token, reads);
         token.ThrowIfCancellationRequested();
         if (loaded is null || before is null) return loaded;
         var after = await ReadIdentityAsync(goalId, token);
         token.ThrowIfCancellationRequested();
         if (after != before) return loaded.AsStale();
+        if (!reads.Complete || loaded.Preview?.Changes.Kind == OwnerGoalPreviewChangeKind.Unavailable) return loaded;
         lock (_recent)
         {
             if (_recent.Count == SummaryMemoCapacity) _recent.RemoveAt(0);
@@ -112,11 +114,11 @@ internal sealed class OwnerGoalDetailQuery(IOrchestratorStateQueries state, IGoa
         }
     }
 
-    private async Task<OwnerGoalChangeSummary?> ReadSummaryAsync(string goalId, CancellationToken token)
+    private async Task<OwnerGoalChangeSummary?> ReadSummaryAsync(string goalId, CancellationToken token, OwnerGoalSummaryReads? reads = null)
     {
         var selected = await state.LoadGoalsAsync([new GoalId(goalId)], token);
         var goal = selected.Goals.SingleOrDefault(item => item.Id.Value == goalId);
-        return goal is null ? null : await _summary.LoadAsync(goal, token);
+        return goal is null ? null : await _summary.LoadAsync(goal, token, reads);
     }
 
     internal Task<string?> ResolveGoalIdAsync(string idOrPrefix, OwnerConsoleCapturedOutput output,
@@ -148,4 +150,56 @@ internal sealed class OwnerGoalDetailQuery(IOrchestratorStateQueries state, IGoa
 
     internal OwnerGoalDetailSnapshot Observe(OwnerGoalDetailSnapshot detail, OwnerConsoleGateProgress? observed) =>
         detail.WithGate(observed) with { Evidence = evidence?.Read(detail.Goal.Id.Value, observed) };
+}
+
+// Section readers render partial results on failure. Track completion for this load alone.
+internal sealed class OwnerGoalSummaryReads
+{
+    internal bool Complete { get; set; } = true;
+
+    internal async Task<(GoalPromotionFact? Fact, string? Failure)> ReadPromotionAsync(
+        Func<string, CancellationToken, Task<GoalPromotionFact?>>? promotion, Goal goal, CancellationToken token)
+    {
+        if (promotion is null) return (null, "promotion query unavailable");
+        try
+        {
+            var fact = await promotion(goal.Id.Value, token);
+            if (fact is null || fact.GoalId == goal.Id.Value) return (fact, null);
+            Complete = false;
+            return (null, "mismatched goal identity");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Complete = false;
+            return (null, ex.GetType().Name);
+        }
+    }
+
+    internal OwnerGoalSummarySectionReader Sections(OwnerGoalVerifiedSectionReader artifacts,
+        Func<GoalId, string, GoalPromotionFact?, CancellationToken, Task<OwnerGoalAcceptanceEvidence>>? acceptance)
+    {
+        async Task<OwnerGoalAcceptanceEvidence> ReadAcceptanceAsync(
+            GoalId id, string candidate, GoalPromotionFact? landed, CancellationToken token)
+        {
+            var evidence = await acceptance!(id, candidate, landed, token).WaitAsync(token);
+            if (!OwnerGoalSummarySectionReader.FullRevision(evidence.MainRevision) ||
+                evidence.Outcome is { } outcome && (outcome.GoalId != id || !outcome.HasCandidate(candidate, evidence.MainRevision)))
+                Complete = false;
+            return evidence;
+        }
+
+        return new((record, token) => TrackAsync(artifacts.ReadArtifactAsync(record, token), token),
+            acceptance is null ? null : (id, candidate, landed, token) =>
+                TrackAsync(ReadAcceptanceAsync(id, candidate, landed, token), token));
+    }
+
+    private async Task<T> TrackAsync<T>(Task<T> read, CancellationToken token)
+    {
+        try { return await read.WaitAsync(token); }
+        catch
+        {
+            Complete = false;
+            throw;
+        }
+    }
 }
