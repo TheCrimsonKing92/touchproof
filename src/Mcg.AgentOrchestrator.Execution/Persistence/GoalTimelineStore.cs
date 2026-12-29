@@ -84,15 +84,8 @@ internal sealed class GoalTimelineStore(JsonSerializerOptions options)
             return (goal, goal.CapturedPendingTimeline?.Select(Goal.SnapshotProgressEvent).ToArray() ?? []);
         }
 
-        // Snapshot replacements own their history, including truncation and timestamp
-        // normalization. Only a matching prefix establishes an appended suffix.
-        if (goal.AcknowledgeTimeline is null)
-        {
-            if (existing.Length >= goal.Timeline.Count ||
-                !existing.Select(Key).SequenceEqual(goal.Timeline.Take(existing.Length).Select(Key)))
-                return (goal, []);
-            return (goal, goal.Timeline.Skip(existing.Length).ToArray());
-        }
+        if (goal.AcknowledgeTimeline is null && existing.Length >= goal.Timeline.Count)
+            return (goal, []);
 
         var counts = existing.GroupBy(Key).ToDictionary(group => group.Key, group => group.Count());
         var added = new List<ProgressEventSnapshot>();
@@ -106,7 +99,12 @@ internal sealed class GoalTimelineStore(JsonSerializerOptions options)
         // A second reference can have a stale history even when its own append is new.
         // Never replace a more recent durable prefix with that older history.
         if (counts.Values.Any(count => count > 0))
+        {
+            // A snapshot merge can interleave new entries by timestamp. Treat it as
+            // an addition only when every stored occurrence survived the merge.
+            if (goal.AcknowledgeTimeline is null) return (goal, []);
             goal = goal with { Timeline = [.. existing, .. added] };
+        }
         return (goal, added);
 
         static (string?, ProgressKind, DateTimeOffset, string) Key(ProgressEventSnapshot entry) =>
