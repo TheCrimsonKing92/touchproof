@@ -51,6 +51,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(GitMetadataLookupQuietVerifyParityTests), "Checks that quiet rev-parse verification is answered in process with git-identical output and that a resolving ReadReference starts no git process."),
         new(typeof(GitMetadataLookupSeamFallbackTests), "Pins the exact fallback probe for individual metadata lookups that decline in-process resolution."),
         new(typeof(GitMetadataLookupSeamParityTests), "Checks head lookup parity and probe routing at the metadata lookup seam."),
+        new(typeof(GitMetadataLookupTrustCtimeParityTests), "Checks zero Git launches for metadata reads with boolean core.trustctime and one launch per unproven read."),
         new(typeof(GitPathQueryParityTests), "Checks the path-query fallback and the probes removed by in-process path resolution."),
         new(typeof(GitProbeRefFileFastPathFallbackTests), "Pins the fallback probes made when the ref-file reader declines an expression."),
         new(typeof(GitProbeRefFileFastPathParityTests), "Checks ref-file resolution parity and zero-probe behavior for supported expressions."),

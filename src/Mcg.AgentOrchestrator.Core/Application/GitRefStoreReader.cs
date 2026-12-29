@@ -98,10 +98,10 @@ internal static class GitRefStoreReader
     }
 
     internal static bool TryReadSymbolicHead(string gitDirectory, string commonDirectory,
-        bool shortName, out string? name)
+        bool shortName, out string? name, GitConfigProofRelaxation configRelaxation = default)
     {
         name = null;
-        if (!TryReadHead(gitDirectory, commonDirectory, out var head)) return false;
+        if (!TryReadHead(gitDirectory, commonDirectory, out var head, configRelaxation)) return false;
         if (head.Reference is null) return true;
         if (!shortName)
         {
@@ -116,17 +116,17 @@ internal static class GitRefStoreReader
         return true;
     }
 
-    internal static bool TryConfirmUnbornHead(string gitDirectory, string commonDirectory) =>
-        TryReadHead(gitDirectory, commonDirectory, out var head) && head.Reference is not null && !head.TargetExists &&
+    internal static bool TryConfirmUnbornHead(string gitDirectory, string commonDirectory, GitConfigProofRelaxation configRelaxation = default) =>
+        TryReadHead(gitDirectory, commonDirectory, out var head, configRelaxation) && head.Reference is not null && !head.TargetExists &&
         AlternativesAbsent(gitDirectory, commonDirectory, head.Packed, "HEAD", includeBranch: true, includeExact: false);
 
     private readonly record struct Head(List<(string Id, string Name)> Packed,
         string? Reference, bool TargetExists);
 
-    private static bool TryReadHead(string gitDirectory, string commonDirectory, out Head head)
+    private static bool TryReadHead(string gitDirectory, string commonDirectory, out Head head, GitConfigProofRelaxation configRelaxation = default)
     {
         head = default;
-        if (!HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength) ||
+        if (!HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength, configRelaxation: configRelaxation) ||
             !TryReadSupportedRefs(commonDirectory, idLength, out var packed)) return false;
 
         var path = Path.Combine(gitDirectory, "HEAD");

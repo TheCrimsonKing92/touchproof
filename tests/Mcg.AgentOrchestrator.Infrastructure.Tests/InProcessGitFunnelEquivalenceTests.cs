@@ -63,6 +63,7 @@ public sealed class InProcessGitFunnelEquivalenceTests
             {
                 homeSetup = GoalRepositoryWorktreeProvisionerFixture.Run(fixture.HomeWorktree, "rev-parse", "HEAD");
                 secondarySetup = GoalRepositoryWorktreeProvisionerFixture.Run(fixture.SecondaryWorktree, "rev-parse", "HEAD");
+                // Both calls use GitCli.Run directly. IsLookupShape excludes plain rev-parse HEAD.
                 Assert.Equal(new[] { "rev-parse", "rev-parse" }, readbackLaunches.Commands);
             }
             var homeFinal = GoalRepositoryWorktreeProvisionerFixture.CommitChange(fixture.HomeWorktree, "next home\n");
