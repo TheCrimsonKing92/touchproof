@@ -178,11 +178,11 @@ internal sealed class CommitPairReadMemo
 
         Answer<T> ReadOnMiss()
         {
-            // The single-parent shortcut still requires literal commit ids.
+            // The linear range shortcut still requires literal commit ids.
             if (singleParentAnswer is not null &&
                 first.Length == objectIdLength && IsFullCommitId(first) &&
                 second.Length == objectIdLength && IsFullCommitId(second) &&
-                LinearCommitPairReader.IsSingleParentEdge(common, first, second))
+                LinearCommitPairReader.TryProveLinearRange(common, first, second, out _))
                 return new Answer<T>(singleParentAnswer(first), null);
 
             bool Eligible(string operand) =>

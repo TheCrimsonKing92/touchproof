@@ -31,6 +31,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(CliCommandTestsTerminalSweepCommands), "HeavyFixtureBaselineGuardClasses selects this class for qualifying changes."),
         new(typeof(CliProcessEnvironmentWorkerBuildSeedTests), "Pins the seed-construction verbs for a checkout using the Git time-zone fallback."),
         new(typeof(CohortCandidateTemplateTests), "Pins update-index refreshes when copying a warm candidate template."),
+        new(typeof(CommitPairLinearRangeParityTests), "Checks zero Git launches for merge-base and merge-count reads over short linear ranges and verifies fallback otherwise."),
         new(typeof(ConductorConflictIntegrationInProcessRefTests), "Pins rev-parse launches for individual conflict-integration ref lookups and fallbacks."),
         new(typeof(CurrentBranchInProcessReadTests), "Checks current-branch lookups for zero launches on modeled layouts and targeted fallback otherwise."),
         new(typeof(SoloCheckoutContextObjectReaderTests), "Checks zero Git launches for solo checkout context reads and the two-read fallback on decline."),
