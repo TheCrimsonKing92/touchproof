@@ -168,7 +168,7 @@ public static partial class WorkerProfileDispatcher
         Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null,
         bool restorePreparedContext = false, WorkerToolsInstaller? workerTools = null,
         ReviewerChangedFileScope? reviewerScope = null, Action<string>? observeReviewerPromptBeforeExcerpts = null,
-        bool reducedDeveloperPackage = false)
+        bool reducedDeveloperPackage = false, WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         integrationBranch = TrunkBranchName.Resolve(integrationBranch);
         EnsureTaskNeedsExecution(task, allowPendingRecordedDispatchRefresh);
@@ -238,7 +238,7 @@ public static partial class WorkerProfileDispatcher
             pinnedHead ??= retainedDispatch.WorktreeHeadSha ?? retainedDispatch.BaseCommit ??
                 retainedDispatch.FindingEvidenceReviewContext?.CandidateSha;
         var targetContext = reviewerScopeMissingFromDispatch && pinnedHead is null
-            ? null : TryReadCurrentTargetContext(workingDirectory, pinnedHead: pinnedHead);
+            ? null : ReadTargetContext(repositoryFacts, workingDirectory, pinnedHead);
         IReadOnlyList<string> preparationFindings = [];
         if (task.RequiredRole is AgentRole.Tester or AgentRole.Reviewer && preparationFindingsResolver is not null)
         {
@@ -250,7 +250,7 @@ public static partial class WorkerProfileDispatcher
             preflightFindings, providerName, modelName, citedPriorEvidenceResolver, dispatchedAt, orchestratorSkillDirectory,
             targetHome, backlogStorePath, excerptScope);
         var currentMainIdentity = excerptScope?.IntegrationCommit ??
-            (reviewerScopeMissingFromDispatch ? null : ReadCurrentMainIdentityForRetry(workingDirectory, integrationBranch));
+            (reviewerScopeMissingFromDispatch ? null : ReadMainIdentity(repositoryFacts, workingDirectory, integrationBranch));
         var reviewerRoundTouchScope = ReadReviewRoundTouchScope(
             goal,
             task,
@@ -500,7 +500,7 @@ public static partial class WorkerProfileDispatcher
         CitedPriorEvidenceResolver? citedPriorEvidenceResolver = null,
         int plannerSampleCount = 1, bool cascadeTesterCheapFirst = true, string? cascadeCheapModelAlias = null, bool cascadeMechanicalReworkCheap = true, string? orchestratorSkillDirectory = null, string? integrationBranch = null, WorkerTargetHome? targetHome = null,
         Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null, WorkerToolsInstaller? workerTools = null,
-        bool reducedDeveloperPackage = false)
+        bool reducedDeveloperPackage = false, WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         EnsureTaskNeedsExecution(task);
         var sandbox = sandboxOptions ?? WorkerSandboxOptions.FromEnvironment();
@@ -576,7 +576,7 @@ public static partial class WorkerProfileDispatcher
             paidRoute: ClassifyPaidRoute(roleSelection.Model.SubscriptionMode),
             claudeCredentialSelection: preflight.ClaudeCredentialSelection, shadowRecorder: DispatchShadowRecorder.Default, orchestratorSkillDirectory: orchestratorSkillDirectory, integrationBranch: integrationBranch, targetHome: targetHome,
             deferredEvidenceResolver: deferredEvidenceResolver, backlogStorePath: backlogStorePath, preparationFindingsResolver: preparationFindingsResolver, workerTools: workerTools,
-            reducedDeveloperPackage: reducedDeveloperPackage);
+            reducedDeveloperPackage: reducedDeveloperPackage, repositoryFacts: repositoryFacts);
     }
 
     public static WorkerSubscriptionPreflightResult PreflightSubscriptionTask(
@@ -1056,7 +1056,7 @@ public static partial class WorkerProfileDispatcher
         // prepared task below gets its own single resolution.
         Func<ClaudeCliAuthState>? claudeAuthProbe = null, bool cascadeTesterCheapFirst = true, string? cascadeCheapModelAlias = null, bool cascadeMechanicalReworkCheap = true, string? orchestratorSkillDirectory = null, string? integrationBranch = null, WorkerTargetHome? targetHome = null,
         Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null, WorkerToolsInstaller? workerTools = null,
-        bool reducedDeveloperPackage = false)
+        bool reducedDeveloperPackage = false, WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         var tasks = goal.Tasks
             .Where(task => task.Status == WorkTaskStatus.Assigned)
@@ -1155,7 +1155,7 @@ public static partial class WorkerProfileDispatcher
                 paidRoute: ClassifyPaidRoute(roleSelection.Model.SubscriptionMode),
                 claudeCredentialSelection: preflight.ClaudeCredentialSelection, shadowRecorder: DispatchShadowRecorder.Default, orchestratorSkillDirectory: orchestratorSkillDirectory, integrationBranch: integrationBranch, targetHome: targetHome,
                 deferredEvidenceResolver: deferredEvidenceResolver, backlogStorePath: backlogStorePath, preparationFindingsResolver: preparationFindingsResolver, workerTools: workerTools,
-                reducedDeveloperPackage: reducedDeveloperPackage));
+                reducedDeveloperPackage: reducedDeveloperPackage, repositoryFacts: repositoryFacts));
         }
 
         return new WorkerProfileReadyBatchResult(results, blocked);

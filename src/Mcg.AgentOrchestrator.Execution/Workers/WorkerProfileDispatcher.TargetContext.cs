@@ -2,6 +2,32 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public static partial class WorkerProfileDispatcher
 {
+    internal static TargetContext? ReadTargetContext(
+        WorkerTargetRepositoryFacts? facts, string workingDirectory, string? pinnedHead)
+    {
+        if (facts is null)
+        {
+            return TryReadCurrentTargetContext(workingDirectory, pinnedHead: pinnedHead);
+        }
+
+        if (!Directory.Exists(workingDirectory) || (!facts.TargetAvailable && pinnedHead is null))
+        {
+            return null;
+        }
+
+        var branch = facts.TargetAvailable ? facts.BranchName : null;
+        var head = pinnedHead ?? facts.HeadCommit;
+        return string.IsNullOrWhiteSpace(branch) && string.IsNullOrWhiteSpace(head)
+            ? null
+            : new TargetContext(
+                string.IsNullOrWhiteSpace(branch) ? null : branch,
+                string.IsNullOrWhiteSpace(head) ? null : head);
+    }
+
+    internal static string? ReadMainIdentity(
+        WorkerTargetRepositoryFacts? facts, string workingDirectory, string integrationBranch) =>
+        facts is null ? ReadCurrentMainIdentityForRetry(workingDirectory, integrationBranch) : facts.MainIdentity;
+
     internal static TargetContext? TryReadCurrentTargetContext(string workingDirectory,
         Func<string, string, string?>? resolveRevision = null, string? pinnedHead = null)
     {
