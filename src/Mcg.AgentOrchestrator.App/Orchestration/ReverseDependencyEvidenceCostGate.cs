@@ -21,12 +21,16 @@ internal static class ReverseDependencyEvidenceCostGate
             ? $"{decision.Line} input_unavailable={reason.Replace('\r', ' ').Replace('\n', ' ')}" : decision.Line;
         (log ?? Console.WriteLine)(line);
         if (decision.Run && inputs.UnavailableReason is null) return plan;
-        var classes = inputs.UnavailableReason is not null || selections.Length == 0
-            ? "selection classes unavailable" : string.Join(", ", selections);
-        var skipped = $"reach-skipped-cost: {classes} not run before review; {line}";
+        var (retained, kept, dropped) = ReverseDependencyBreadthBound.RetainDirectChecks(plan);
+        if (dropped.Length == 0 && retained.Length == plan.Checks.Count) return plan;
+
+        var classes = dropped.Length == 0 || (inputs.UnavailableReason is not null && kept.Length == 0)
+            ? "selection classes unavailable" : string.Join(", ", dropped);
+        var direct = kept.Length == 0 ? "" : $"kept_direct={string.Join(", ", kept)}; ";
+        var skipped = $"reach-skipped-cost: {classes} not run before review; {direct}{line}";
         return plan with
         {
-            Checks = plan.Checks.Where(check => !RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck(check)).ToArray(),
+            Checks = retained,
             Summary = string.IsNullOrEmpty(plan.Summary) ? skipped : $"{plan.Summary} {skipped}"
         };
     }

@@ -302,6 +302,7 @@ internal static class ReverseDependencyTestImpactReader
 
             var seenPaths = changedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var selectedByProject = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? directByProject = null;
             HashSet<string>? shippingFrontier = null;
             for (var hop = 1; hop <= MaximumDependencyHops; hop++)
             {
@@ -370,6 +371,14 @@ internal static class ReverseDependencyTestImpactReader
                                 shippingReachDiagnostics(symbol.Name, declaration.Name);
                         }
                     }
+                }
+
+                // Snapshot before the next frontier adds indirect consumers to the same project sets.
+                if (hop == 1)
+                {
+                    directByProject = selectedByProject.ToDictionary(
+                        pair => pair.Key, pair => (IReadOnlyList<string>)Array.AsReadOnly(pair.Value.ToArray()),
+                        StringComparer.OrdinalIgnoreCase);
                 }
 
                 if (hop == MaximumDependencyHops)
@@ -448,6 +457,7 @@ internal static class ReverseDependencyTestImpactReader
             return ReverseDependencyTestSelection.Resolved(selectedTestClasses, receipt,
                 headroom with { SelectedTestClassCount = selectedTestClasses.Length }) with
             {
+                DirectClassesByProject = directByProject,
                 TestClassesByProject = new ReadOnlyDictionary<string, IReadOnlyList<string>>(
                     selectedByProject.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                         .ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)Array.AsReadOnly(pair.Value.ToArray()),

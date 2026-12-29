@@ -71,6 +71,8 @@ internal sealed record ReverseDependencyTestSelection(
 {
     internal IReadOnlyDictionary<string, IReadOnlyList<string>>? TestClassesByProject { get; init; }
 
+    internal IReadOnlyDictionary<string, IReadOnlyList<string>>? DirectClassesByProject { get; init; }
+
     internal static ReverseDependencyTestSelection Resolved(
         IEnumerable<string> testClassNames,
         ReverseDependencyCacheReceipt? cacheReceipt = null,

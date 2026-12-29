@@ -13,7 +13,9 @@ public sealed class ReverseDependencyEvidenceCostRoutingTests
     {
         using var fixture = new Fixture();
         fixture.Write(Fixture.Source, "public class NewContract {}");
-        fixture.Test("DependentTests", "NewContract");
+        fixture.Write("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ContractHelper.cs",
+            "public class ContractHelper { public NewContract Create() => new NewContract(); }");
+        fixture.Test("DependentTests", "ContractHelper");
         var summary = RepositoryChangeClassifier.Classify([Fixture.Source]);
         var plan = RepositoryTestImpactPlanner.Plan(summary, fixture.Root);
         var reverse = Assert.Single(plan.Checks.Where(check => check.Name == ReverseDependencyEvidenceCostGate.CheckName));
@@ -169,7 +171,9 @@ public sealed class ReverseDependencyEvidenceCostRoutingTests
     {
         using var fixture = new Fixture();
         fixture.Write(Fixture.Source, "public class NewContract {}");
-        fixture.Test("DependentTests", "NewContract");
+        fixture.Write("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ContractHelper.cs",
+            "public class ContractHelper { public NewContract Create() => new NewContract(); }");
+        fixture.Test("DependentTests", "ContractHelper");
         var plan = RepositoryTestImpactPlanner.Plan(RepositoryChangeClassifier.Classify([Fixture.Source]), fixture.Root);
         Assert.Contains(plan.Checks, check => check.Name == ReverseDependencyEvidenceCostGate.CheckName);
         var context = ConductorDriver.BuildPreReviewEvidenceContext("candidate", [Fixture.Source], fixture.Root);

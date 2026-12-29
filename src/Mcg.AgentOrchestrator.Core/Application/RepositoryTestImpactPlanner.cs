@@ -11,6 +11,10 @@ public sealed record RepositoryTestImpactCheck(
     [System.Text.Json.Serialization.JsonIgnore]
     internal IReadOnlyList<string> ChangedTestClasses { get; init; } = [];
 
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<string>? DirectReferenceTestClasses { get; init; }
+
     public string CommandLine => Command.Count == 0
         ? "(no command)"
         : string.Join(" ", Command);
@@ -71,6 +75,28 @@ public static partial class RepositoryTestImpactPlanner
 
     internal static bool IsFocusedReverseDependentCheck(RepositoryTestImpactCheck check) =>
         check.Name.StartsWith(FocusedReverseDependentCheckPrefix, StringComparison.Ordinal);
+
+    internal static RepositoryTestImpactCheck? RetainDirectReferences(RepositoryTestImpactCheck check)
+    {
+        var selected = check.TestClassSelections;
+        if (selected is null || check.DirectReferenceTestClasses is not { Count: > 0 } direct)
+            return null;
+
+        var kept = selected.Intersect(direct, StringComparer.Ordinal).ToArray();
+        if (kept.Length == 0) return null;
+        if (kept.Length == selected.Count) return check;
+
+        var command = check.Command.TakeWhile(argument => argument != "--filter");
+        return check with
+        {
+            Command = [.. command, "--filter", ReverseClassFilter(kept)],
+            TestClassSelections = kept,
+            DirectReferenceTestClasses = kept
+        };
+    }
+
+    private static string ReverseClassFilter(IEnumerable<string> classes) =>
+        JoinFilterUnion(classes.Select(name => $"FullyQualifiedName~{name}"));
 
     internal sealed record TestClassFilterBuildResult(
         string? Filter,
@@ -202,15 +228,17 @@ public static partial class RepositoryTestImpactPlanner
         var touchesScriptsOrConfig = summary.Files.Any(file =>
             file.Categories.Contains(RepositoryChangeCategory.Script) ||
             file.Categories.Contains(RepositoryChangeCategory.Configuration));
+        var focusedInfrastructureFilter = TryBuildFocusedInfrastructureFilter(
+            summary,
+            appSubsystems,
+            declarationReader);
+
         var reverseDependencySelection = TrySelectReverseDependentInfrastructureTests(
             nonCliSummary,
             touchesInfrastructure,
             touchesApp,
             touchesScriptsOrConfig,
-            declarationReader);
-        var focusedInfrastructureFilter = TryBuildFocusedInfrastructureFilter(
-            summary,
-            appSubsystems,
+            focusedInfrastructureFilter is null,
             declarationReader);
 
         if (touchesCore)
@@ -252,11 +280,16 @@ public static partial class RepositoryTestImpactPlanner
 
                 checks.Add(new RepositoryTestImpactCheck(
                     FocusedReverseDependentCheckPrefix + project.ImpactCheck,
-                    [.. project.TestCommand, "--filter", JoinFilterUnion(classes.Select(name => $"FullyQualifiedName~{name}"))],
+                    [.. project.TestCommand, "--filter", ReverseClassFilter(classes)],
                     AppendReverseDependencyCacheReceipt(
-                        "Core production behavior changed; run integration tests that reference its bounded two-hop consumers.",
+                        touchesApp
+                            ? "App orchestration changed without a filename match; run tests covering its two-hop consumers."
+                            : "Core production behavior changed; run integration tests that reference its bounded two-hop consumers.",
                         resolved.CacheReceipt, resolved.Headroom),
-                    project.ImpactIdentity, classes));
+                    project.ImpactIdentity, classes)
+                {
+                    DirectReferenceTestClasses = resolved.DirectClassesByProject?.GetValueOrDefault(project.Path)
+                });
             }
         }
         else if (reverseDependencySelection is
@@ -662,8 +695,21 @@ public static partial class RepositoryTestImpactPlanner
         bool touchesInfrastructure,
         bool touchesApp,
         bool touchesScriptsOrConfig,
+        bool lacksFocusedFilter,
         ITestClassDeclarationReader declarationReader)
     {
+        if (touchesApp && lacksFocusedFilter && !touchesScriptsOrConfig)
+        {
+            var sources = summary.Files.Where(file => file.Categories.Contains(RepositoryChangeCategory.Source))
+                .Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
+            if (sources.Length > 0 && sources.All(path => StartsWith(path, "src/Mcg.AgentOrchestrator.App/Orchestration/")))
+            {
+                var selection = declarationReader.ReadReverseDependentTestClasses(sources);
+                return selection is { Outcome: ReverseDependencySelectionOutcome.Resolved, TestClassNames.Count: > 0 }
+                    ? selection : null;
+            }
+        }
+
         var changedCoreSources = summary.Files
             .Where(file => StartsWith(file.Path, "src/Mcg.AgentOrchestrator.Core/"))
             .Where(file => file.Categories.Contains(RepositoryChangeCategory.Source))
