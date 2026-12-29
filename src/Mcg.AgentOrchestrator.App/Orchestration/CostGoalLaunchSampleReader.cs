@@ -63,22 +63,10 @@ internal static class CostGoalLaunchSampleReader
         return files;
     }
 
-    internal static double? Sample(string gateId, string? className)
+    internal static double? Sample(string gateId, string? className, GateClassSampleStore? store = null)
     {
-        var hasReadableSummary = false;
-        decimal launches = 0;
-        foreach (var file in Discover(gateId))
-        {
-            if (ReadLines(file.Path) is not { } lines) continue;
-            hasReadableSummary = true;
-            foreach (var line in lines)
-            {
-                if (line.StartsWith(ClassMarker, StringComparison.Ordinal) && TryParseClass(line, out var record) &&
-                    (className is null || string.Equals(record.Class, className, StringComparison.Ordinal)))
-                    launches += record.Launches;
-            }
-        }
-        return hasReadableSummary ? (double)launches : null;
+        var samples = GateClassSampleStore.Resolve(gateId, store, out _);
+        return samples is null ? null : (double)samples.ForClass(className).Launches;
     }
 
     internal static bool TryParseClass(string line, out LaunchClassRecord record)

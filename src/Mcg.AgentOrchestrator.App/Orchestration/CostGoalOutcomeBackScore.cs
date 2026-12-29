@@ -189,35 +189,24 @@ internal static class CostGoalOutcomeBackScore
 
     private static bool IsIdentifierCharacter(char character) => char.IsLetterOrDigit(character) || character == '_';
 
-    // A gate recorded before filing has finished writing its summaries, so its class set never changes.
-    // The sweep re-asks for the same gates every tick; reading them once per process is exact.
-    private static readonly ConcurrentDictionary<string, string[]> GateClasses = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<(string? Database, int Version, string Gate), string[]> GateClasses = new();
 
     private static HashSet<string> CandidateClasses(IReadOnlyList<OutcomeGateObservation> gates, DateTimeOffset filedAt)
     {
         var candidates = new HashSet<string>(StringComparer.Ordinal);
         foreach (var gate in gates.Where(gate => gate.RecordedAt < filedAt).DistinctBy(gate => gate.Id, StringComparer.Ordinal))
-            candidates.UnionWith(GateClasses.GetOrAdd(gate.Id, ReadGateClasses));
+            candidates.UnionWith(GateClassSet(gate.Id, GateClassSampleStore.ForGate(gate.Id)));
         return candidates;
     }
 
-    private static string[] ReadGateClasses(string gateId)
+    internal static string[] GateClassSet(string gateId, GateClassSampleStore? store)
     {
-        var classes = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var file in CostGoalLaunchSampleReader.Discover(gateId))
-        {
-            if (CostGoalLaunchSampleReader.ReadLines(file.Path) is not { } lines) continue;
-            foreach (var line in lines)
-            {
-                if (line.StartsWith(CostGoalLaunchSampleReader.ClassMarker, StringComparison.Ordinal) &&
-                    CostGoalLaunchSampleReader.TryParseClass(line, out var launch))
-                    classes.Add(string.Intern(launch.Class));
-                else if (line.StartsWith(CostGoalCpuSampleReader.ClassMarker, StringComparison.Ordinal) &&
-                    CostGoalCpuSampleReader.TryParse(line, out var cpu))
-                    classes.Add(string.Intern(cpu.Class));
-            }
-        }
-        return [.. classes];
+        var key = (store?.DatabasePath, GateClassSampleStore.DerivationVersion, gateId);
+        if (GateClasses.TryGetValue(key, out var cached)) return cached;
+        var samples = GateClassSampleStore.Resolve(gateId, store, out var complete);
+        if (samples is null) return [];
+        var classes = samples.Classes.Keys.Select(string.Intern).ToArray();
+        return complete ? GateClasses.GetOrAdd(key, classes) : classes;
     }
 
     internal static CostGoalOutcomeResult DescribeScope(CostGoalOutcomeResult replacement,
