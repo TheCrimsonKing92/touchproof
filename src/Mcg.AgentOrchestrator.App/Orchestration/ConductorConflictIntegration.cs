@@ -128,7 +128,10 @@ internal sealed partial class ConductorConflictIntegration(
             var captured = IsCurrentAdmission(round, task);
             if (!captured && NeedsScopeDecision(goal, round, task))
                 return RequireScope(goal, worktree, round);
-            if (!captured && round.RetryAt != task.LatestRetryAt && task.PendingRetryCause == RetryCause.MainDriftConflict && HasScopeDecision(round))
+            if (!captured && round.RetryAt != task.LatestRetryAt &&
+                (task.PendingRetryCause == RetryCause.MainDriftConflict ||
+                 (task.PendingRetryCause == RetryCause.EnvironmentApparatusFailure && task.LatestRetryAt > round.RetryAt)) &&
+                HasScopeDecision(round))
             {
                 round = round with { RetryAt = task.LatestRetryAt, Admitted = false, Admission = null };
                 Save(goal, round, GoalOperationStatus.Begin);
