@@ -45,8 +45,10 @@ public sealed class PreReviewHubFileBreadthDeferralTests
     {
         using var fixture = new Fixture();
         fixture.Write(Fixture.Source, "public class NewContract {}");
+        fixture.Write("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ContractHelper.cs",
+            "public class ContractHelper { public NewContract Create() => new NewContract(); }");
         for (var index = 0; index < 34; index++)
-            fixture.Test($"DependentTests{index}", "NewContract");
+            fixture.Test($"DependentTests{index}", "ContractHelper");
 
         string[] changedFiles = [Fixture.Source];
         var unbounded = RepositoryTestImpactPlanner.Plan(RepositoryChangeClassifier.Classify(changedFiles), fixture.Root);
@@ -68,8 +70,10 @@ public sealed class PreReviewHubFileBreadthDeferralTests
     {
         using var fixture = new Fixture();
         fixture.Write(Fixture.Source, "public class NewContract {}");
+        fixture.Write("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ContractHelper.cs",
+            "public class ContractHelper { public NewContract Create() => new NewContract(); }");
         for (var index = 0; index < 34; index++)
-            fixture.Test($"DependentTests{index}", "NewContract");
+            fixture.Test($"DependentTests{index}", "ContractHelper");
         fixture.Test(ObjectiveClass);
         fixture.Test("AnotherObjectiveTests");
         fixture.Test(ObligationClass);

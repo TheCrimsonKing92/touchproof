@@ -32,13 +32,42 @@ internal static class ReverseDependencyBreadthBound
         reasons.AddRange(HubFiles.Where(changed.Contains).Order(StringComparer.Ordinal).Select(path => $"hub_file={path}"));
         if (reasons.Count == 0) return plan;
 
-        var deferred = $"{DeferredMarker} reverse-dependent breadth was deferred to the full gate; reason=" +
+        var (checks, kept, dropped) = RetainDirectChecks(plan);
+        var deferred = $"{DeferredMarker} reverse-dependent breadth was deferred to the full gate; " +
+            $"kept_direct={Names(kept)}; dropped={Names(dropped)}; reason=" +
             string.Join("; ", reasons);
         return plan with
         {
-            Checks = plan.Checks.Where(check => !RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck(check)).ToArray(),
+            Checks = checks,
             Summary = string.IsNullOrEmpty(plan.Summary) ? deferred : $"{plan.Summary} {deferred}"
         };
+    }
+
+    private static string Names(string[] classes) => classes.Length == 0 ? "none" : string.Join(", ", classes);
+
+    internal static (RepositoryTestImpactCheck[] Checks, string[] Kept, string[] Dropped) RetainDirectChecks(
+        RepositoryTestImpactPlan plan)
+    {
+        var checks = new List<RepositoryTestImpactCheck>();
+        var kept = new List<string>();
+        var dropped = new List<string>();
+        foreach (var check in plan.Checks)
+        {
+            if (!RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck(check))
+            {
+                checks.Add(check);
+                continue;
+            }
+
+            var direct = RepositoryTestImpactPlanner.RetainDirectReferences(check);
+            if (direct is not null)
+            {
+                checks.Add(direct);
+                kept.AddRange(direct.TestClassSelections!);
+            }
+            dropped.AddRange((check.TestClassSelections ?? []).Except(direct?.TestClassSelections ?? [], StringComparer.Ordinal));
+        }
+        return (checks.ToArray(), kept.Distinct(StringComparer.Ordinal).ToArray(), dropped.Distinct(StringComparer.Ordinal).ToArray());
     }
 
     private static string NormalizePath(string path)
