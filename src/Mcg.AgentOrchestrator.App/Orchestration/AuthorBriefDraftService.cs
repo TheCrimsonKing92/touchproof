@@ -69,7 +69,8 @@ internal static class AuthorBriefDraftService
             var stack = GoalIntakeTargetStack.For(workspace);
             var lessons = new ConductorLessonSelector(workspace.OperatorLessonsStorePath)
                 .Select(ConductorLessonSelector.AuthorTags("brief"));
-            var initialPrompt = AuthorBriefDraftPrompt.Render(item, lessons, mainHead, stack, measureTagged: measureTagged);
+            var initialPrompt = AuthorBriefDraftPrompt.Render(item, lessons, mainHead, stack, measureTagged,
+                linkedLandedGoals: AuthorLinkedLandedGoals.ForWorkspace(workspace, item.Id));
             var bundledParts = BacklogBundleDetector.FindParts(item.Body);
             if (bundledParts.Count > 0 && string.IsNullOrWhiteSpace(item.BundledReason))
             {
