@@ -78,7 +78,7 @@ internal sealed partial class ConductorDriver
         var worktreePath = GoalWorktrees.WorktreePath(_executionDirectory, goal.Id);
         if (!Directory.Exists(worktreePath)) return false;
 
-        var candidateSha = ConductorTickStepLedger.ObserveWalkSubstepCandidate(_getPreReviewEvidenceContext(goal).CandidateSha?.Trim());
+        var candidateSha = ConductorTickStepLedger.ObserveWalkSubstepCandidate(_getPreReviewCandidateSha(goal)?.Trim());
         if (PreTesterEvidenceIndexLines.Latest(goal, testerTask.Id, candidateSha)?.Outcome == "started")
         {
             return TryRunPreTesterDeferredEvidence(

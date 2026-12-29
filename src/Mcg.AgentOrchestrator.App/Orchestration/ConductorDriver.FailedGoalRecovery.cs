@@ -11,7 +11,7 @@ internal sealed partial class ConductorDriver
     internal Func<Goal, string?>? RecoveryCandidateRevision { get; set; }
     internal Func<string, AcceptanceTestSourceResolver.Request> FindingFailureSources { get; set; } = root => new(root);
     internal string? ReadRecoveryCandidateRevision(Goal goal) => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-revision",
-        () => RecoveryCandidateRevision is { } read ? read(goal) : _getPreReviewEvidenceContext(goal).CandidateSha);
+        () => RecoveryCandidateRevision is { } read ? read(goal) : _getPreReviewCandidateSha(goal));
     internal Func<Goal, FailedGoalRecoveryDecision, string?, AttributedFailureRouteDecision>? InconclusiveRedRoute { get; set; }
 
     private ConductorAdvanceResult ExecuteFailedGoalRecovery(
@@ -117,7 +117,7 @@ internal sealed partial class ConductorDriver
                 return resumed;
             ApplyPendingFailedGoalNotes(goal, pendingNotes);
             if (decision.DiscriminatingEvidence == "failed-terminal-fallthrough" && goal.Tasks.LastOrDefault(task => task.RequiredRole == AgentRole.Tester && task.Status == WorkTaskStatus.Failed) is { } tester &&
-                _getPreReviewEvidenceContext(goal).CandidateSha is { } candidate)
+                _getPreReviewCandidateSha(goal) is { } candidate)
             {
                 if (AttributedFailureDeveloperRoute.Decide(goal, AttributedFailureDeveloperRoute.ReadTesterReceipt(goal, tester, candidate), candidate) is { IsRoute: true } route)
                     return RouteAttributedFailure(goal, goalPrefix, policy, route);

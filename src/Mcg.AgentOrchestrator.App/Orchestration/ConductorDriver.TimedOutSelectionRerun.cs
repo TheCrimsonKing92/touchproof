@@ -20,7 +20,7 @@ internal sealed partial class ConductorDriver
     private TimedOutRoundReceipt[]? ReadTimedOutRoundReceipts(
         Goal goal, TaskSpec tester, FailedGoalInconclusiveRoundPair rounds)
     {
-        var currentSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var currentSha = _getPreReviewCandidateSha(goal)?.Trim();
         if (!ConductorGitRevisionReader.IsValid(currentSha) ||
             tester.LastVerification?.CandidateIdentity?.Canonical != rounds.Current.CandidateIdentity) return null;
         var result = new List<TimedOutRoundReceipt>();
@@ -57,7 +57,7 @@ internal sealed partial class ConductorDriver
         var reason = FailedGoalTimedOutSelectionRerunRule.ReasonSlug;
         if (!goal.Timeline.Any(evt => evt.Kind == ProgressKind.FindingEvidenceRequestRecorded &&
             evt.Message.StartsWith($"{reason}; phase=request; key={rerun.Key};", StringComparison.Ordinal))) return null;
-        var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var candidateSha = _getPreReviewCandidateSha(goal)?.Trim();
         if (!ConductorGitRevisionReader.IsValid(candidateSha)) return null;
         var receiptEvent = goal.Timeline.LastOrDefault(evt => evt.TaskId == task.TaskId &&
             evt.Kind == ProgressKind.FindingEvidenceRunRecorded &&
