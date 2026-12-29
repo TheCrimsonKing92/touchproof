@@ -1,9 +1,28 @@
+using System.Collections.Immutable;
 using System.Text;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class CommitPairChangedPathsReader
 {
+    internal static CommitPairReadMemo.Answer<ImmutableArray<string>>? ReadForMemo(
+        string directory, string from, string to)
+    {
+        var paths = TryRead(directory, from, to, CommitPairRenameHandling.Default,
+            CommitPairListingFormat.Newline, out var decline);
+        if (paths is not null)
+        {
+            // Match the memo's TrimEntries and RemoveEmptyEntries for newline listings.
+            return new(paths.Select(path => path.Trim()).Where(path => path.Length > 0).ToImmutableArray(), null);
+        }
+
+        GitLaunchWindowCensus.NotifyTreeContentFallback();
+        InProcessCommitAncestry.Record(decline is CommitPairDecline.RevisionNotCommit or CommitPairDecline.UnreadableTree
+            ? InProcessCommitAncestry.Decline.ObjectNotFound
+            : InProcessCommitAncestry.Decline.UnsupportedObjectFormat);
+        return null;
+    }
+
     internal static (string[]? Paths, GitCli.GitResult? Git, CommitPairDecline? Decline) ReadOrLaunch(
         string directory, string from, string? to, CommitPairRenameHandling renames,
         CommitPairListingFormat format, Func<GitCli.GitResult> launch,

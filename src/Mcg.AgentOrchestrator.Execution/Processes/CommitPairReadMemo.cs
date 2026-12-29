@@ -45,10 +45,11 @@ internal sealed class CommitPairReadMemo
             DecodeChangedFiles);
 
     internal Answer<ImmutableArray<string>> ChangedFilesBetweenCommits(string directory, string baseline, string candidate,
-        Func<string, string[], GitCli.GitResult> runner) =>
+        Func<string, string[], GitCli.GitResult> runner,
+        Func<string, string, string, Answer<ImmutableArray<string>>?> readPaths) =>
         Read(directory, baseline, candidate, Operation.ChangedFilesBetweenCommits, runner,
             static (first, second) => ["diff", "--name-only", "--no-ext-diff", first, second],
-            DecodeChangedFiles);
+            DecodeChangedFiles, inProcess: (_, first, second) => readPaths(directory, first, second));
 
     private static (bool Valid, ImmutableArray<string> Value) DecodeChangedFiles(GitCli.GitResult result) =>
         (result.Succeeded, (result.Output ?? string.Empty)
@@ -131,12 +132,13 @@ internal sealed class CommitPairReadMemo
         Func<string, string, string, Answer<T>?>? inProcess = null, Func<string, T>? singleParentAnswer = null)
     {
         var checkAttributes = operation is Operation.ChangedFilesBetweenCommits or Operation.StablePatchId;
+        bool CandidateHead(string operand) => operation == Operation.ChangedFilesBetweenCommits && operand == "HEAD";
         var common = EligibleCommonDirectory(directory, operation, checkAttributes, out var objectIdLength, out var git, out var decline);
         if (common is null ||
             !TryResolveCommit(directory, first, objectIdLength, out var firstId) ||
             !TryResolveCommit(directory, second, objectIdLength, out var secondId))
         {
-            if (inProcess is not null && IsFullCommitId(first) && IsFullCommitId(second) &&
+            if (inProcess is not null && IsFullCommitId(first) && (IsFullCommitId(second) || CandidateHead(second)) &&
                 decline is { } reason)
                 InProcessCommitAncestry.Record(reason);
             return execute(first, second);
@@ -189,7 +191,7 @@ internal sealed class CommitPairReadMemo
                 (operand.Length == objectIdLength && IsFullCommitId(operand)) ||
                 (operation == Operation.MergeBase && (operand == "HEAD" || operand.StartsWith("refs/", StringComparison.Ordinal)));
 
-            if (inProcess is not null && Eligible(first) && Eligible(second) &&
+            if (inProcess is not null && Eligible(first) && (Eligible(second) || CandidateHead(second)) &&
                 inProcess(common, firstId, secondId) is { } answer)
                 return answer;
 
