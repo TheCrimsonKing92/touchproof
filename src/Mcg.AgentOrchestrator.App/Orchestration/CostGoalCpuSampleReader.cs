@@ -8,22 +8,11 @@ internal static class CostGoalCpuSampleReader
 
     internal readonly record struct CpuClassRecord(string Class, double ChildMs, double InProcessMs, double? ChildKernelMs);
 
-    internal static double? Sample(string gateId, string? className)
+    internal static double? Sample(string gateId, string? className, GateClassSampleStore? store = null)
     {
-        var hasCpuSample = false;
-        double childMilliseconds = 0;
-        foreach (var file in CostGoalLaunchSampleReader.Discover(gateId))
-        {
-            if (CostGoalLaunchSampleReader.ReadLines(file.Path) is not { } lines) continue;
-            foreach (var line in lines)
-            {
-                if (!line.StartsWith(ClassMarker, StringComparison.Ordinal) || !TryParse(line, out var record)) continue;
-                hasCpuSample = true;
-                if (className is null || string.Equals(record.Class, className, StringComparison.Ordinal))
-                    childMilliseconds += record.ChildMs;
-            }
-        }
-        return hasCpuSample ? childMilliseconds / 1000.0 : null;
+        var samples = GateClassSampleStore.Resolve(gateId, store, out _);
+        if (samples?.Total.ChildMs is null) return null;
+        return (samples.ForClass(className).ChildMs ?? 0) / 1000.0;
     }
 
     internal static bool TryParse(string line, out CpuClassRecord record)

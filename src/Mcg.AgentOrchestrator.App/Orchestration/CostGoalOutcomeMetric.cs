@@ -405,8 +405,8 @@ internal static class CostGoalOutcomeMetric
             "selection-milliseconds" when gate.Mode != "Off" && double.IsFinite(gate.SelectionMilliseconds)
                 => gate.SelectionMilliseconds,
             "executed-class-count" => gate.ExecutedClassCount,
-            ProcessLaunches => CostGoalLaunchSampleReader.Sample(gate.Id, className),
-            GateTestCpuSeconds => CostGoalCpuSampleReader.Sample(gate.Id, className),
+            ProcessLaunches => CostGoalLaunchSampleReader.Sample(gate.Id, className, GateClassSampleStore.ForGate(gate.Id)),
+            GateTestCpuSeconds => CostGoalCpuSampleReader.Sample(gate.Id, className, GateClassSampleStore.ForGate(gate.Id)),
             _ => null
         };
     }
