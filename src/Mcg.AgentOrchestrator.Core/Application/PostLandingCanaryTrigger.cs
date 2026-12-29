@@ -241,6 +241,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneOccupancyHeartbeat",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneTakeover",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SoloAcceptanceFailureEvidence",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SourceArmCustodyTransitions",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SourceSizeRatchetPreflight",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneExecutor",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/StateEffectProposals",
