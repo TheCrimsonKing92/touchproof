@@ -406,6 +406,36 @@ public sealed class ProcessTreeGuiSuppressionTestsProcessErrorMode
         }
     }
 
+    [Xunit.Fact(Skip = "Requires Windows dotnet host.", SkipUnless = nameof(IsWindows))]
+    public void PinDotnetMuxer_MissingAmbientDotnetRoot_BuildsHarnessStartInfoWithLoadedRuntimeHost()
+    {
+        var root = CreateRoot();
+        var architectureKey = $"DOTNET_ROOT_{RuntimeInformation.ProcessArchitecture}".ToUpperInvariant();
+        var previousRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        var previousArchitectureRoot = Environment.GetEnvironmentVariable(architectureKey);
+        try
+        {
+            var missing = Path.Combine(root, "missing");
+            Environment.SetEnvironmentVariable("DOTNET_ROOT", missing);
+            Environment.SetEnvironmentVariable(architectureKey, missing);
+
+            var start = ConsoleHostExperimentHarness.CreateStartInfo("probe.dll", ["--conhost-experiment"]);
+
+            AssertPinnedMuxer(start);
+            var expected = new FileInfo(typeof(object).Assembly.Location).Directory!.Parent!.Parent!.Parent!.FullName;
+            Assert.Equal(Path.Combine(expected, "dotnet.exe"), start.FileName, ignoreCase: true);
+            Assert.Equal(expected, start.Environment["DOTNET_ROOT"], ignoreCase: true);
+            Assert.Equal(expected, start.Environment[architectureKey], ignoreCase: true);
+            Assert.NotEqual(missing, start.Environment["DOTNET_ROOT"]);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNET_ROOT", previousRoot);
+            Environment.SetEnvironmentVariable(architectureKey, previousArchitectureRoot);
+            Directory.Delete(root, true);
+        }
+    }
+
     private static void AssertSuppressed(uint mode) => Assert.Equal(
         ProcessTreeGuiSuppression.SuppressedErrorModeFlags, mode & ProcessTreeGuiSuppression.SuppressedErrorModeFlags);
 
