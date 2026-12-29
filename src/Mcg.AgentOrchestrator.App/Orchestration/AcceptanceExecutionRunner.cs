@@ -68,13 +68,15 @@ internal static class AcceptanceExecutionRunner
         SourceRevertedEvidenceContinuation? continuation = null,
         AcceptanceFocusedRunBinding? focusedRunBinding = null,
         bool retainFocusedBaselineArtifacts = false,
-        Action<FocusedEvidenceRunResult>? observeFocusedResult = null)
+        Action<FocusedEvidenceRunResult>? observeFocusedResult = null,
+        bool excludeFullVerificationOnly = true)
     {
         ArgumentNullException.ThrowIfNull(verifier);
         var options = new AcceptanceRunExecutionOptions(ProjectHomeDirectory: projectHomeDirectory,
             IntegrationBranch: integrationBranch, ProgressSink: progressSink, FocusedRunBinding: focusedRunBinding)
         {
             RetainFocusedBaselineArtifacts = retainFocusedBaselineArtifacts,
+            ExcludeFullVerificationOnly = excludeFullVerificationOnly,
             TreeOutputStoreMaxBytes = ResolveWorkspaceBudget(orchestratorDirectory)
         };
         var executionOwner = AcceptanceExecutionOwners.CreateFocusedVerification(
