@@ -46,7 +46,7 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
             sandboxOptions: sandbox, commandExists: _ => true, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
         WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, goal, task, [agent], profiles,
             Path.Combine(root, "prompts"), root, at, modelOverride,
-            sandboxOptions: sandbox, commandExists: _ => true, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
+            sandboxOptions: sandbox, commandExists: _ => true, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
         var dispatch = task.LastDispatch!;
         Assert.Equal(expected, dispatch.ModelName);
@@ -81,7 +81,7 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         WorkerProfileDispatcher.PrepareSubscriptionReadyBatch(kernel, goal, [agent], profiles,
             Path.Combine(root, "prompts"), root, DateTimeOffset.UtcNow,
             sandboxOptions: new WorkerSandboxOptions(false, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget),
-            commandExists: _ => true, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
+            commandExists: _ => true, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
         Assert.True(task.LastDispatch!.UsesComplexModel);
         Assert.Equal(expectedSubscription, task.LastDispatch.ModelName);
         Assert.Contains($"--model '{expectedSubscription}' --api-model 'gpt-6.2-sol'", task.LastDispatch.Command, StringComparison.Ordinal);
@@ -567,7 +567,7 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal("custom-codex", task.LastDispatch!.WorkerName);
     Assert.Contains($"--model '{AgentCatalog.StaleOpenAiCodexSubscriptionModelAlias}'", task.LastDispatch.Command, StringComparison.Ordinal);
@@ -673,7 +673,7 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var ex = Assert.ThrowsAny<InvalidOperationException>(() => WorkerProfileDispatcher.PrepareSubscriptionTask(
         kernel,
@@ -685,7 +685,7 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         workingDirectory,
         dispatchedAt.AddMinutes(1),
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     Assert.Contains("status is Running", ex.Message, StringComparison.Ordinal);
     Assert.Equal(WorkTaskStatus.Running, task.Status);
@@ -759,7 +759,7 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
     WorkerProfileDispatcher.PrepareSubscriptionTask(
         kernel,
         complexGoal,
@@ -770,7 +770,7 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Contains("--model 'gpt-5-mini-codex'", simpleTask.LastDispatch!.Command, StringComparison.Ordinal);
     Assert.Contains("model_reasoning_effort='low'", simpleTask.LastDispatch.Command, StringComparison.Ordinal);
@@ -830,10 +830,10 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
     var classTask = classGoal.Tasks.Single();
     kernel.RecordCriterionRetryFeedback(classGoal.Id, classTask.Id, ["The fix missed every call site in the persistence path."]);
 
-    WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, simpleGoal, simpleGoal.Tasks.Single(), [agent], profiles, promptRoot, workingDirectory, dispatchedAt, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
-    WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, complexGoal, complexGoal.Tasks.Single(), [agent], profiles, promptRoot, workingDirectory, dispatchedAt, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
-    WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, retryGoal, retryTask, [agent], profiles, promptRoot, workingDirectory, dispatchedAt, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
-    WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, classGoal, classTask, [agent], profiles, promptRoot, workingDirectory, dispatchedAt, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+    WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, simpleGoal, simpleGoal.Tasks.Single(), [agent], profiles, promptRoot, workingDirectory, dispatchedAt, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
+    WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, complexGoal, complexGoal.Tasks.Single(), [agent], profiles, promptRoot, workingDirectory, dispatchedAt, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
+    WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, retryGoal, retryTask, [agent], profiles, promptRoot, workingDirectory, dispatchedAt, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
+    WorkerProfileDispatcher.PrepareSubscriptionTask(kernel, classGoal, classTask, [agent], profiles, promptRoot, workingDirectory, dispatchedAt, claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal("medium", simpleGoal.Tasks.Single().LastDispatch!.ReasoningEffort);
     Assert.Equal("base", simpleGoal.Tasks.Single().LastDispatch!.ReasoningEffortReason);
@@ -880,7 +880,7 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
         workingDirectory,
         DateTimeOffset.Parse("2026-07-14T12:00:00Z"),
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var restored = AgentOrchestratorKernel.FromSnapshot(kernel.ExportSnapshot());
     var restoredTask = restored.GetGoal(goal.Id).Tasks.Single();
@@ -920,7 +920,7 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
         workingDirectory,
         DateTimeOffset.Parse("2026-06-02T12:00:00Z"),
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var provider = WorkerProviderCatalog.Default().ResolveProfile(task.LastDispatch!.WorkerName);
     Assert.Equal(ProviderKind.OpenAICodexLuna, provider.Identity.Kind);
@@ -956,7 +956,7 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
             kernel, goal, task, agents, WorkerProfileCatalog.Default(),
             Path.Combine(root, "prompts"), workingDirectory, DateTimeOffset.UtcNow, cascadeTesterCheapFirst: false,
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-            commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+            commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
         Assert.Equal(AgentCatalog.OpenAiTerraSubscriptionModelAlias, task.LastDispatch!.ModelName);
         Assert.Equal(TaskComplexity.Complex, task.LastDispatch.TaskComplexity);
@@ -1000,7 +1000,7 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
         workingDirectory,
         DateTimeOffset.Parse("2026-07-29T12:00:00Z"),
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal("codex-cli", task.LastDispatch!.WorkerName);
     Assert.Equal("OpenAI", task.LastDispatch.ProviderName);
@@ -1039,7 +1039,7 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
         workingDirectory,
         DateTimeOffset.Parse("2026-07-17T12:00:00Z"),
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal("codex-cli", task.LastDispatch!.WorkerName);
     // Subscription launch profiles always pin the configured alias; complexity only changes API-side model/effort.
@@ -1090,7 +1090,7 @@ public void WorkerProfileDispatcherRejectsVerifiedTaskDispatch()
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Contains("--model 'gpt-5-mini-codex'", task.LastDispatch!.Command, StringComparison.Ordinal);
     Assert.Contains("model_reasoning_effort='low'", task.LastDispatch.Command, StringComparison.Ordinal);
@@ -1170,7 +1170,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Contains("--model 'gpt-5-mini-codex'", task.LastDispatch!.Command, StringComparison.Ordinal);
     Assert.Contains("--api-model 'gpt-5-mini'", task.LastDispatch.Command, StringComparison.Ordinal);
@@ -1756,7 +1756,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
             dispatchedAt,
             sandboxOptions: sandbox,
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-            commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+            commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
         return task.LastDispatch!;
     }
@@ -2148,7 +2148,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var preflight = File.ReadAllText(Path.Combine(workingDirectory, ".orchestrator-context", goal.Id.Value, "subscription-preflight.md"));
     Assert.Equal("codex-cli", task.LastDispatch!.WorkerName);
@@ -2265,7 +2265,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         profileOverride,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
     var provider = WorkerProviderCatalog.Default().ResolveProfile("codex-oss-cli");
     var sandboxProvider = BackgroundDispatchRunner.ResolveSandboxProvider(provider);
 
@@ -2318,7 +2318,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     // Subscription launch profiles always pin the configured alias; complexity only changes API-side model/effort.
     Assert.Contains($"--model '{AgentCatalog.OpenAiTerraSubscriptionModelAlias}'", developer.LastDispatch!.Command, StringComparison.Ordinal);
@@ -2365,7 +2365,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
     WorkerProfileDispatcher.PrepareSubscriptionTask(
         kernel, goal, task, [agent], profiles, promptRoot, workingDirectory, dispatchedAt, modelOverride,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal(TaskComplexity.Complex, task.LastDispatch!.TaskComplexity);
     Assert.Equal("OpenAI", task.LastDispatch.ProviderName);
@@ -2426,7 +2426,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
     WorkerProfileDispatcher.PrepareSubscriptionTask(
         kernel, goal, task, [agent], profiles, promptRoot, workingDirectory, dispatchedAt, modelOverride,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.True(preflight.Allowed);
     Assert.Contains(preflight.Findings, text => text.Equals("profile: codex-cli", StringComparison.Ordinal));
@@ -2574,7 +2574,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
     WorkerProfileDispatcher.PrepareSubscriptionTask(
         kernel, goal, task, [agent], profiles, promptRoot, workingDirectory, dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal(TaskComplexity.Complex, task.LastDispatch!.TaskComplexity);
     // Subscription launch profiles always pin the configured alias; complexity only changes API-side model/effort.
@@ -2618,7 +2618,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal("claude-cli", task.LastDispatch!.WorkerName);
     Assert.Contains("claude -p --model 'claude-sonnet' --permission-mode 'bypassPermissions'", task.LastDispatch.Command, StringComparison.Ordinal);
@@ -2694,7 +2694,7 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal("codex-cli", task.LastDispatch!.WorkerName);
     Assert.Contains($"--model '{AgentCatalog.OpenAiSubscriptionModelAlias}'", task.LastDispatch.Command, StringComparison.Ordinal);
@@ -2794,7 +2794,7 @@ public void WorkerProfileDispatcherRejectsDeveloperSubscriptionProfilesThatCanno
         root,
         DateTimeOffset.UtcNow,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     Assert.Contains("Subscription preflight failed", ex.Message, StringComparison.Ordinal);
     Assert.Contains("not patch-capable", ex.Message, StringComparison.Ordinal);
@@ -2833,7 +2833,7 @@ public void WorkerProfileDispatcherRejectsDeveloperSubscriptionProfilesThatCanno
         workingDirectory,
         dispatchedAt,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal(WorkTaskStatus.Running, task.Status);
     Assert.True(task.LastDispatch is not null);
@@ -3198,7 +3198,7 @@ public void WorkerProfileDispatcherRejectsDeveloperSubscriptionProfilesThatCanno
         workingDirectory,
         DateTimeOffset.UtcNow,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent, repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var prompt = File.ReadAllText(result.PromptPath);
     Assert.True(currentTask.LastDispatch!.PromptCharacterCount <= PaidPromptThresholds.PromptThreshold(
