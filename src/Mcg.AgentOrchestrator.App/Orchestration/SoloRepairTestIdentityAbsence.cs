@@ -117,45 +117,27 @@ internal sealed class SoloRepairTestIdentityAbsence(string candidate, string mai
 
         try
         {
-            var root = workspace.ExecutionDirectory;
-            var checkout = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("solo-repair-test-sources"),
-                Guid.NewGuid().ToString("N"));
-            var added = GitCli.Run(root, "-c", "core.sparseCheckout=false", "worktree", "add", "--detach", "--quiet", checkout, revision);
-            try
-            {
-                if (!added.Succeeded || added.DrainTimedOut)
-                    return SoloRepairTestSourceScan.Unknown($"checkout-unavailable:exit={added.ExitCode}");
-                var head = GitCli.Run(checkout, "rev-parse", "HEAD");
-                if (!head.Succeeded || head.DrainTimedOut || !head.Output.Trim().Equals(revision, StringComparison.OrdinalIgnoreCase))
-                    return SoloRepairTestSourceScan.Unknown("checkout-revision-unverified");
-                var status = GitCli.Run(checkout, "status", "--porcelain=v1", "--untracked-files=all");
-                if (!status.Succeeded || status.DrainTimedOut || status.Output.Length != 0)
-                    return SoloRepairTestSourceScan.Unknown("checkout-cleanliness-unverified");
-                var roots = LaneTestSourceRootResolver.Resolve(checkout)
-                    .Where(root => Directory.Exists(Path.Combine(checkout, root))).ToArray();
-                if (roots.Length == 0)
-                    return SoloRepairTestSourceScan.Unknown("test-source-roots-unavailable");
-
-                using var contentCache = FocusedEvidenceParsedRootCache.UseContentKeyedRoot(checkout);
-                return ReadSourceCoverage(checkout, roots);
-            }
-            finally
-            {
-                // A drain fault can occur after git registers the worktree.
-                if (added.Succeeded || Directory.Exists(checkout))
-                {
-                    var removed = GitCli.Run(root, "worktree", "remove", "--force", checkout);
-                    if (!removed.Succeeded || removed.DrainTimedOut)
-                        throw new InvalidOperationException($"Test source checkout cleanup failed: exit={removed.ExitCode}, path={checkout}");
-                }
-            }
+            using var snapshot = new SoloRepairTestSourceSnapshot();
+            snapshot.Materialize(workspace.ExecutionDirectory, revision);
+            return ReadDirectoryScan(snapshot.Root);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or
-            ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or
+            ArgumentException or NotSupportedException or InvalidOperationException or System.ComponentModel.Win32Exception or
             System.Text.Json.JsonException or TimeoutException)
         {
             return SoloRepairTestSourceScan.Unknown(error.Message);
         }
+    }
+
+    internal static SoloRepairTestSourceScan ReadDirectoryScan(string checkout)
+    {
+        var roots = LaneTestSourceRootResolver.Resolve(checkout)
+            .Where(root => Directory.Exists(Path.Combine(checkout, root))).ToArray();
+        if (roots.Length == 0)
+            return SoloRepairTestSourceScan.Unknown("test-source-roots-unavailable");
+
+        using var contentCache = FocusedEvidenceParsedRootCache.UseContentKeyedRoot(checkout);
+        return ReadSourceCoverage(checkout, roots);
     }
 
     private static SoloRepairTestSourceScan ReadSourceCoverage(string checkout, IReadOnlyList<string> roots)

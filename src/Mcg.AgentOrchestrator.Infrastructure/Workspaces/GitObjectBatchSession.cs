@@ -7,7 +7,10 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed class GitObjectBatchSession(string directory) : IDisposable
 {
-    internal sealed record TreeEntry(string Id, bool IsTree);
+    internal sealed record TreeEntry(string Id, bool IsTree)
+    {
+        internal string Mode { get; init; } = "";
+    }
 
     private readonly object sync = new();
     private readonly Dictionary<string, IReadOnlyDictionary<string, TreeEntry>> trees = new(StringComparer.Ordinal);
@@ -141,7 +144,8 @@ internal sealed class GitObjectBatchSession(string directory) : IDisposable
             // A reversible byte key keeps unrelated non-UTF-8 names distinct.
             var name = Encoding.Latin1.GetString(bytes[..end]);
             var id = Convert.ToHexStringLower(bytes.Slice(end + 1, idSize));
-            if (!entries.TryAdd(name, new(id, mode.SequenceEqual("40000"u8) || mode.SequenceEqual("040000"u8))))
+            if (!entries.TryAdd(name, new(id, mode.SequenceEqual("40000"u8) || mode.SequenceEqual("040000"u8))
+                { Mode = Encoding.ASCII.GetString(mode) }))
                 throw new InvalidDataException("Duplicate Git tree entry.");
             bytes = bytes[(end + 1 + idSize)..];
         }
