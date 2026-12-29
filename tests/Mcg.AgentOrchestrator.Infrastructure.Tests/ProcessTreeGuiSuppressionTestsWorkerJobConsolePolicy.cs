@@ -21,7 +21,8 @@ public sealed class ProcessTreeGuiSuppressionTestsWorkerJobConsolePolicy
             release.Set();
             Assert.True(process.WaitForExit(120_000), "Attached child did not exit after release.");
             Assert.Equal(native.ExitCode, process.ExitCode);
-            Assert.Equal(0, process.ExitCode);
+            var exitCode = process.ExitCode;
+            Assert.True(exitCode == 0, exitCode == 0 ? null : Support.DescribeProbeChild(native));
         }
         finally
         {

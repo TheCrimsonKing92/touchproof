@@ -80,6 +80,17 @@ This slice implements retirement and models the other decisions. Three follow-up
 2. Route consistency, hold and recording decisions through the shared transition table.
 3. Verify each absorbed backlog item against its own acceptance criteria.
 
+### Unchanged-candidate hold exits
+
+`UnchangedCandidatePolicy.Evaluate` checks for a Reviewer finding route and Developer recovery before applying the fallback hold. The rung identifies the decision, so both retry routes have action `Route`.
+
+| State | Decision evidence | Owning writer | Bound | Exit | Bound escalation |
+| --- | --- | --- | --- | --- | --- |
+| Proceed (rung 0, Proceed) | `proceed` | Conductor | Immediate, no waiting bound | Continue dispatch when no prior verdict holds the candidate. | No bound escalation applies. |
+| Hold (rung 1, Hold) | `unchanged-candidate` | Candidate author, operator or human adjudicator | Conductor stall threshold for an ownerless hold | Change the candidate, submit operator retry guidance for the held role or reopen it through human adjudication. | The conductor reports `ownerless-hold-stalled` at the threshold. |
+| FindingRoute (rung 2, Route) | `developer-retry-new-source-finding` | `UnchangedCandidateFindingRoute` | One retry per Reviewer verdict and candidate identity | Dispatch the Developer retry (`developer-retry`) with cause `NewSourceFinding` for routed findings from a `needs-work` review. | If admission fails, escalate with `UNCHANGED_CANDIDATE_FINDING_ROUTE_FAILED` and mark the held task with `UNCHANGED_CANDIDATE_FINDING_ROUTE_ESCALATED` if present. |
+| DeveloperAutomaticRetry (rung 3, Route) | `developer-automatic-retry` | `FailedGoalRecoveryRetryIssuer` | Only `ContractClarification` qualifies for automatic retry after a Developer `revision-requested` verdict. | Issue the Developer retry (`developer-retry`) with cause `ContractClarification`. | Any other non-empty recovery step returns `Escalate` with `developer-automatic-retry-failed`. |
+
 ## Authoritative State And Projections
 
 `Goal.Status` answers "what may the orchestrator do to this goal next?" It is the control state. `TaskSpec.Status` answers the same question for an individual task.

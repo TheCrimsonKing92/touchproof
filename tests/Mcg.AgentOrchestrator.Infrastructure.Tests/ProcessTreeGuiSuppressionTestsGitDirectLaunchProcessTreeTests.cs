@@ -42,11 +42,11 @@ internal static class GitDirectLaunchTestHarness
                 typeof(ProcessTreeGuiSuppressionTestsGitDirectLaunchProcessTreeTests),
                 "Mcg.AgentOrchestrator.ConsoleIoProbe", "Mcg.AgentOrchestrator.ConsoleIoProbe.dll")
                 ?? throw new FileNotFoundException("Console I/O probe was not built.");
-            var dotnet = HandleListProcessLauncher.ResolveApplication("dotnet");
-            var info = new ProcessStartInfo(dotnet)
+            var info = new ProcessStartInfo
             {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory
             };
+            ProcessTreeGuiSuppressionTestsProcessErrorMode.PinDotnetMuxer(info);
             foreach (var argument in new[] { Path.Combine(probeDirectory, "Mcg.AgentOrchestrator.ConsoleIoProbe.dll"),
                          "--git-direct-launch", reportPath, operation })
                 info.ArgumentList.Add(argument);
@@ -55,12 +55,13 @@ internal static class GitDirectLaunchTestHarness
                          "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT" })
                 info.Environment.Remove(name);
             var shim = HandleListProcessLauncher.ResolveApplication("git");
-            info.Environment["PATH"] = string.Join(';', Path.GetDirectoryName(shim), Path.GetDirectoryName(dotnet), Environment.SystemDirectory);
+            info.Environment["PATH"] = string.Join(';', Path.GetDirectoryName(shim), Path.GetDirectoryName(info.FileName), Environment.SystemDirectory);
             info.Environment["MSYSTEM"] = "inherited-invalid-system";
             info.Environment["HOME"] = directory;
             DotnetChildProfileEnvironment.Apply(info.Environment);
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             info.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(directory, "absent-global-config");
+            ProcessTreeGuiSuppressionTestsProcessErrorMode.AssertPinnedMuxer(info);
             var stdout = Path.Combine(directory, "stdout.txt");
             var stderr = Path.Combine(directory, "stderr.txt");
             using var start = OwnedProcessGroup.StartSuspendedContainedWithFileCapture(info, stdout, stderr, requestOwnConsole: true);

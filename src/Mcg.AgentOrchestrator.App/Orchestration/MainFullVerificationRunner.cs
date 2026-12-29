@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -509,13 +511,28 @@ internal sealed class MainFullVerificationRunner(
         };
     }
 
+    private static IReadOnlyList<string> ShardTestResultPaths(AcceptanceVerificationResult verification)
+    {
+        if (verification.Checks is not { Count: > 0 } checks)
+            return verification.TestResultPaths ?? [];
+
+        // Reused results can have only gate paths, while skipped-only receipts can exist only on checks.
+        var checkPaths = checks.SelectMany(check => check.CrosswalkDiagnostics is not null
+            ? check.NormalizedTestResultPaths ?? [] : check.TestResultPaths ?? []);
+        return (verification.TestResultPaths ?? []).Concat(checkPaths)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
     private static HashSet<string>? ReadExecutedClasses(AcceptanceVerificationResult verification)
     {
         var classes = new HashSet<string>(StringComparer.Ordinal);
-        var paths = verification.TestResultPaths ?? [];
+        var paths = ShardTestResultPaths(verification);
         foreach (var path in paths)
         {
             var read = AcceptanceTrxFailureReader.ReadClassOutcomes(path);
+            if (read.Status == AcceptanceTrxReadStatus.Unparseable && IsCompletedEmptyLane(path)) continue;
             if (read.Status != AcceptanceTrxReadStatus.Readable) return null;
             classes.UnionWith(read.Rows.Where(row => row.TestName is not null &&
                 (string.Equals(row.Outcome, "Passed", StringComparison.OrdinalIgnoreCase) ||
@@ -526,14 +543,33 @@ internal sealed class MainFullVerificationRunner(
         return paths.Count > 0 || verification.Passed && !verification.Skipped ? classes : null;
     }
 
+    private static bool IsCompletedEmptyLane(string path)
+    {
+        try
+        {
+            var root = XDocument.Load(path).Root;
+            if (root?.Name.LocalName != "TestRun") return false;
+            var ns = root.Name.Namespace;
+            var summary = root.Element(ns + "ResultSummary");
+            return summary?.Attribute("outcome")?.Value == "Completed" &&
+                summary.Element(ns + "Counters")?.Attribute("total")?.Value == "0" &&
+                !root.Descendants().Any(element => element.Name.LocalName == "UnitTestResult");
+        }
+        catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static string[]? ReadFullyPassingClasses(AcceptanceVerificationResult verification,
         HashSet<string> planned, HashSet<string> executed)
     {
         var passing = new HashSet<string>(StringComparer.Ordinal);
         var nonPassing = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var path in verification.TestResultPaths ?? [])
+        foreach (var path in ShardTestResultPaths(verification))
         {
             var read = AcceptanceTrxFailureReader.ReadClassOutcomes(path);
+            if (read.Status == AcceptanceTrxReadStatus.Unparseable && IsCompletedEmptyLane(path)) continue;
             if (read.Status != AcceptanceTrxReadStatus.Readable) return null;
 
             foreach (var row in read.Rows)
