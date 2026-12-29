@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -18,11 +19,13 @@ internal static class AttributedFailureScopeGrounds
 
     internal static Grounds? Read(Goal goal, string revision, string question)
     {
-        var latest = goal.Timeline.LastOrDefault(entry => entry.GoalId == goal.Id &&
-            entry.Kind == ProgressKind.TaskRetried && entry.Message.StartsWith("ATTRIBUTED_FAILURE_ROUTE", StringComparison.Ordinal));
-        if (latest is null) return null;
-        var lines = latest.Message.Split('\n', 3);
-        var header = Regex.Match(lines[0].TrimEnd('\r'),
+        // Select the latest route before validating it so malformed evidence supersedes older routes.
+        var lines = goal.Timeline.Reverse()
+            .Where(entry => entry.GoalId == goal.Id && entry.Kind == ProgressKind.TaskRetried)
+            .Select(entry => AttributedFailureDiagnosisOutcome.Lines(entry.Message))
+            .FirstOrDefault(record => record[0].StartsWith("ATTRIBUTED_FAILURE_ROUTE", StringComparison.Ordinal));
+        if (lines is null) return null;
+        var header = Regex.Match(lines[0],
             @"\AATTRIBUTED_FAILURE_ROUTE source=\S+ candidate_sha=(\S+) receipt_id=([\w-]+) signature=\S+\z");
         if (!header.Success || !revision.Equals(header.Groups[1].Value, StringComparison.OrdinalIgnoreCase) ||
             lines.Length < 2 || !lines[1].StartsWith("failing_tests=", StringComparison.Ordinal))
@@ -50,7 +53,8 @@ internal static class AttributedFailureScopeGrounds
     {
         internal Grounds Grounds => grounds;
         private readonly Lazy<Dictionary<string, List<ClassDeclarationSyntax>>> _tests = new(() => FindTests(root, revision, grounds));
-        private readonly Lazy<string> _base = new(() => ReadGit(root, "merge-base", "refs/heads/main", revision).Trim());
+        private readonly Lazy<string> _base = new(() =>
+            ReadGit(root, "merge-base", $"refs/heads/{TrunkBranchName.Default}", revision).Trim());
         private HashSet<string>? _changed;
         private HashSet<string>? _changedNames;
 
