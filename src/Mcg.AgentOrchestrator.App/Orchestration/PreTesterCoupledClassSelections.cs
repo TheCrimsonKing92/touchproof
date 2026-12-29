@@ -40,8 +40,10 @@ internal static class PreTesterCoupledClassSelections
 
         foreach (var check in plan.Checks)
         {
-            // PreTesterReverseDependencySelections owns these classes and applies its own decision.
-            if (RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck(check)) continue;
+            // The App route has its own pre-Tester decision. Core consumers also need coupled-impact provenance.
+            if (RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck(check) &&
+                triggers.Any(path => path.StartsWith("src/Mcg.AgentOrchestrator.App/Orchestration/", StringComparison.OrdinalIgnoreCase)))
+                continue;
 
             var projectIndex = check.Command.ToList().IndexOf("--project");
             if (check.TestClassSelections is not { Count: > 0 } names) continue;
