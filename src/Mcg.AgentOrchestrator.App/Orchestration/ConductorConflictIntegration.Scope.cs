@@ -83,6 +83,9 @@ internal sealed partial class ConductorConflictIntegration
             ActiveApprovals(round).Any(item => item.Request.Paths.Contains(path, StringComparer.Ordinal)) ||
             IsWithinBriefScope(path, round.Admission?.BriefScope ?? CaptureBriefScope(goal, task)))
             return null;
+        if (GoalWorktrees.TryResolve(executionDirectory, goal.Id) is { } worktree &&
+            ReadRef(worktree, integrationBranch) is { } currentMain && currentMain != round.MainSha)
+            return null;
         return (roundId, round.OriginalHead, round.MainSha);
     }
 
@@ -387,7 +390,8 @@ internal sealed partial class ConductorConflictIntegration
             if (history.Any(item => item.Status is GoalOperationStatus.Completed or GoalOperationStatus.Failed) ||
                 (history.Length > 0 && latestId is not null && latestId != roundId))
                 kernel.SubmitHumanInput(request.Id,
-                    $"Integration scope requirement retired with round {roundId}; no path authority transferred.",
+                    $"Integration scope requirement retired with round {roundId}; no path authority transferred. " +
+                    "The goal brief's own Scope still stands and covers every path it already lists.",
                     origin: HumanInputAnswerOrigin.Worker, supersedeSiblings: false);
         }
     }

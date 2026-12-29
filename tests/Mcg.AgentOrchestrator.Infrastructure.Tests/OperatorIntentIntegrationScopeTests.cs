@@ -2,10 +2,90 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static AdditiveConflictGitFixture;
 
 // Parallel-safe: fixture-owned database, journal and repository; no external processes except Git.
 public sealed class OperatorIntentIntegrationScopeTests
 {
+    [Fact]
+    public async Task StructuredGrantAnswer_WithDriftedRound_AppliesBriefGrantWithoutApproval()
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var roundId = fixture.RoundId;
+        var (answer, request, coordinator) = ArrangeGrantAnswer(fixture);
+        var git = fixture.Base.GitFixture;
+        Git(git.Repository, "commit", "--allow-empty", "-m", "Advance main before clarification");
+        Assert.NotEqual(git.MainHead, Git(git.Repository, "rev-parse", "main").Trim());
+
+        var applied = await ApplyGrantAnswer(fixture, answer, coordinator);
+
+        Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+        Assert.DoesNotContain("identity mismatch", applied.Outcome);
+        Assert.True(request.IsCompleted);
+        Assert.Contains("`src/Other.cs`", fixture.Goal.AuthoritativeBrief.Text);
+        Assert.Equal(GoalOperationStatus.Begin, fixture.Base.Entry.Status);
+        Assert.Equal(roundId, fixture.RoundId);
+        using var journal = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        Assert.Equal(JsonValueKind.Null, journal.RootElement.GetProperty("ScopeDecisions").ValueKind);
+    }
+
+    [Fact]
+    public async Task StructuredGrantAnswer_WithMatchingRound_RecordsApproval_AndDriftedCommandStillRejected()
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var (answer, _, coordinator) = ArrangeGrantAnswer(fixture);
+        var applied = await ApplyGrantAnswer(fixture, answer, coordinator);
+        Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+        using var journal = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        var decision = Assert.Single(journal.RootElement.GetProperty("ScopeDecisions").EnumerateArray());
+        Assert.Equal("answer-scope:" + answer.Id, decision.GetProperty("IntentId").GetString());
+        var admission = fixture.Reload().IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
+        Assert.True(admission.CanDispatch);
+        Assert.Equal(new[] { "src/Other.cs" }, admission.ApprovedAdditionalPaths);
+
+        var command = fixture.Intent(paths: ["src/Granted.cs"]);
+        Git(fixture.Base.GitFixture.Repository, "commit", "--allow-empty", "-m", "Advance main after admission");
+        var before = fixture.Base.Entry.Detail;
+        var error = Assert.Throws<InvalidOperationException>(() => fixture.Reload().ApplyScope(fixture.Goal, command));
+        Assert.Equal("Integration scope identity mismatch; inspect the current open round.", error.Message);
+        Assert.Equal(before, fixture.Base.Entry.Detail);
+    }
+
+    private static (OperatorIntentRecord Answer, HumanInputRequest Request, OperatorIntentCoordinator Coordinator)
+        ArrangeGrantAnswer(IntegrationScopeFixture fixture)
+    {
+        fixture.Kernel.ReviseGoalBrief(fixture.Goal.Id, "## Scope\n- `src/Widget.cs` — resolve the conflict\n");
+        var request = fixture.Kernel.RequestHumanInput(fixture.Goal.Id, fixture.Base.Developer.Id, "May I edit the adjacent seam?");
+        var payload = new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.HumanInput, request.Id.Value,
+            fixture.Goal.Id.Value, "Proceed with this grant.", OperatorActorKind.Human,
+            ScopeGrant: new OperatorScopeGrant("src/Other.cs", "Preserve adjacent behavior", IsNew: true));
+        var answer = fixture.Intent() with
+        {
+            Verb = OperatorIntentVerbs.Answer,
+            PayloadJson = JsonSerializer.Serialize(payload, OperatorIntentJson.Options),
+            Actor = "scope-operator",
+            Channel = "operator-cli"
+        };
+        var workspace = OrchestratorWorkspace.ForDirectory(fixture.Base.GitFixture.Repository);
+        var coordinator = new OperatorIntentCoordinator(fixture.Store,
+            decisions: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory),
+            goalStateVersionResolver: _ => 0)
+        {
+            IntegrationScopeOwner = kernel => fixture.Reload(kernel),
+            ScopeGrantCheckout = _ => fixture.Base.GitFixture.Worktree
+        };
+        return (answer, request, coordinator);
+    }
+
+    private static async Task<OperatorIntentRecord> ApplyGrantAnswer(
+        IntegrationScopeFixture fixture, OperatorIntentRecord answer, OperatorIntentCoordinator coordinator)
+    {
+        var stored = await fixture.Store.EnqueueAsync(answer);
+        coordinator.ExecutePending(fixture.Kernel, fixture.Goal);
+        coordinator.CompletePersisted([fixture.Goal.Id]);
+        return (await fixture.Store.GetAsync(stored.Id))!;
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
