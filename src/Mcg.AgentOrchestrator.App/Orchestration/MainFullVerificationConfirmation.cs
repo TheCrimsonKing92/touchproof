@@ -132,7 +132,8 @@ internal static class MainFullVerificationConfirmation
                 lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, cancellationToken,
                 workspace.IntegrationBranch, workspace.OrchestratorDirectory,
                 projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
-                observeFocusedResult: result => confirmation = Classify(result, batch));
+                observeFocusedResult: result => confirmation = Classify(result, batch),
+                excludeFullVerificationOnly: false);
             foreach (var (test, result) in confirmation ?? Unavailable(batch, null))
                 confirmations.Add(test, result);
         }

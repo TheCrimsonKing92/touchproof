@@ -206,7 +206,7 @@ public sealed class GoalGitColdFactReaderTests
         }
 
         using var cold = GoalGitFactIndex.Build(repo.Root, "main", Count, coldFactReader: new GoalGitColdFactReader());
-        Assert.Equal(new[] { MergedQuery }, calls.ToArray());
+        Assert.Empty(calls);
         Assert.True(cold.IsAvailable);
 
         calls.Clear();
@@ -221,6 +221,7 @@ public sealed class GoalGitColdFactReaderTests
         using var repo = new Repository();
         const string branch = "goal/topic";
         repo.Git("branch", branch);
+        repo.Git("checkout", "--detach", "HEAD");
         var tip = repo.Git("rev-parse", "refs/heads/main").Trim();
         var calls = new List<string>();
         GitCli.GitResult FailFirstMergedQuery(string directory, IReadOnlyList<string> args)

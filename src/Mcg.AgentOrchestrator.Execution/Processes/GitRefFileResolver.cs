@@ -14,19 +14,19 @@ internal static class GitRefFileResolver
         => TryResolve(directory, revision, out objectId, Environment.GetEnvironmentVariable);
 
     internal static bool TryResolve(string directory, string revision, out string objectId,
-        Func<string, string?> environment)
-        => TryResolveCore(directory, revision, out objectId, environment);
+        Func<string, string?> environment, GitConfigProofRelaxation configRelaxation = default)
+        => TryResolveCore(directory, revision, out objectId, environment, configRelaxation);
 
     internal static bool TryResolveFullReference(string directory, string revision, out string objectId,
-        Func<string, string?> environment)
+        Func<string, string?> environment, GitConfigProofRelaxation configRelaxation = default)
     {
         objectId = string.Empty;
         return (revision == "HEAD" || IsFullReference(revision)) &&
-            TryResolveCore(directory, revision, out objectId, environment);
+            TryResolveCore(directory, revision, out objectId, environment, configRelaxation);
     }
 
     private static bool TryResolveCore(string directory, string revision, out string objectId,
-        Func<string, string?> environment)
+        Func<string, string?> environment, GitConfigProofRelaxation configRelaxation = default)
     {
         objectId = string.Empty;
         try
@@ -34,22 +34,22 @@ internal static class GitRefFileResolver
             if (HasRefEnvironmentOverride(environment)) return false;
             if (revision.EndsWith("^{commit}", StringComparison.Ordinal) ||
                 revision.EndsWith("^{tree}", StringComparison.Ordinal))
-                return TryResolveCommitExpression(directory, revision, environment, out objectId);
+                return TryResolveCommitExpression(directory, revision, environment, out objectId, configRelaxation);
             // Raw IDs occur in receipt/tree comparisons too. Reuse the same object, namespace
             // and replacement proofs as peeling; an arbitrary hex string is never evidence.
             if (GitRefStoreReader.IsBranchObjectId(revision))
             {
-                if (TryResolveCommitExpression(directory, revision + "^{commit}", environment, out objectId))
+                if (TryResolveCommitExpression(directory, revision + "^{commit}", environment, out objectId, configRelaxation))
                     return true;
-                if (TryResolveCommitExpression(directory, revision + "^{tree}", environment, out objectId) &&
+                if (TryResolveCommitExpression(directory, revision + "^{tree}", environment, out objectId, configRelaxation) &&
                     objectId == revision) return true;
                 objectId = string.Empty;
                 return false;
             }
-            return TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory) &&
+            return TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory, configRelaxation: configRelaxation) &&
                 GitRefStoreReader.TryResolve(gitDirectory, commonDirectory, revision, GitRefReadPolicy.GitParity,
-                    () => TryLocateRefStore(directory, environment, out var finalGit, out var finalCommon) &&
-                        finalGit == gitDirectory && finalCommon == commonDirectory, out objectId);
+                    () => TryLocateRefStore(directory, environment, out var finalGit, out var finalCommon, configRelaxation: configRelaxation) &&
+                        finalGit == gitDirectory && finalCommon == commonDirectory, out objectId, configRelaxation);
         }
         catch (Exception)
         {
@@ -58,18 +58,18 @@ internal static class GitRefFileResolver
     }
 
     internal static bool TryReadSymbolicHead(string directory, Func<string, string?> environment,
-        bool shortName, out string? name)
+        bool shortName, out string? name, GitConfigProofRelaxation configRelaxation = default)
     {
         name = null;
         return !HasRefEnvironmentOverride(environment) &&
-            TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory) &&
-            GitRefStoreReader.TryReadSymbolicHead(gitDirectory, commonDirectory, shortName, out name);
+            TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory, configRelaxation: configRelaxation) &&
+            GitRefStoreReader.TryReadSymbolicHead(gitDirectory, commonDirectory, shortName, out name, configRelaxation);
     }
 
-    internal static bool TryConfirmUnbornHead(string directory, Func<string, string?> environment) =>
+    internal static bool TryConfirmUnbornHead(string directory, Func<string, string?> environment, GitConfigProofRelaxation configRelaxation = default) =>
         !HasRefEnvironmentOverride(environment) &&
-        TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory) &&
-        GitRefStoreReader.TryConfirmUnbornHead(gitDirectory, commonDirectory);
+        TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory, configRelaxation: configRelaxation) &&
+        GitRefStoreReader.TryConfirmUnbornHead(gitDirectory, commonDirectory, configRelaxation);
 
     private static bool HasRefEnvironmentOverride(Func<string, string?> environment) =>
         GitPathQuery.RefusingEnvironmentVariables.Any(name => environment(name) is not null) ||
@@ -78,14 +78,14 @@ internal static class GitRefFileResolver
     // Peel only a proved loose commit. Packed objects, tags, replacements and ambiguous
     // shorthand stay with Git; no object or ref value is cached across invocations.
     private static bool TryResolveCommitExpression(string directory, string revision,
-        Func<string, string?> environment, out string objectId)
+        Func<string, string?> environment, out string objectId, GitConfigProofRelaxation configRelaxation = default)
     {
         objectId = string.Empty;
         var tree = revision.EndsWith("^{tree}", StringComparison.Ordinal);
         var basis = revision[..^(tree ? 7 : 9)];
         if (basis.IndexOfAny(['^', '~', ':', '@']) >= 0) return false;
-        if (!TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory) ||
-            !GitRefStoreReader.HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength)) return false;
+        if (!TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory, configRelaxation: configRelaxation) ||
+            !GitRefStoreReader.HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength, configRelaxation: configRelaxation)) return false;
         if (WorkTreeMetadataEntryExists(Path.Combine(commonDirectory, "info", "grafts")) ||
             !TryReadSupportedRefs(commonDirectory, idLength, out var packed)) return false;
 
@@ -100,7 +100,7 @@ internal static class GitRefFileResolver
             // A raw ID outside this repository's canonical format belongs to Git.
             // Sending it back through TryResolve would peel the same ID recursively.
             if (GitRefStoreReader.IsBranchObjectId(basis)) return false;
-            if (!TryResolve(directory, basis, out commit, environment)) return false;
+            if (!TryResolve(directory, basis, out commit, environment, configRelaxation)) return false;
         }
         // A tree is already peeled. Git accepts <tree-id>^{tree}, which is common when
         // validating stored train receipts. Never reinterpret a tree as a commit.

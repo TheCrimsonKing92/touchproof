@@ -730,6 +730,7 @@ internal static class FocusedEvidenceExecution
         public CancellationToken CancellationToken => owner.CancellationToken;
         public AcceptanceAttemptArtifactCustodyContext? ArtifactCustody => owner.ArtifactCustody;
         public AcceptanceFocusedRunBinding? FocusedRunBinding => owner.FocusedRunBinding;
+        public bool ExcludeFullVerificationOnly => owner.ExcludeFullVerificationOnly;
         public string? TreeRevision => owner.TreeRevision;
         public string? EvidenceKind => owner.EvidenceKind;
         public AcceptanceLaneWaitCollector? GetLaneWaitCollector(TimeProvider clock) => owner.GetLaneWaitCollector(clock);

@@ -270,7 +270,8 @@ internal static class AcceptanceCheckCommandBuilder
         DotnetBuildEnvironment environment,
         DotnetTestTelemetry telemetry,
         bool excludeHostIntegration,
-        Func<AcceptanceManifestCheck, string, IEnumerable<string>> translateCheckFilter)
+        Func<AcceptanceManifestCheck, string, IEnumerable<string>> translateCheckFilter,
+        bool excludeFullVerificationOnly = true)
     {
         if (string.IsNullOrWhiteSpace(check.Project))
         {
@@ -292,10 +293,15 @@ internal static class AcceptanceCheckCommandBuilder
         if (!string.IsNullOrWhiteSpace(filter))
         {
             if (check.FocusedEvidenceTokens.Count > 0)
+            {
                 FocusedEvidenceRequestResolver.ValidateFocusedLaunch(filter, check.FocusedEvidenceTokens);
-            args.AddRange(check.FocusedEvidenceTokens.Count > 0
-                ? TranslateFocusedEvidenceTokens(check.FocusedEvidenceTokens, excludeHostIntegration)
-                : translateCheckFilter(check, filter));
+                args.AddRange(TranslateFocusedEvidenceTokens(check.FocusedEvidenceTokens,
+                    excludeHostIntegration, excludeFullVerificationOnly ? settings.BalancedLanePool : null));
+            }
+            else
+            {
+                args.AddRange(translateCheckFilter(check, filter));
+            }
         }
 
         // MTP execution does not go through BuildDotnetTestArguments. Unattended acceptance /
@@ -379,8 +385,22 @@ internal static class AcceptanceCheckCommandBuilder
     }
 
     private static IEnumerable<string> TranslateFocusedEvidenceTokens(
-        IReadOnlyList<FocusedEvidenceFilterToken> tokens, bool excludeHostIntegration)
+        IReadOnlyList<FocusedEvidenceFilterToken> tokens, bool excludeHostIntegration,
+        AcceptanceBalancedLanePoolSettings? pool)
     {
+        var categories = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.ExcludedTrait)
+            .Select(token => token.Value).ToList();
+        if (excludeHostIntegration)
+        {
+            categories.Add("HostIntegration");
+            foreach (var exclusion in pool?.TraitExclusions ?? [])
+            {
+                if (TranslateResolvedLaneFilter(exclusion).ToArray() is not ["--filter-not-trait", var trait] ||
+                    !trait.StartsWith("Category=", StringComparison.Ordinal))
+                    throw new InvalidDataException($"Expected a single pool category exclusion, got '{exclusion}'.");
+                categories.Add(trait["Category=".Length..]);
+            }
+        }
         var exactMethodOwner = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
             .Select(token => token.ResolvedMethodOwner).Distinct(StringComparer.Ordinal).SingleOrDefault();
         if (exactMethodOwner is not null)
@@ -392,7 +412,7 @@ internal static class AcceptanceCheckCommandBuilder
                 FocusedEvidenceRequestResolver.ClassConstraintsAllowOwner(tokens, exactMethodOwner))
             {
                 yield return "--filter-query";
-                yield return BuildFocusedMethodQuery(tokens, exactMethodOwner, excludeHostIntegration);
+                yield return BuildFocusedMethodQuery(tokens, exactMethodOwner, categories);
                 yield break;
             }
 
@@ -409,6 +429,8 @@ internal static class AcceptanceCheckCommandBuilder
 
         foreach (var token in tokens)
         {
+            if (token.Kind == FocusedEvidenceTokenKind.ExcludedTrait)
+                continue;
             if (exactMethodOwner is not null &&
                 token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.ExcludedClass)
                 continue;
@@ -418,21 +440,24 @@ internal static class AcceptanceCheckCommandBuilder
                 FocusedEvidenceTokenKind.Class => "--filter-class",
                 FocusedEvidenceTokenKind.Method => "--filter-method",
                 FocusedEvidenceTokenKind.ExcludedClass => "--filter-not-class",
-                FocusedEvidenceTokenKind.ExcludedTrait => "--filter-not-trait",
                 _ => throw new InvalidOperationException(
                     $"Unsupported focused evidence token kind '{token.Kind}'.")
             };
             yield return token switch
             {
-                { Kind: FocusedEvidenceTokenKind.ExcludedTrait } => $"Category={token.Value}",
                 { ResolvedMethodOwner: not null } => $"*{GetFocusedMethodName(token)}*",
                 _ => $"*{token.Value}*"
             };
         }
+        foreach (var category in categories.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            yield return "--filter-not-trait";
+            yield return $"Category={category}";
+        }
     }
 
     private static string BuildFocusedMethodQuery(IReadOnlyList<FocusedEvidenceFilterToken> tokens,
-        string owner, bool excludeHostIntegration)
+        string owner, IEnumerable<string> categories)
     {
         var namespaceEnd = owner.LastIndexOf('.');
         var otherNamespaces = tokens.Select(token => token.OtherMethodOwnerNamespaces)
@@ -447,10 +472,6 @@ internal static class AcceptanceCheckCommandBuilder
             .Select(token => $"*{GetFocusedMethodName(token)}*").ToArray();
         var methodSegment = methods.Length == 1 ? methods[0] : $"({string.Join(")|(", methods)})";
         var query = $"/*/{namespaceSegment}/{owner[(namespaceEnd + 1)..]}/{methodSegment}";
-        var categories = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.ExcludedTrait)
-            .Select(token => token.Value).ToList();
-        if (excludeHostIntegration)
-            categories.Add("HostIntegration");
         var exclusions = categories.Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(category => $"Category!={category}").ToArray();
         return exclusions.Length switch

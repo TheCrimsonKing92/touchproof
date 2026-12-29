@@ -28,6 +28,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, root).Lanes;
         Assert.NotEmpty(classes);
         Assert.Empty(CoverageErrors(lanes, classes));
+        var focusedExclusionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(FocusedEvidenceFullVerificationOnlyExclusionTests).FullName!));
+        Assert.StartsWith("Balanced ", focusedExclusionLane.Name, StringComparison.Ordinal);
 
         var censusGuardLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(DotnetBuildLeaseCensusTests).FullName!));

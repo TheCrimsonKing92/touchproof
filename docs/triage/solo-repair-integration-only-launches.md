@@ -12,8 +12,20 @@ observes every command, including any fallback.
 | `merge-tree` | 1 | 3 | 1 | 3 | 0 |
 | **All launches** | **3** | **9** | **1** | **3** | **0** |
 
-The counts are the fixture assertions for the acceptance gate. The 200-step
-`AttributionResolutionCarryForwardTests` fixture uses `git fast-import`, which
-writes packed objects. Its cold walk can still launch the parent and ancestry
-fallbacks. The repeated-call counts apply to a completed result for the same
-repository directory, source, candidate and main.
+## Packed chain
+
+`SoloRepairIntegrationOnlyParityTests.PackedChain_MatchesReferenceAndLaunchesOnlyMergeTree`
+uses the same three steps after `git repack -ad` and `git prune-packed`. Counts exclude
+setup and the reference walk. The previous test left ancestry and repeat counts unasserted.
+
+| Git verb | Before cold | After cold | After repeat |
+| --- | ---: | ---: | ---: |
+| `rev-list` | 3 | 0 | 0 |
+| `rev-parse` | 0 | 0 | 0 |
+| `merge-base` | unasserted | 0 | 0 |
+| `merge-tree` | 3 | 3 | 0 |
+
+The 200-step `AttributionResolutionCarryForwardTests` fixture also writes packed
+objects through `git fast-import`. Eligible walks share one object reader for
+parents, recorded trees and main history. Git computes each merge. Repeated-call
+counts apply to a definitive result for the same directory, source, candidate and main.

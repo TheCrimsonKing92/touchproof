@@ -26,7 +26,8 @@ internal static class AcceptanceLaneResultsDirectory
         var invocationTrxPath = InvocationTrxPath(telemetry.Paths[0]);
         var invocation = telemetry with { Paths = [invocationTrxPath] };
         var arguments = AcceptanceCheckCommandBuilder.BuildMtpTestArguments(check, settings, environment, invocation,
-            AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(check), translateFilter);
+            AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(check), translateFilter,
+            excludeFullVerificationOnly: executionContext?.ExcludeFullVerificationOnly ?? true);
         AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, executionContext, managedImagePaths: [arguments[1]]);
         releaseExecutionLock();
         GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry, executionContext);

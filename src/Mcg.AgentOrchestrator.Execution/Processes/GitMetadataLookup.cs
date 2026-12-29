@@ -5,6 +5,9 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // Each answer is proved from current metadata. A decline belongs to the caller's normal Git path.
 internal static class GitMetadataLookup
 {
+    private static readonly GitConfigProofRelaxation MetadataReadRelaxation =
+        new(AcceptTrustCtimeBoolean: true, AcceptBareForLinkedWorktree: false);
+
     internal readonly record struct Answer(int ExitCode, string Output, string Error);
 
     private static readonly AsyncLocal<bool> LandingRefReads = new();
@@ -143,13 +146,14 @@ internal static class GitMetadataLookup
             return true;
         }
         // Git's native output encoding and canonical Windows path spelling must be proved.
-        if (!GitPathQuery.TryQuery(directory, arguments.Skip(1).ToArray(), environment, out var path, out var fallback))
+        if (!GitPathQuery.TryQuery(directory, arguments.Skip(1).ToArray(), environment, out var path, out var fallback,
+            out _, MetadataReadRelaxation))
         {
             if (fallback?.StartsWith("git-environment-override:", StringComparison.Ordinal) == true)
                 reason = "environment_override";
             else if (File.Exists(Path.Combine(directory, ".git")))
                 reason = "worktree_gitdir_indirection";
-            else if (!GitRevisionReader.TryLocateRefStore(directory, environment, out _, out _))
+            else if (!GitRevisionReader.TryLocateRefStore(directory, environment, out _, out _, configRelaxation: MetadataReadRelaxation))
                 reason = "layout_unproven";
             return false;
         }
@@ -183,7 +187,7 @@ internal static class GitMetadataLookup
         var peel = IsPeel(reference);
         if (!peel && reference != "HEAD" && !GitRefStoreReader.IsFullReference(reference))
             return reference.IndexOfAny(['^', '~', ':', '@']) >= 0 ? "revision_expression" : "abbreviated_name";
-        if (!GitRevisionReader.TryLocateRefStore(directory, environment, out _, out var common))
+        if (!GitRevisionReader.TryLocateRefStore(directory, environment, out _, out var common, configRelaxation: MetadataReadRelaxation))
             return File.Exists(Path.Combine(directory, ".git")) ? "worktree_gitdir_indirection" : "layout_unproven";
         if (peel) return "peel_unproven";
         if (reference != "HEAD" && GitRevisionReader.TryProbeLooseRef(common, reference, out var exists, out var path) &&
@@ -255,15 +259,15 @@ internal static class GitMetadataLookup
     {
         answer = default;
         var resolved = verify && (quiet || !IsVerifiablePeel(revision))
-            ? GitRefFileResolver.TryResolveFullReference(directory, revision, out var id, environment)
-            : GitRefFileResolver.TryResolve(directory, revision, out id, environment);
+            ? GitRefFileResolver.TryResolveFullReference(directory, revision, out var id, environment, MetadataReadRelaxation)
+            : GitRefFileResolver.TryResolve(directory, revision, out id, environment, MetadataReadRelaxation);
         if (resolved)
         {
             answer = new Answer(0, id + "\n", string.Empty);
             return true;
         }
         if (quiet || revision != "HEAD" || environment("LC_ALL") is not ("C" or "POSIX") ||
-            !GitRefFileResolver.TryConfirmUnbornHead(directory, environment) ||
+            !GitRefFileResolver.TryConfirmUnbornHead(directory, environment, MetadataReadRelaxation) ||
             !verify && GitLookupDirectoryProbe.EntryExists(Path.Combine(directory, "HEAD"))) return false;
 
         // In the C locale these are Git's diagnostics for a single unresolved HEAD.
@@ -286,7 +290,7 @@ internal static class GitMetadataLookup
             else if (arguments[i] == "--short" && !shortName) shortName = true;
             else return false;
         }
-        if (!GitRefFileResolver.TryReadSymbolicHead(directory, environment, shortName, out var head)) return false;
+        if (!GitRefFileResolver.TryReadSymbolicHead(directory, environment, shortName, out var head, MetadataReadRelaxation)) return false;
         if (head is null && !quiet) return false;
         answer = head is null ? new Answer(1, string.Empty, string.Empty) : new Answer(0, head + "\n", string.Empty);
         return true;

@@ -19,6 +19,7 @@ internal interface IAcceptanceRunExecutionContext : IAsyncDisposable
     CancellationToken CancellationToken { get; }
     AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; }
     AcceptanceFocusedRunBinding? FocusedRunBinding => null;
+    bool ExcludeFullVerificationOnly => true;
     string? TreeRevision => null;
     string? EvidenceKind => null;
     AcceptanceLaneWaitCollector? GetLaneWaitCollector(TimeProvider clock) => null;
@@ -92,6 +93,7 @@ public sealed record AcceptanceRunExecutionOptions(
     internal Action<IReadOnlyList<AcceptanceLaneWaitOccurrence>, AcceptanceFailureTimeline?>? LaneWaitTimelineSink { get; init; }
     internal Action? FailureTimelineFaultForTests { get; init; }
     internal bool RetainFocusedBaselineArtifacts { get; init; }
+    internal bool ExcludeFullVerificationOnly { get; init; } = true;
     internal long? TreeOutputStoreMaxBytes { get; init; }
     internal AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; init; }
     internal AcceptanceMainTreeReuse? MainTreeReuse { get; init; }
@@ -166,6 +168,7 @@ internal abstract class AcceptanceRunExecutionOwner : IAcceptanceRunExecutionCon
     internal AcceptanceMainTreeReuse? MainTreeReuse => _options.MainTreeReuse;
     internal IReadOnlySet<string>? MainShardClasses => _options.MainShardClasses;
     public AcceptanceFocusedRunBinding? FocusedRunBinding => _options.FocusedRunBinding;
+    public bool ExcludeFullVerificationOnly => _options.ExcludeFullVerificationOnly;
     public virtual string? TreeRevision => null;
     internal bool CohortRemoteLanes => _options.CohortRemoteLanes;
     public string ResultsPrefix { get; }
@@ -631,6 +634,7 @@ internal sealed class AcceptanceRunExecutionContextView(
     public CancellationToken CancellationToken => owner.CancellationToken;
     public AcceptanceAttemptArtifactCustodyContext? ArtifactCustody => owner.ArtifactCustody;
     public AcceptanceFocusedRunBinding? FocusedRunBinding => owner.FocusedRunBinding;
+    public bool ExcludeFullVerificationOnly => owner.ExcludeFullVerificationOnly;
     public string? TreeRevision => treeRevision ?? owner.TreeRevision;
     public string? EvidenceKind => evidenceKind ?? owner.EvidenceKind;
     public AcceptanceLaneWaitCollector? GetLaneWaitCollector(TimeProvider clock) => owner.GetLaneWaitCollector(clock);

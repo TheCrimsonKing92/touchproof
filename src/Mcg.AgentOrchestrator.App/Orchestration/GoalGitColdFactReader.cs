@@ -25,7 +25,7 @@ internal sealed class GoalGitColdFactReader
     internal abstract record Result
     {
         internal sealed record Available(IReadOnlyDictionary<string, string> GoalTips, string IntegrationTip,
-            IReadOnlyCollection<string> WorktreePaths) : Result;
+            IReadOnlyCollection<string> WorktreePaths, string? HeadRef, string? HeadCommit, string CommonDirectory) : Result;
 
         internal sealed record Unavailable(string Reason) : Result;
     }
@@ -68,7 +68,7 @@ internal sealed class GoalGitColdFactReader
                 throw new UnprovenMetadataException("Unsupported ref storage");
 
             var objectIdLength = ReadObjectIdLength(commonDirectory);
-            ValidateHead(localDirectory, objectIdLength);
+            var head = ValidateHead(localDirectory, objectIdLength);
             if (localDirectory != commonDirectory) ValidateHead(commonDirectory, objectIdLength);
             // Enumerate loose refs first so concurrent pack-refs cannot move a ref out of both views.
             var loose = ReadLooseGoalPaths(commonDirectory);
@@ -85,7 +85,10 @@ internal sealed class GoalGitColdFactReader
             }
 
             var integrationTip = ResolveRef(commonDirectory, integrationRef, loose, packed, objectIdLength);
-            return new Result.Available(goalTips, integrationTip, ReadWorktrees(commonDirectory, mainWorktree));
+            var headRef = head.StartsWith(SymbolicPrefix, StringComparison.Ordinal) ? head[SymbolicPrefix.Length..] : null;
+            var headCommit = headRef is null ? head.ToLowerInvariant() : headRef == integrationRef ? integrationTip : null;
+            return new Result.Available(goalTips, integrationTip, ReadWorktrees(commonDirectory, mainWorktree),
+                headRef, headCommit, commonDirectory);
         }
 
         private (string CommonDirectory, string MainWorktree, string LocalDirectory) ReadLayout(string executionDirectory)
@@ -127,13 +130,14 @@ internal sealed class GoalGitColdFactReader
             }
         }
 
-        private void ValidateHead(string directory, int objectIdLength)
+        private string ValidateHead(string directory, int objectIdLength)
         {
             var head = ReadLine(Path.Combine(directory, "HEAD"), "Malformed HEAD");
             if (head.StartsWith(SymbolicPrefix, StringComparison.Ordinal))
                 ValidateRefName(head[SymbolicPrefix.Length..]);
             else if (!GitRefStoreReader.ValidId(head, objectIdLength))
                 throw new UnprovenMetadataException("Malformed HEAD");
+            return head;
         }
 
         private int ReadObjectIdLength(string commonDirectory)

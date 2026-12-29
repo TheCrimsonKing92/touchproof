@@ -28,14 +28,29 @@ public sealed class CliCommandTestsTerminalSweepColdFacts : CliCommandTestBase
                 return (result.GitSpawnCount, calls.ToArray());
             }
 
+            RunGit(root, "branch", "goal/landed");
+            RunGit(root, "checkout", "-b", "goal/ahead");
+            RunGit(root, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Ahead");
+            RunGit(root, "checkout", "main");
             var cold = Sweep(true);
             var git = Sweep(false);
 
             Assert.Equal(1, git.Calls.Count(call => call == ColdTipQuery));
             Assert.Equal(1, git.Calls.Count(call => call == ColdWorktreeQuery));
-            Assert.Equal(1, cold.Calls.Count(call => call == MergedGoalQuery));
-            Assert.Equal(git.Calls.Where(call => call is not (ColdTipQuery or ColdWorktreeQuery)).ToArray(), cold.Calls);
-            Assert.Equal(git.Spawns - 2, cold.Spawns);
+            Assert.DoesNotContain(MergedGoalQuery, cold.Calls);
+            Assert.Equal(git.Calls.Where(call => call is not (ColdTipQuery or ColdWorktreeQuery or MergedGoalQuery)).ToArray(), cold.Calls);
+            Assert.Equal(git.Spawns - 3, cold.Spawns);
+            using var attached = GoalGitFactIndex.Build(root, "main", coldFactReader: new GoalGitColdFactReader());
+            Assert.Equal(0, attached.MergedSetFallbackCount);
+            Assert.Equal("goal/landed", Assert.Single(attached.Snapshot.MergedGoalBranches));
+
+            RunGit(root, "checkout", "--detach", "HEAD");
+            var detached = Sweep(true);
+            Assert.Equal(1, detached.Calls.Count(call => call == MergedGoalQuery));
+            Assert.Equal(git.Spawns - 2, detached.Spawns);
+            using var fallback = GoalGitFactIndex.Build(root, "main", coldFactReader: new GoalGitColdFactReader());
+            Assert.Equal(1, fallback.MergedSetFallbackCount);
+            Assert.True(attached.Snapshot.MergedGoalBranches.SetEquals(fallback.Snapshot.MergedGoalBranches));
         }
         finally
         {
@@ -79,7 +94,7 @@ public sealed class CliCommandTestsTerminalSweepColdFacts : CliCommandTestBase
                 var result = TerminalGoalSweep.Run(kernel, root, "main", goal.Id, cache,
                     gitRunner: RecordSweepQuery, inProcessColdFacts: true);
                 Assert.DoesNotContain(ColdTipQuery, calls);
-                Assert.Contains(MergedGoalQuery, calls);
+                Assert.DoesNotContain(MergedGoalQuery, calls);
                 return result;
             }
 
@@ -123,7 +138,7 @@ public sealed class CliCommandTestsTerminalSweepColdFacts : CliCommandTestBase
             var git = Sweep(false);
             Assert.DoesNotContain(ColdTipQuery, cold);
             Assert.DoesNotContain(ColdWorktreeQuery, cold);
-            Assert.Contains(MergedGoalQuery, cold);
+            Assert.DoesNotContain(MergedGoalQuery, cold);
             Assert.Contains(ColdTipQuery, git);
             Assert.Contains(ColdWorktreeQuery, git);
             Assert.Contains(MergedGoalQuery, git);
