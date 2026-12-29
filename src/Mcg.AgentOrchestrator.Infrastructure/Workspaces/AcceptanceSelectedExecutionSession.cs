@@ -242,7 +242,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
                         .Select(lane => lane.Name).ToArray(), input.GuardClasses,
                     obligationSelectors ?? input.ObligationSelectors, Inventories, projectReachAvailable, SelectableInventories,
                     wholeChangedTestProjects, input.AssemblyScanReasons, input.SupportSelections, input.SupportProjectClasses,
-                    costInputs);
+                    costInputs, AcceptanceBuildSystemGatedClasses.SkippedLanes(engineSettings, input.Classes, lanes, changedFiles));
                 IReadOnlyList<AcceptanceTestClassDescriptor> ReadProject(string project)
                 {
                     try { return input.ProjectClasses?.Invoke(project) ?? []; }
@@ -630,10 +630,10 @@ internal sealed class AcceptanceSelectedExecutionSession(
             _plan?.ObligationClasses ?? [],
             proposed.Concat(ProjectChecks.Select(entry => entry.Lane)).Select(lane => lane with
             {
-                LaneSkipReason = lane.Disposition == "skipped" ? shadow
-                    ? AcceptanceGateLaneSkip.ShadowLaneNotSelected : AcceptanceGateLaneSkip.LaneNotSelected : null,
-                ClassSkipReason = lane.SkippedClasses.Count > 0 ? shadow
-                    ? AcceptanceGateLaneSkip.ShadowClassNotSelected : AcceptanceGateLaneSkip.ClassNotSelected : null
+                LaneSkipReason = lane.LaneSkipReason ?? (lane.Disposition == "skipped" ? shadow
+                    ? AcceptanceGateLaneSkip.ShadowLaneNotSelected : AcceptanceGateLaneSkip.LaneNotSelected : null),
+                ClassSkipReason = lane.ClassSkipReason ?? (lane.SkippedClasses.Count > 0 ? shadow
+                    ? AcceptanceGateLaneSkip.ShadowClassNotSelected : AcceptanceGateLaneSkip.ClassNotSelected : null)
             }).ToArray(), executed, Applied ? skipped : 0,
             proposedExecuted, _plan?.HasPlan == true ? skipped : null,
             _milliseconds, Applied, Applied,
