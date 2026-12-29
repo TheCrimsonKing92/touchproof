@@ -23,6 +23,7 @@ internal static class RevisedBriefCompletedPlannerReopening
             }
 
             task.ClearLatestVerification();
+            task.ClearLastProcess();
             TaskStatusTransitionRecorder.Record(eventWriter, goal.Id, task.SetStatus(WorkTaskStatus.Assigned), TaskStatusTransitionRecorder.RevisedBriefCompletedPlannerReopeningReopen);
             var progress = new ProgressEvent(goal.Id, task.Id, ProgressKind.TaskNote,
                 $"Planner must re-plan: dispatch brief v{dispatch.BriefVersion} was superseded by current brief v{briefVersion}.",

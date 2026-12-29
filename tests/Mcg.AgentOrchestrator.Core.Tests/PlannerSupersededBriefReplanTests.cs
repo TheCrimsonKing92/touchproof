@@ -8,6 +8,51 @@ public sealed class PlannerSupersededBriefReplanTests
     private const string PremiseInvalid = "premise-invalid - the original API was removed; src/Api.cs records its replacement";
 
     [Fact]
+    public void RevisionRequeueOfWaitingPlannerClearsFinishedProcessRecord()
+    {
+        var scenario = new Scenario();
+        scenario.StartPlannerProcess();
+        scenario.FinishPlannerProcess();
+        scenario.WaitForClarification(scenario.Planner, question: Clarification);
+        var dispatch = scenario.FinishedPlannerDispatch();
+
+        scenario.ReviseBrief();
+
+        scenario.AssertPlannerRedispatch(dispatch);
+    }
+
+    [Fact]
+    public void AnswerRequeueOfSupersededPlannerClearsFinishedProcessRecord()
+    {
+        var scenario = new Scenario();
+        scenario.StartPlannerProcess();
+        scenario.ReviseBrief();
+        scenario.FinishPlannerProcess();
+        var request = scenario.WaitForClarification(scenario.Planner, question: Clarification);
+        var dispatch = scenario.FinishedPlannerDispatch();
+
+        scenario.Kernel.SubmitHumanInput(request.Id, Answer);
+
+        scenario.AssertPlannerRedispatch(dispatch);
+    }
+
+    [Fact]
+    public void RevisionReopeningCompletedPlannerClearsFinishedProcessRecord()
+    {
+        var scenario = new Scenario();
+        scenario.StartPlannerProcess();
+        scenario.FinishPlannerProcess();
+        scenario.RecordPlannerResult(scenario.Planner);
+        Assert.Equal(WorkTaskStatus.Completed, scenario.Planner.Status);
+        var dispatch = scenario.FinishedPlannerDispatch();
+
+        var revision = scenario.ReviseBrief("Revised brief\n\n## Acceptance criteria\n\n1. The summary is at most 60 percent of the source.");
+
+        Assert.True(revision.RefinedCriteriaReDerived);
+        scenario.AssertPlannerRedispatch(dispatch);
+    }
+
+    [Fact]
     public void AnswerRequeuesSupersededClarificationWithoutEvidenceDirectives()
     {
         var scenario = new Scenario();
@@ -312,6 +357,51 @@ public sealed class PlannerSupersededBriefReplanTests
             _clock.Advance();
             Kernel.RecordTaskDispatch(Goal.Id, task.Id,
                 new TaskDispatchRecord("fixture", "inspect", "C:\\fixture", _clock.UtcNow));
+        }
+
+        public void StartPlannerProcess()
+        {
+            Dispatch(Planner);
+            var dispatch = Assert.IsType<TaskDispatchRecord>(Planner.LastDispatch);
+            Kernel.RecordTaskProcessStarted(Goal.Id, Planner.Id,
+                new TaskProcessRecord(12345, dispatch.Command, dispatch.WorkingDirectory,
+                    "out.log", "err.log", "exit.txt", _clock.UtcNow, null, null));
+        }
+
+        public void FinishPlannerProcess()
+        {
+            var process = Assert.IsType<TaskProcessRecord>(Planner.LastProcess);
+            _clock.Advance();
+            Kernel.RecordTaskProcessRefreshed(Goal.Id, Planner.Id,
+                process with { CompletedAt = _clock.UtcNow, ExitCode = 0 }, null);
+        }
+
+        public TaskDispatchRecord FinishedPlannerDispatch()
+        {
+            var process = Assert.IsType<TaskProcessRecord>(Planner.LastProcess);
+            Assert.False(process.IsRunning);
+            Assert.Equal(0, process.ExitCode);
+            var dispatch = Assert.IsType<TaskDispatchRecord>(Planner.LastDispatch);
+            Assert.Equal(1, dispatch.BriefVersion);
+            return dispatch;
+        }
+
+        public void AssertPlannerRedispatch(TaskDispatchRecord previous)
+        {
+            Assert.Equal(WorkTaskStatus.Assigned, Planner.Status);
+            Assert.Null(Planner.LastProcess);
+            Assert.Same(previous, Planner.LastDispatch);
+            Assert.Equal(1, previous.BriefVersion);
+            Assert.Equal("Original brief", previous.BriefSnapshot);
+
+            Dispatch(Planner);
+
+            Assert.Equal(WorkTaskStatus.Running, Planner.Status);
+            Assert.Equal(2, Planner.DispatchHistory.Count);
+            var current = Assert.IsType<TaskDispatchRecord>(Planner.LastDispatch);
+            Assert.NotSame(previous, current);
+            Assert.Equal(Goal.AuthoritativeBrief.Version, current.BriefVersion);
+            Assert.Equal(Goal.Objective, current.BriefSnapshot);
         }
 
         public HumanInputRequest WaitForClarification(TaskSpec planner, string? question = null, string blockers = "none")
