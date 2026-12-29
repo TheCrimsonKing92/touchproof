@@ -9,11 +9,46 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection("IsolatedProcessSpawningShardD")]
-public sealed class WorkerBuildTreeOutputReuseTests
+public sealed class WorkerBuildTreeOutputReuseTests(WorkerBuildTreeOutputReuseTests.SharedPublishedBuildFixture shared)
+    : IClassFixture<WorkerBuildTreeOutputReuseTests.SharedPublishedBuildFixture>
 {
     private const string Project = WorkerBuildRequestFixture.Project;
     private const string OtherProject = WorkerBuildRequestFixture.OtherProject;
     private const string Solution = "fixture.sln";
+
+    public sealed class SharedPublishedBuildFixture : IAsyncLifetime
+    {
+        internal const string RequestKey = "publish";
+        internal WorkerBuildRequestFixture Fixture { get; private set; } = null!;
+        internal BuildReceipt Receipt { get; private set; } = null!;
+        internal IReadOnlyList<string> Launches { get; private set; } = [];
+
+        public async ValueTask InitializeAsync()
+        {
+            Fixture = CreateFixture();
+            var run = await RunWorkerBuildAsync(Fixture, RequestKey, deferPublication: false);
+            Assert.True(run.Response.Outcome == WorkerBuildOutcome.Success, run.Response.Diagnostic);
+            Receipt = run.Receipt;
+            Launches = run.Launches;
+            AssertPublication();
+        }
+
+        internal void AssertPublication()
+        {
+            Assert.Equal(3, Launches.Count);
+            Assert.Contains(Project, Launches);
+            Assert.Contains(OtherProject, Launches);
+            Assert.Equal(Solution, Path.GetFileName(Launches[^1]));
+            Assert.Equal("miss", Receipt.Cache);
+            Assert.Equal("published restore=not-found", Receipt.RefusalReason);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Fixture?.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
 
     [Fact]
     public async Task TwoTargetWorkerBuild_DeferredPublicationLaunchesOnlyRequestedProjects()
@@ -39,20 +74,19 @@ public sealed class WorkerBuildTreeOutputReuseTests
     }
 
     [Fact]
-    public async Task TwoTargetWorkerBuild_PublicationNotDeferredBuildsSolutionLastAndPublishes()
+    public void TwoTargetWorkerBuild_PublicationNotDeferredBuildsSolutionLastAndPublishes()
     {
-        using var fixture = CreateFixture();
-        await BuildWithWorkerAsync(fixture, "published", expectedLaunches: 3, expectedPublication: "published");
+        shared.AssertPublication();
 
-        var (manifest, _) = ReadManifest(fixture);
+        var (manifest, _) = ReadManifest(shared.Fixture);
         Assert.Contains(manifest.Keys, path => Path.GetFileName(path) == "Feature.dll");
         Assert.Contains(manifest.Keys, path => Path.GetFileName(path) == "Other.dll");
     }
 
     [Fact]
-    public async Task MinimalProjectDefinition_KeepsSdkFrameworkAndDefaultOutputLayout()
+    public void MinimalProjectDefinition_KeepsSdkFrameworkAndDefaultOutputLayout()
     {
-        using var fixture = CreateFixture();
+        var fixture = shared.Fixture;
         var root = fixture.RepositoryRoot;
         var forbiddenElements = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -73,11 +107,9 @@ public sealed class WorkerBuildTreeOutputReuseTests
         var properties = ReadDefinition("Directory.Build.props", WorkerBuildMinimalProjectDefinition.RepositoryPropertiesText);
         Assert.Equal("$(MSBuildThisFileDirectory)NuGet.Config", Assert.Single(properties.Descendants("RestoreConfigFile")).Value);
 
-        const string requestKey = "project-definition";
-        await BuildWithWorkerAsync(fixture, requestKey);
-
-        var invocation = Assert.Single(fixture.ReadJournaledInvocations(), item => item.RequestKey == requestKey);
-        // The journal covers the two requested projects. BuildWithWorkerAsync also checks the solution publication launch.
+        var invocation = Assert.Single(fixture.ReadJournaledInvocations(),
+            item => item.RequestKey == SharedPublishedBuildFixture.RequestKey);
+        // The journal covers the two requested projects. Shared initialization checks the solution launch.
         Assert.Equal(2, invocation.Observations.Count(item => item.Phase == WorkerBuildPhase.CompilerStarted));
         Assert.NotEmpty(invocation.Children ?? []);
         fixture.AssertCompilerImages(invocation);
@@ -137,11 +169,12 @@ public sealed class WorkerBuildTreeOutputReuseTests
     [InlineData(false)]
     public async Task CacheHit_RestoresWithoutCompilerUnderEitherDeferralSetting(bool deferPublication)
     {
-        using var fixture = CreateFixture();
-        var published = await BuildWithWorkerAsync(fixture, "publish");
+        var fixture = shared.Fixture;
+        var published = shared.Receipt;
         var (_, outputs) = ReadManifest(fixture);
 
-        var run = await RunWorkerBuildAsync(fixture, "restore", deferPublication);
+        var key = deferPublication ? "restore-deferred" : "restore-published";
+        var run = await RunWorkerBuildAsync(fixture, key, deferPublication);
 
         Assert.True(run.Response.Outcome == WorkerBuildOutcome.Success, run.Response.Diagnostic);
         Assert.Empty(run.Launches);
@@ -186,8 +219,8 @@ public sealed class WorkerBuildTreeOutputReuseTests
     [Fact]
     public async Task TwoTargetWorkerBuild_PreReviewRestoresManifestBytesWithoutLaunchingBuild()
     {
-        using var fixture = CreateFixture();
-        var worker = await BuildWithWorkerAsync(fixture, "publish");
+        var fixture = shared.Fixture;
+        var worker = shared.Receipt;
         var (manifest, outputs) = ReadManifest(fixture);
         Assert.Contains(manifest.Keys, path => Path.GetFileName(path) == "Feature.dll");
         Assert.Contains(manifest.Keys, path => Path.GetFileName(path) == "Other.dll");
