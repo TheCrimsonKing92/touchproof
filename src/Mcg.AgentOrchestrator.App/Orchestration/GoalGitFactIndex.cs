@@ -90,27 +90,15 @@ internal sealed class GoalGitFactIndex(
                 "for-each-ref", "--format=%(refname:short)", "--merged", "HEAD", GoalBranchRefPrefix);
         }
 
-        var coldFacts = coldFactReader?.Read(fullExecutionDirectory, integrationBranch);
+        var coldFacts = coldFactReader?.Read(fullExecutionDirectory, integrationBranch, objectReaderFactory);
         GoalGitFactIndex index;
         if (coldFacts is GoalGitColdFactReader.Result.Available facts)
         {
-            GoalBranchObjectReader? reader = null;
-            IReadOnlySet<string> merged = EmptySet();
+            IReadOnlySet<string> merged;
             var mergedSucceeded = true;
-            if (facts.HeadRef == $"refs/heads/{integrationBranch}" && facts.HeadCommit == facts.IntegrationTip)
-            {
-                reader = objectReaderFactory?.Invoke(fullExecutionDirectory) ?? new GoalBranchObjectReader(fullExecutionDirectory);
-                if (!GoalBranchMergedSetReader.TryRead(reader, facts.IntegrationTip, facts.GoalTips, out merged, facts.CommonDirectory))
-                {
-                    reader.Dispose();
-                    reader = null;
-                }
-                else if (facts.HeadRef.StartsWith(GoalBranchRefPrefix, StringComparison.Ordinal))
-                {
-                    merged = merged.Append(integrationBranch).ToHashSet(StringComparer.Ordinal);
-                }
-            }
-            if (reader is null)
+            if (facts.MergedFacts is GoalGitColdFactReader.MergedEvidence.Available evidence)
+                merged = evidence.Branches;
+            else
             {
                 var mergedResult = ReadMergedGoalBranches();
                 mergedSucceeded = mergedResult.ExitCode == 0;
@@ -119,10 +107,7 @@ internal sealed class GoalGitFactIndex(
             index = new GoalGitFactIndex(fullExecutionDirectory, true, facts.GoalTips,
                 merged,
                 facts.WorktreePaths.Select(NormalizePath).ToHashSet(StringComparer.OrdinalIgnoreCase), facts.IntegrationTip,
-                evidenceAvailable: mergedSucceeded, gitRunner, branchContentStateCache, objectReaderFactory)
-            {
-                ObjectReader = reader
-            };
+                evidenceAvailable: mergedSucceeded, gitRunner, branchContentStateCache, objectReaderFactory);
         }
         else
         {
