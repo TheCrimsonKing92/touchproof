@@ -29,7 +29,7 @@ public sealed partial class AgentOrchestratorKernel
 
     public void SetEventWriter(IGoalLifecycleEventWriter writer)
     {
-        _eventWriter = GoalTimelineImport.Bind(_goals.Values, _eventWriter, writer);
+        _eventWriter = writer ?? NullGoalLifecycleEventWriter.Instance;
     }
 
     public void SetCandidatePatchEquivalence(ICandidatePatchEquivalence? equivalence)
@@ -122,7 +122,7 @@ public sealed partial class AgentOrchestratorKernel
 
     public void ReplaceGoalWithSnapshot(GoalSnapshot snapshot)
     {
-        var goal = GoalTimelineImport.Restore(snapshot, _goals);
+        var goal = Goal.FromSnapshot(snapshot);
         _goals[goal.Id] = goal;
         _knownDependencyGoalStatuses[goal.Id] = goal.Status.ToString();
     }

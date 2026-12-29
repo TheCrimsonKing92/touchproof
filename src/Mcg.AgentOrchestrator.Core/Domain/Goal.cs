@@ -1635,21 +1635,6 @@ public sealed class Goal
         return true;
     }
 
-    // A snapshot transferred to a new kernel can include history from before
-    // lifecycle observation began. An ordinary save of this live goal still owns
-    // its entire pending batch, even when a writer is attached late.
-    private ProgressEvent? _lastUnobservedEntry;
-    internal int ImportedTimelineCount { get; set; }
-
-    internal void CaptureTimelineImportBoundary()
-    {
-        lock (_timelineLock)
-        {
-            if (_pendingTimeline.Count > 0 && _pendingTimeline.Count == TimelineCount)
-                _lastUnobservedEntry ??= _pendingTimeline[^1];
-        }
-    }
-
     internal GoalSnapshot ToSnapshot(bool includeDeferredRows = true)
     {
         if (IsMetadataOnly)
@@ -1741,10 +1726,6 @@ public sealed class Goal
             DeliveredForReview: DeliveredForReview, Repositories: Repositories)
         {
             TickRowVersion = includeDeferredRows ? null : _tickRowVersion,
-            ImportedTimelineCount = ImportedTimelineCount,
-            TimelineImportBoundary = _lastUnobservedEntry is { } boundary && captured.Count == pending.Count
-                ? pending.IndexOf(boundary, 0, pending.Count, ReferenceEqualityComparer.Instance) + 1
-                : ImportedTimelineCount,
             CapturedPendingTimeline = pending,
             AcknowledgeTimeline = pending.Count == 0 ? null : () => AcknowledgeTimeline(pending),
             DeferredTimeline = includeDeferredRows ? null : _deferredTimeline

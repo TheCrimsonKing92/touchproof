@@ -55,38 +55,12 @@ public sealed record GoalSnapshot(
     GoalRepositoryDeclaration? Repositories = null)
 {
     [JsonIgnore] internal long? TickRowVersion { get; init; }
-    [JsonIgnore] internal int TimelineImportBoundary { get; init; }
-    [JsonIgnore] internal int ImportedTimelineCount { get; init; }
     // An empty batch still identifies a live rollback point. Stored snapshots omit it.
     [JsonIgnore] internal IReadOnlyList<ProgressEvent>? CapturedPendingTimeline { get; init; }
     [JsonIgnore] internal Action? AcknowledgeTimeline { get; init; }
     [JsonIgnore] internal Action<Action>? RegisterCommittedProjection { get; init; }
     [JsonIgnore] internal Action<string, Exception>? TimelineDeliveryFailed { get; init; }
     [JsonIgnore] internal DeferredGoalTimeline? DeferredTimeline { get; init; }
-}
-
-internal static class GoalTimelineImport
-{
-    internal static IGoalLifecycleEventWriter Bind(IEnumerable<Goal> goals,
-        IGoalLifecycleEventWriter previous, IGoalLifecycleEventWriter? writer)
-    {
-        writer ??= NullGoalLifecycleEventWriter.Instance;
-        if (previous == NullGoalLifecycleEventWriter.Instance && writer != previous)
-        {
-            foreach (var goal in goals)
-                goal.CaptureTimelineImportBoundary();
-        }
-        return writer;
-    }
-
-    internal static Goal Restore(GoalSnapshot snapshot, IReadOnlyDictionary<GoalId, Goal> goals)
-    {
-        var goal = Goal.FromSnapshot(snapshot);
-        goal.ImportedTimelineCount = goals.ContainsKey(goal.Id)
-            ? snapshot.ImportedTimelineCount
-            : snapshot.TimelineImportBoundary;
-        return goal;
-    }
 }
 
 internal sealed record DeferredGoalTimeline(

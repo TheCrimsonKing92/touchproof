@@ -7,6 +7,25 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class GoalLifecycleEventCursorAllocationTests
 {
     [Fact]
+    public async Task FirstSavePublishesBothSidesOfWriterAttachmentAfterSnapshotTransfer()
+    {
+        using var fixture = new GoalTaskHistoryTestFixture();
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Transfer pending history.");
+        kernel.RecordGoalPolicyDecision(goal.Id, "before attachment");
+        var writer = GoalTimelineUnitWriteTestSupport.Writer(fixture);
+        kernel.SetEventWriter(writer);
+        kernel.RecordGoalPolicyDecision(goal.Id, "after attachment");
+
+        var destination = new AgentOrchestratorKernel();
+        destination.ReplaceGoalWithSnapshot(kernel.ExportGoalSnapshot(goal.Id));
+        await fixture.Repository.SaveAsync(destination);
+        var stored = (await fixture.Repository.LoadAsync()).GetGoal(goal.Id);
+        var logged = GoalTimelineUnitWriteTestSupport.Read(writer, goal.Id);
+        Assert.Equal(stored.Timeline.Select(StateLogEntry.FromProgressEvent), logged.Select(line => line.Entry));
+    }
+
+    [Fact]
     public async Task IndependentWritersShareTheDurableTail()
     {
         using var fixture = new GoalTaskHistoryTestFixture();
