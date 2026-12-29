@@ -193,8 +193,90 @@ public sealed class GoalGitColdFactReaderTests
         Assert.Equal(tip, facts.GoalTips["goal/alias"]);
     }
 
+    [Theory]
+    [InlineData("loose")]
+    [InlineData("packed-refs")]
+    [InlineData("packed-objects")]
+    [InlineData("linked")]
+    [InlineData("detached")]
+    public void Read_MergedBranchesMatchGit(string layout)
+    {
+        using var repo = new Repository();
+        repo.Git("branch", "goal/landed");
+        repo.Git("commit", "--allow-empty", "-m", "Advance main");
+        repo.Git("branch", "goal/equal");
+        repo.Git("checkout", "-b", "goal/ahead");
+        repo.Git("commit", "--allow-empty", "-m", "Ahead");
+        repo.Git("checkout", "main");
+        var root = repo.Root;
+        if (layout == "packed-refs") repo.Git("pack-refs", "--all");
+        if (layout == "packed-objects")
+        {
+            repo.Git("repack", "-a", "-d");
+            repo.Git("prune-packed");
+            var head = repo.Git("rev-parse", "HEAD").Trim();
+            Assert.False(File.Exists(repo.Metadata(Path.Combine("objects", head[..2], head[2..]))));
+        }
+        if (layout is "linked" or "detached") repo.Git("checkout", "--detach");
+        if (layout == "linked")
+        {
+            root = Path.Combine(repo.Parent, "attached");
+            repo.Git("worktree", "add", root, "main");
+        }
+
+        using var git = GoalGitFactIndex.Build(root, "main", RunGit);
+        var expected = git.Snapshot.MergedGoalBranches;
+        Assert.Equal(new[] { "goal/equal", "goal/landed" }, expected.Order(StringComparer.Ordinal).ToArray());
+        var reader = new GoalGitColdFactReader(maxCommitVisits: 3);
+        var facts = Assert.IsType<GoalGitColdFactReader.Result.Available>(reader.Read(root, "main"));
+        if (layout == "detached")
+        {
+            Assert.IsType<GoalGitColdFactReader.MergedEvidence.Unavailable>(facts.MergedFacts);
+            using var fallback = GoalGitFactIndex.Build(root, "main", RunGit, coldFactReader: reader);
+            Assert.Equal(1, fallback.MergedSetFallbackCount);
+            AssertSameFacts(git.Snapshot, fallback.Snapshot);
+        }
+        else
+        {
+            var merged = Assert.IsType<GoalGitColdFactReader.MergedEvidence.Available>(facts.MergedFacts);
+            Assert.True(expected.SetEquals(merged.Branches));
+        }
+    }
+
+    [Theory]
+    [InlineData("limit")]
+    [InlineData("missing")]
+    public void Read_IncompleteWalkFallsBackOnce(string fault)
+    {
+        using var repo = new Repository();
+        repo.Git("branch", "goal/old");
+        repo.Git("commit", "--allow-empty", "-m", "Advance main");
+        repo.Git("branch", "goal/current");
+        var ancestor = repo.Git("rev-parse", "goal/old").Trim();
+        GoalBranchObjectReader MissingAncestor(string root)
+        {
+            var objects = new MergeTrainGitObjectReader(repo.Metadata(""));
+            return new GoalBranchObjectReader(root, (id, type) =>
+                id == ancestor ? throw new FileNotFoundException(id) : objects.Read(id, type));
+        }
+
+        Func<string, GoalBranchObjectReader>? factory = fault == "missing" ? MissingAncestor : null;
+        var reader = new GoalGitColdFactReader(maxCommitVisits: fault == "limit" ? 1 : 2);
+        var facts = Assert.IsType<GoalGitColdFactReader.Result.Available>(reader.Read(repo.Root, "main", factory));
+        Assert.IsType<GoalGitColdFactReader.MergedEvidence.Unavailable>(facts.MergedFacts);
+        using var git = GoalGitFactIndex.Build(repo.Root, "main", RunGit);
+        var calls = new List<string>();
+        using var fallback = GoalGitFactIndex.Build(repo.Root, "main", (directory, args) =>
+        {
+            calls.Add(string.Join(' ', args));
+            return RunGit(directory, args);
+        }, objectReaderFactory: factory, coldFactReader: reader);
+        Assert.Equal(MergedQuery, Assert.Single(calls));
+        AssertSameFacts(git.Snapshot, fallback.Snapshot);
+    }
+
     [Fact]
-    public void Build_AvailableColdReader_LaunchesOnlyMergedQuery()
+    public void Build_AvailableColdReader_SkipsGitQueries()
     {
         using var repo = new Repository();
         repo.Git("branch", "goal/topic");

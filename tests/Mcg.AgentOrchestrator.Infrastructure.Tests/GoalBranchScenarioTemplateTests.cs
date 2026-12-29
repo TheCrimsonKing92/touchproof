@@ -187,6 +187,32 @@ public sealed class GoalBranchScenarioTemplateTests(ITestOutputHelper output) : 
         finally { DeleteDirectory(root); }
     }
 
+    [Fact]
+    public void TryMaterialize_WarmCopyHasCleanIndexesAndSkipsWindowsRefresh()
+    {
+        GoalBranchScenarioTemplate.TemplateDirectory(Kind.GoalWorktreeDefault, Feature, Content, Message);
+        var root = CreateSeededRepository();
+        try
+        {
+            string? worktree;
+            using (var launches = new Launches())
+            using (var probes = InfrastructureTestSupport.CountGitProbeLaunches())
+            {
+                worktree = GoalBranchScenarioTemplate.TryMaterialize(root, Kind.GoalWorktreeDefault,
+                    GoalId.New(), Feature, Content, Message);
+                Assert.NotNull(worktree);
+                if (OperatingSystem.IsWindows())
+                {
+                    Assert.Equal(0, launches.Count);
+                    Assert.Equal(0, probes.Count);
+                }
+            }
+            Assert.Empty(RunGitOutput(worktree, "status", "--porcelain").Trim());
+            Assert.Empty(RunGitOutput(root, "status", "--porcelain").Trim());
+        }
+        finally { DeleteDirectory(root); }
+    }
+
     private void AssertLaunchSaving(Kind kind, string path, string content, string message, bool useCommitHelper = false)
     {
         GoalBranchScenarioTemplate.TemplateDirectory(kind, path, content, message);
@@ -221,10 +247,10 @@ public sealed class GoalBranchScenarioTemplateTests(ITestOutputHelper output) : 
                 handProbes = probes.Count;
             }
             output.WriteLine($"{kind} {path}: copy={copied} (probes={copyProbes}), hand-built={handmade} (probes={handProbes}), saved={handmade - copied}");
-            Assert.InRange(copied, 1, 2);
+            Assert.InRange(copied, OperatingSystem.IsWindows() ? 0 : 1, 2);
             Assert.True(handmade > 2, $"Hand-built setup must exceed the copy bound: {handmade}");
             Assert.True(handmade > copied);
-            Assert.InRange(copyProbes, 1, copied);
+            Assert.InRange(copyProbes, OperatingSystem.IsWindows() ? 0 : 1, copied);
             Assert.InRange(handProbes, 1, handmade);
         }
         finally { foreach (var root in roots) DeleteDirectory(root); }
