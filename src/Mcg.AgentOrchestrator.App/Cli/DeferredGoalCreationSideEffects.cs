@@ -334,6 +334,10 @@ internal static class GoalCreationLifecycleEffectDelivery
         GoalLifecycleEventWriter writer)
     {
         var goalId = new GoalId(effect.GoalId);
+        // Keep the original entry in the receipt. Only the goal save publishes
+        // timeline records, even when an interrupted creation resumes.
+        if (effect.Kind == GoalCreationLifecycleEffectKind.TimelineEvent)
+            return;
         writer.AppendIdempotent(goalId, effect.DeliveryId, target => effect.Deliver(target, goalId));
     }
 
@@ -344,9 +348,6 @@ internal static class GoalCreationLifecycleEffectDelivery
     {
         switch (effect.Kind)
         {
-            case GoalCreationLifecycleEffectKind.TimelineEvent:
-                // A legacy effect already has its stored timeline row.
-                break;
             case GoalCreationLifecycleEffectKind.GoalCreated:
                 writer.AppendGoalCreated(goalId, GoalCreationSideEffectDelivery.DeserializePayload<TextPayload>(effect.PayloadJson).Value);
                 break;
@@ -482,7 +483,7 @@ internal sealed class DeferredGoalLifecycleEventWriter : IGoalLifecycleEventWrit
         GoalCreationLifecycleEffectKind kind,
         GoalId goalId,
         object payload,
-        Action<IGoalLifecycleEventWriter> directAppend)
+        Action<IGoalLifecycleEventWriter>? directAppend)
     {
         IGoalLifecycleEventWriter? writer;
         lock (_gate)
@@ -500,8 +501,11 @@ internal sealed class DeferredGoalLifecycleEventWriter : IGoalLifecycleEventWrit
             }
         }
 
-        directAppend(writer);
+        directAppend?.Invoke(writer);
     }
+
+    public void AppendTimelineEvent(ProgressEvent progressEvent) =>
+        Append(GoalCreationLifecycleEffectKind.TimelineEvent, progressEvent.GoalId, progressEvent, null);
 
     public void AppendGoalStatusTransition(GoalId goalId, GoalStatus from, GoalStatus to, string site) =>
         Append(GoalCreationLifecycleEffectKind.GoalStatusTransition, goalId, new GoalCreationLifecycleEffectDelivery.StatusTransitionPayload(from, to, site), writer => writer.AppendGoalStatusTransition(goalId, from, to, site));

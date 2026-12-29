@@ -58,7 +58,10 @@ internal sealed class GoalTimelineStore(JsonSerializerOptions options)
         using var read = connection.CreateCommand();
         read.CommandText = "SELECT snapshot_json FROM goals WHERE id = $id";
         read.Parameters.AddWithValue("$id", goal.Id);
-        if (await read.ExecuteScalarAsync(token) is not string text) return (goal, goal.Timeline);
+        if (await read.ExecuteScalarAsync(token) is not string text)
+            return (goal, goal.ImportedTimelineCount == 0
+                ? goal.Timeline
+                : goal.Timeline.Skip(goal.ImportedTimelineCount).ToArray());
         using var document = JsonDocument.Parse(text);
         // A replacement of equal or shorter length has no appended suffix.
         // Let the writer prove or repair the layout without hydrating damaged rows.
