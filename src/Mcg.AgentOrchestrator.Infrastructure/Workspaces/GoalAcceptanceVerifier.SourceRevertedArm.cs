@@ -40,9 +40,10 @@ public sealed partial class GoalAcceptanceVerifier
         var candidate = evidence.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);
         FocusedEvidenceExecution.EmitFocusedEvidenceArmStarted(FindingEvidenceArm.SourceReverted, candidate.Sha);
         var reverted = candidate.Disposition == FindingEvidenceArmDisposition.Green
-            ? await RunSourceRevertedFocusedEvidenceArmAsync(worktreePath, candidate.Sha,
+            ? await SourceArmCustodyTransitions.RunAsync(worktreePath, candidate.Sha, SourceRevertedContinuation,
+                custody => RunSourceRevertedFocusedEvidenceArmAsync(custody, worktreePath, candidate.Sha,
                 mergeBase ?? ResolveFocusedEvidenceMergeBase(worktreePath, executionOwner.IntegrationBranch), goalId, checks, coverage,
-                stableSlotIndex, stableSlotLease, executionOwner, revertPaths, mutation, declaredPaths).ConfigureAwait(false)
+                stableSlotIndex, stableSlotLease, executionOwner, revertPaths, mutation, declaredPaths)).ConfigureAwait(false)
             : InconclusiveSourceReverted(candidate.Sha,
                 $"Candidate arm is {candidate.Disposition}; source-reverted arm not run");
         FocusedEvidenceExecution.EmitFocusedEvidenceArmResolved(reverted);
@@ -70,17 +71,15 @@ public sealed partial class GoalAcceptanceVerifier
     }
 
     private async Task<FocusedEvidenceArmRunResult> RunSourceRevertedFocusedEvidenceArmAsync(
-        string candidatePath, string candidateSha, string? mergeBase, GoalId? goalId,
+        SourceArmCustodyTransitions.Custody custody, string candidatePath, string candidateSha, string? mergeBase, GoalId? goalId,
         IReadOnlyList<AcceptanceManifestCheck> checks, FocusedEvidenceCoverage coverage,
         int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
         IAcceptanceRunExecutionContext executionOwner, IReadOnlyList<string>? revertPaths, FindingEvidenceMutation? mutation, IReadOnlyList<string>? declaredPaths)
     {
-        string? revertedPath = null;
         var root = OrchestratorTempRoot.GetPurposeDirectory(AcceptanceTempRootNames.FocusedEvidenceBaselinesRootDirectoryName);
         DotnetBuildEnvironment? environment = null;
         GoalId? environmentId = null;
         List<string>? restoredPaths = null, droppedPaths = null;
-        if (SourceRevertedContinuation is { } continuation) continuation.RestorationVerified = false;
         try
         {
             if (string.IsNullOrWhiteSpace(mergeBase))
@@ -130,16 +129,20 @@ public sealed partial class GoalAcceptanceVerifier
             }
             if (mutation is null && restore.Count + added.Count == 0)
                 return InconclusiveSourceReverted(candidateSha, "no candidate-changed src/ paths were reverted");
+            custody.CheckCandidate(true);
             Directory.CreateDirectory(root);
             var prefix = goalId?.Value ?? "operator";
-            revertedPath = Path.Combine(root, $"{prefix[..Math.Min(8, prefix.Length)]}-src-{Guid.NewGuid():N}");
-            var add = GitCli.Run(candidatePath, "worktree", "add", "--detach", revertedPath, candidateSha);
-            if (!add.Succeeded)
+            var revertedPath = Path.Combine(root, $"{prefix[..Math.Min(8, prefix.Length)]}-src-{Guid.NewGuid():N}");
+            var add = custody.Provision(candidatePath, revertedPath);
+            if (!add.Succeeded || add.DrainTimedOut)
                 return InconclusiveSourceReverted(candidateSha, $"source-reverted worktree creation failed: {TrimForReceipt(add.Error)}");
             restoredPaths = [];
             droppedPaths = [];
             if (TryLabelFocusedEvidenceBaselineWorktree(revertedPath) is { } integrityFailure)
                 return NegativeControlRevertPaths.WithSourceRevertedPathReceipt(InconclusiveSourceReverted(candidateSha, integrityFailure), restoredPaths, droppedPaths);
+            if (!custody.Fence(revertedPath))
+                return NegativeControlRevertPaths.WithSourceRevertedPathReceipt(InconclusiveSourceReverted(candidateSha,
+                    "source-arm fence refused"), restoredPaths, droppedPaths);
             if (mutation is not null) AcceptanceSourceMutation.Apply(revertedPath, mutation);
             if (restore.Count > 0)
             {
@@ -165,10 +168,12 @@ public sealed partial class GoalAcceptanceVerifier
                 File.Delete(target);
                 droppedPaths.Add(path);
             }
+            custody.Mutate(true);
             environmentId = GoalId.New();
             environment = DotnetBuildEnvironmentManager.CreateAttempt(environmentId,
                 $"focused-evidence-source-reverted-{candidateSha[..Math.Min(8, candidateSha.Length)]}", storageRoot: _storageRoot);
             // Tests remain at the candidate, including new selections. Never partition them as baseline-only.
+            custody.Start();
             var arm = await RunFocusedEvidenceArmAsync(FindingEvidenceArm.SourceReverted, candidateSha,
                 revertedPath, null, checks, coverage, stableSlotIndex, stableSlotLease, environment,
                 executionOwner.CancellationToken, executionOwner: executionOwner).ConfigureAwait(false);
@@ -182,13 +187,6 @@ public sealed partial class GoalAcceptanceVerifier
         }
         finally
         {
-            if (revertedPath is not null)
-            {
-                var removed = GitCli.Run(candidatePath, "worktree", "remove", "--force", revertedPath);
-                FocusedEvidenceExecution.TryDeleteFocusedEvidenceBaselineDirectory(root, revertedPath);
-                if (SourceRevertedContinuation is { } handoff)
-                    handoff.RestorationVerified = removed.Succeeded && !removed.DrainTimedOut && !Directory.Exists(revertedPath);
-            }
             if (environment is not null)
                 DotnetBuildEnvironmentManager.TryCleanupSuccessfulRun(environment, _storageRoot);
             if (environmentId is not null)
