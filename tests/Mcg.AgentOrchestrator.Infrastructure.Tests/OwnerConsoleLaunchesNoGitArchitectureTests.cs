@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 // Parallel-safe: immutable assembly index and read-only source inspection.
+[LiveTreeStructural]
 public sealed class OwnerConsoleLaunchesNoGitArchitectureTests
 {
     private const string ConsoleNamespace = "Mcg.AgentOrchestrator.App.OwnerConsole";

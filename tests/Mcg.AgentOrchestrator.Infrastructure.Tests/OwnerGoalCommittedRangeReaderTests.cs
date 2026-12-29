@@ -199,10 +199,18 @@ public sealed class OwnerGoalCommittedRangeReaderTests
         Assert.True(expected.Preview!.Changes.Total >= 2);
         Assert.Contains(landed ? prior : first, expected.Changed.Source, StringComparison.Ordinal);
         Assert.Contains(candidate, expected.Changed.Source, StringComparison.Ordinal);
+        // Exercise both observers before opening the cold query window.
         using (var control = InProcessGitFunnel.Observe())
         {
-            GoalChangesReader.ReadCommittedRange(root, basis, candidate);
+            repo.Git("status", "--porcelain");
             Assert.NotEmpty(control.Served.Concat(control.Launched));
+        }
+        // The legacy reader invokes GitCli directly, outside the fixture funnel.
+        using (var control = new GitLaunches())
+        {
+            var original = GoalChangesReader.ReadCommittedRange(root, basis, candidate);
+            Assert.True(original.Available, original.Reason);
+            Assert.Equal("diff", Assert.Single(control.Commands));
         }
         using var launches = new GitLaunches();
         using var funnel = InProcessGitFunnel.Observe();
