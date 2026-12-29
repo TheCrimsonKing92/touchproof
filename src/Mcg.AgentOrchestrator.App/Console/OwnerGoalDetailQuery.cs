@@ -152,7 +152,7 @@ internal sealed class OwnerGoalDetailQuery(IOrchestratorStateQueries state, IGoa
         detail.WithGate(observed) with { Evidence = evidence?.Read(detail.Goal.Id.Value, observed) };
 }
 
-// Section readers render partial results on failure. Track completion for this load alone.
+// Section readers can return incomplete results on failure. Track completion for this load alone.
 internal sealed class OwnerGoalSummaryReads
 {
     internal bool Complete { get; set; } = true;
