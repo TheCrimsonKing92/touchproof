@@ -34,6 +34,7 @@ internal sealed class GoalGitFactIndex(
     internal GoalBranchObjectReader? ObjectReader { get; private set; }
     internal int TreeContentFallbackCount { get; private set; }
     internal int PatchEquivalenceFallbackCount { get; private set; }
+    internal int MergedSetFallbackCount { get; private set; }
 
     public void Dispose()
     {
@@ -81,19 +82,47 @@ internal sealed class GoalGitFactIndex(
             return FromSnapshot(snapshot, fullExecutionDirectory, gitRunner, branchContentStateCache, objectReaderFactory);
         }
 
-        GitCli.GitResult ReadMergedGoalBranches() => RunGit(gitRunner, fullExecutionDirectory,
-            "for-each-ref", "--format=%(refname:short)", "--merged", "HEAD", GoalBranchRefPrefix);
+        var fallbackCount = 0;
+        GitCli.GitResult ReadMergedGoalBranches()
+        {
+            fallbackCount++;
+            return RunGit(gitRunner, fullExecutionDirectory,
+                "for-each-ref", "--format=%(refname:short)", "--merged", "HEAD", GoalBranchRefPrefix);
+        }
 
         var coldFacts = coldFactReader?.Read(fullExecutionDirectory, integrationBranch);
         GoalGitFactIndex index;
         if (coldFacts is GoalGitColdFactReader.Result.Available facts)
         {
-            var mergedResult = ReadMergedGoalBranches();
-            var mergedSucceeded = mergedResult.ExitCode == 0;
+            GoalBranchObjectReader? reader = null;
+            IReadOnlySet<string> merged = EmptySet();
+            var mergedSucceeded = true;
+            if (facts.HeadRef == $"refs/heads/{integrationBranch}" && facts.HeadCommit == facts.IntegrationTip)
+            {
+                reader = objectReaderFactory?.Invoke(fullExecutionDirectory) ?? new GoalBranchObjectReader(fullExecutionDirectory);
+                if (!GoalBranchMergedSetReader.TryRead(reader, facts.IntegrationTip, facts.GoalTips, out merged, facts.CommonDirectory))
+                {
+                    reader.Dispose();
+                    reader = null;
+                }
+                else if (facts.HeadRef.StartsWith(GoalBranchRefPrefix, StringComparison.Ordinal))
+                {
+                    merged = merged.Append(integrationBranch).ToHashSet(StringComparer.Ordinal);
+                }
+            }
+            if (reader is null)
+            {
+                var mergedResult = ReadMergedGoalBranches();
+                mergedSucceeded = mergedResult.ExitCode == 0;
+                merged = mergedSucceeded ? ParseLines(mergedResult.Output) : EmptySet();
+            }
             index = new GoalGitFactIndex(fullExecutionDirectory, true, facts.GoalTips,
-                mergedSucceeded ? ParseLines(mergedResult.Output) : EmptySet(),
+                merged,
                 facts.WorktreePaths.Select(NormalizePath).ToHashSet(StringComparer.OrdinalIgnoreCase), facts.IntegrationTip,
-                evidenceAvailable: mergedSucceeded, gitRunner, branchContentStateCache, objectReaderFactory);
+                evidenceAvailable: mergedSucceeded, gitRunner, branchContentStateCache, objectReaderFactory)
+            {
+                ObjectReader = reader
+            };
         }
         else
         {
@@ -126,6 +155,7 @@ internal sealed class GoalGitFactIndex(
                 branchContentStateCache,
                 objectReaderFactory);
         }
+        index.MergedSetFallbackCount = fallbackCount;
         if (snapshotCache is not null && fingerprint is not null)
         {
             snapshotCache.Store(fullExecutionDirectory, integrationBranch, fingerprint, index.Snapshot);
