@@ -29,7 +29,7 @@ internal static class ReviewerPassingFindingEvidenceRouter
     {
         observation = FailedGoalFindingObservation.None;
         if (task.RequiredRole != AgentRole.Reviewer) return false;
-        var candidate = driver._getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var candidate = driver.GetPreReviewCandidateSha(goal)?.Trim();
         if (!ConductorGitRevisionReader.IsValid(candidate)) return false;
         var settings = driver._getFindingEvidenceEngineSettings(goal);
         return TryDecide(goal, task, goal.Tasks.TakeWhile(item => item.Id != task.Id)
