@@ -7,16 +7,54 @@ internal static class LinearCommitPairReader
 {
     private const int MaximumCommitBytes = 1_048_576;
 
-    // The caller has checked the repository's object format and excluded history overrides.
-    // In an intact repository the parent exists, even if packed. This proof reads only the candidate.
-    internal static bool IsSingleParentEdge(string commonDirectory, string baseline, string candidate) =>
-        TryReadParents(commonDirectory, candidate, out var parents) && parents is [var parent] && parent == baseline;
+    internal const int MaximumLinearCommits = 16;
+
+    // The memo excludes history overrides. Keep the walk within the object store's SHA-1 format.
+    internal static bool TryProveLinearRange(string commonDirectory, string baseline, string candidate, out int commitCount)
+    {
+        commitCount = 0;
+        if (baseline.Length != 40 || candidate.Length != 40 ||
+            !baseline.All(IsLowerHex) || !candidate.All(IsLowerHex)) return false;
+
+        GitObjectStoreReader? reader = null;
+        var current = candidate;
+        var count = 0;
+        try
+        {
+            while (current != baseline)
+            {
+                if (count == MaximumLinearCommits || !TryReadCommit(current, out var parents) ||
+                    parents is not [var parent]) return false;
+                current = parent;
+                count++;
+            }
+
+            // Even an empty range requires a readable baseline, which may be a root or merge.
+            if (!TryReadCommit(baseline, out _)) return false;
+            commitCount = count;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+            ArgumentException or NotSupportedException or System.Security.SecurityException or OverflowException)
+        {
+            return false;
+        }
+
+        bool TryReadCommit(string id, out ImmutableArray<string> parents)
+        {
+            if (TryReadParents(commonDirectory, id, out parents)) return true;
+            reader ??= new GitObjectStoreReader(commonDirectory);
+            return TryParseCommitHeaders(reader.ReadCommit(id), id.Length, out parents);
+        }
+    }
+
+    private static bool IsLowerHex(char character) => character is >= '0' and <= '9' or >= 'a' and <= 'f';
 
     internal static bool TryReadParents(string commonDirectory, string candidate, out ImmutableArray<string> parents)
     {
         parents = [];
         var idLength = candidate.Length;
-        if (idLength is not (40 or 64) || !candidate.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f'))
+        if (idLength is not (40 or 64) || !candidate.All(IsLowerHex))
             return false;
 
         byte[] contents;
@@ -33,7 +71,12 @@ internal static class LinearCommitPairReader
             return false;
         }
 
-        ReadOnlySpan<byte> headers = contents;
+        return TryParseCommitHeaders(contents, idLength, out parents);
+    }
+
+    private static bool TryParseCommitHeaders(ReadOnlySpan<byte> headers, int idLength, out ImmutableArray<string> parents)
+    {
+        parents = [];
         if (!TryReadIdLine(ref headers, "tree "u8, idLength, out _)) return false;
         var parsed = ImmutableArray.CreateBuilder<string>();
         while (headers.StartsWith("parent "u8))
