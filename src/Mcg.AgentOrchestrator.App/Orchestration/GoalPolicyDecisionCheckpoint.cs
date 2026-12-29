@@ -23,7 +23,38 @@ internal static class GoalPolicyDecisionCheckpoint
         bool HasPending(GoalId id) => kernel.RefreshState.TerminalWrites.ContainsKey(id) ||
             kernel.Goals.Any(goal => goal.Id == id && goal.PendingTimeline.Count > 0);
 
-        var outcomes = checkpointGoalTick(kernel, goalIds);
+        // A rejected snapshot loses its mutations on rebase. This checkpoint still owns
+        // the decisions it observed, including those on goals evicted by the save callback.
+        var pending = (decisions ?? kernel.Goals.Where(goal => goalIds.Contains(goal.Id))
+                .SelectMany(goal => goal.PendingTimeline)
+                .Where(entry => entry.Kind == ProgressKind.GoalPolicyDecision).ToArray())
+            .GroupBy(entry => entry.GoalId).ToDictionary(group => group.Key, group => group.ToArray());
+
+        IReadOnlyList<GoalSnapshotCheckpointResult> Save(IReadOnlyCollection<GoalId> ids)
+        {
+            var results = checkpointGoalTick(kernel, ids);
+            foreach (var result in results)
+            {
+                if (!result.IsDurable || result.SaveResult is not
+                    { Disposition: GoalSnapshotSaveDisposition.Skipped, PersistedSnapshot: { } stored })
+                    continue;
+
+                var id = new GoalId(result.GoalId);
+                if (!pending.TryGetValue(id, out var entries)) continue;
+
+                var tracked = kernel.Goals.FirstOrDefault(goal => goal.Id == id);
+                var current = tracked ?? Goal.FromSnapshot(stored with { CapturedPendingTimeline = [] });
+                var known = current.Timeline.Select(StateLogEntry.FromProgressEvent).ToHashSet();
+                foreach (var entry in entries)
+                    if (known.Add(StateLogEntry.FromProgressEvent(entry)))
+                        current.Append(entry);
+                if (tracked is null)
+                    kernel.RefreshState.TryStageEviction(stored, current);
+            }
+            return results;
+        }
+
+        var outcomes = Save(goalIds);
         var durable = applyOutcomes(outcomes, goalIds);
         var retry = outcomes.Where(outcome => outcome.IsDurable &&
                 outcome.SaveResult?.Disposition == GoalSnapshotSaveDisposition.Skipped)
@@ -31,10 +62,10 @@ internal static class GoalPolicyDecisionCheckpoint
             .Where(HasPending).ToArray();
         if (retry.Length == 0) return durable.Count == goalIds.Count;
 
-        var retried = applyOutcomes(checkpointGoalTick(kernel, retry), retry);
-        var pending = retry.Where(HasPending).ToArray();
-        foreach (var id in pending)
+        var retried = applyOutcomes(Save(retry), retry);
+        var remaining = retry.Where(HasPending).ToArray();
+        foreach (var id in remaining)
             emitProgress($"Goal {id.Value} still has pending timeline entries after checkpoint retry.");
-        return durable.Count == goalIds.Count && retried.Count == retry.Length && pending.Length == 0;
+        return durable.Count == goalIds.Count && retried.Count == retry.Length && remaining.Length == 0;
     }
 }
