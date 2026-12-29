@@ -28,7 +28,7 @@ internal sealed class OwnerGoalChangeSummaryQuery(
             return (await SqliteOrchestratorStateRepository.ReadEpicMetadataAsync(session.Connection,
                 [id], false, token)).SingleOrDefault()?.PromotionFact;
         },
-        (basis, candidate, token) => Task.Run(() => GoalChangesReader.ReadCommittedRange(
+        (basis, candidate, token) => Task.Run(() => OwnerGoalCommittedRangeReader.ReadCommittedRange(
             workspace.RootDirectory, basis, candidate), token),
         acceptance: (id, candidate, landed, token) => Task.Run(async () =>
         {
@@ -37,17 +37,17 @@ internal sealed class OwnerGoalChangeSummaryQuery(
             var main = landed?.CandidateRevision == candidate ? landed.PriorMainRevision : null;
             if (main is null)
             {
-                var result = GitCli.Run(workspace.ExecutionDirectory, "rev-parse", "--verify",
-                    $"refs/heads/{workspace.IntegrationBranch}");
-                if (!result.Succeeded) throw new IOException("Integration revision unavailable.");
-                main = result.Output.Trim();
+                if (!GitRefFileResolver.TryResolve(workspace.ExecutionDirectory,
+                    $"refs/heads/{workspace.IntegrationBranch}", out var resolved))
+                    throw new IOException("Integration revision unavailable.");
+                main = resolved;
             }
             token.ThrowIfCancellationRequested();
             if (!FullRevision(main)) throw new InvalidDataException("Integration revision unavailable.");
             return new OwnerGoalAcceptanceEvidence(main, await GoalOperationJournal.ReadNewestAcceptanceOutcomeAsync(
                 workspace.RunEventStorePath, id, candidate, main, token));
         }, token),
-        mergeBase: (candidate, token) => Task.Run(() => GoalChangesReader.ReadMergeBase(
+        mergeBase: (candidate, token) => Task.Run(() => OwnerGoalCommittedRangeReader.ReadMergeBase(
             workspace.RootDirectory, workspace.IntegrationBranch, candidate), token));
 
     internal async Task<OwnerGoalChangeSummary> LoadAsync(Goal goal, CancellationToken token)
