@@ -34,6 +34,13 @@ public sealed class PreReviewCandidateShaAccessorTests
         Assert.Equal(0, fixture.PlannerCalls);
         Assert.Empty(fixture.Operations);
 
+        if (state == "unborn")
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => driver.GetPreReviewEvidenceContext(goal));
+            Assert.StartsWith("git changed-file discovery failed", error.Message);
+            return;
+        }
+
         using var full = new GitLaunches();
         Assert.Equal(candidate, driver.GetPreReviewEvidenceContext(goal).CandidateSha);
         var fullCommands = full.Commands;
@@ -96,16 +103,29 @@ public sealed class PreReviewCandidateShaAccessorTests
     {
         using var fixture = new Fixture();
         var goal = fixture.Goal;
-        Assert.Throws<ArgumentException>(() => GoalTargetImpactPlanScope.ResolveCandidateSha(goal, "\0"));
-        Assert.Throws<ArgumentException>(() => ConductorDriver.BuildPreReviewEvidenceContext(goal, "\0", "main"));
+        const string invalidPath = "invalid\0path";
+        Assert.Throws<ArgumentException>(() => GoalTargetImpactPlanScope.ResolveCandidateSha(goal, invalidPath));
+        Assert.Throws<ArgumentException>(() => ConductorDriver.BuildPreReviewEvidenceContext(goal, invalidPath, "main"));
         var error = new IOException("HEAD read failed");
         string? Fail(string path) => throw error;
         Assert.Same(error, Assert.Throws<IOException>(() => GoalTargetImpactPlanScope.ResolveCandidateSha(goal, fixture.Root, Fail)));
         Assert.Same(error, Assert.Throws<IOException>(() =>
             GoalTargetImpactPlanScope.BuildEvidenceContext(goal, fixture.Root, "main", null, null, null, Fail)));
 
-        File.WriteAllText(Path.Combine(fixture.Worktree, ".git"), "gitdir: missing-git-directory\n");
-        Assert.Null(fixture.Driver.GetPreReviewCandidateSha(goal));
+        var entry = Path.Combine(fixture.Worktree, ".git");
+        var gitDirectory = Path.GetFullPath(File.ReadAllText(entry)["gitdir: ".Length..].Trim(), fixture.Worktree);
+        var head = Path.Combine(gitDirectory, "HEAD");
+        var original = File.ReadAllBytes(head);
+        try
+        {
+            File.WriteAllText(head, "invalid HEAD\n");
+            Assert.Equal(fixture.Worktree, GoalWorktrees.TryResolve(fixture.Root, goal.Id));
+            Assert.Null(fixture.Driver.GetPreReviewCandidateSha(goal));
+        }
+        finally
+        {
+            File.WriteAllBytes(head, original);
+        }
     }
 
     private static Goal CreateGoal(AgentOrchestratorKernel kernel) =>
@@ -129,6 +149,10 @@ public sealed class PreReviewCandidateShaAccessorTests
             Goal = NewGoal();
             Main = Assert.IsType<string>(ConductorDriver.TryResolveGitHead(Root));
             Worktree = GoalWorktrees.Ensure(Root, Goal.Id, trunkBranch: "main");
+            // Keep the reverse-dependent check in scope when the driver targets a non-home repository.
+            Directory.CreateDirectory(Path.Combine(Worktree, "config"));
+            File.WriteAllText(Path.Combine(Worktree, "config", "acceptance-manifest.json"),
+                """{"checks":[{"type":"dotnet-test","project":"Widget.csproj"}]}""");
             var source = Path.Combine(Worktree, "src", "Mcg.AgentOrchestrator.Infrastructure", "Widget.cs");
             Directory.CreateDirectory(Path.GetDirectoryName(source)!);
             File.WriteAllText(source, "public sealed class Widget { }");
