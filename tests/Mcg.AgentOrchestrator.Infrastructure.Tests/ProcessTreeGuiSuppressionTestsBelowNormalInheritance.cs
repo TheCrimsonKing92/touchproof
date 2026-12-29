@@ -93,7 +93,7 @@ public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
 
     private static Process StartProbe(params string[] arguments)
     {
-        var startInfo = new ProcessStartInfo("dotnet")
+        var startInfo = new ProcessStartInfo
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -103,8 +103,8 @@ public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
         };
         startInfo.ArgumentList.Add(ResolveProbeAssembly());
         foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
-        ProcessTreeGuiSuppressionTestsProcessErrorMode.PinDotnetHost(startInfo.Environment);
-        ProcessTreeGuiSuppressionTestsProcessErrorMode.AssertPinnedHost(startInfo);
+        ProcessTreeGuiSuppressionTestsProcessErrorMode.PinDotnetMuxer(startInfo);
+        ProcessTreeGuiSuppressionTestsProcessErrorMode.AssertPinnedMuxer(startInfo);
         return ProcessTreeGuiSuppression.Start(startInfo)
             ?? throw new InvalidOperationException("The priority probe did not start.");
     }

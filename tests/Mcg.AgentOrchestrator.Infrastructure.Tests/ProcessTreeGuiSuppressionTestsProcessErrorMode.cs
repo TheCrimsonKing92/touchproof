@@ -342,6 +342,19 @@ public sealed class ProcessTreeGuiSuppressionTestsProcessErrorMode
         environment["DOTNET_MULTILEVEL_LOOKUP"] = "0";
     }
 
+    internal static void PinDotnetMuxer(ProcessStartInfo start)
+    {
+        // The muxer loads its runtime beside the executable, independently of DOTNET_ROOT.
+        PinDotnetHost(start.Environment);
+        start.FileName = Path.Combine(start.Environment["DOTNET_ROOT"]!, "dotnet.exe");
+    }
+
+    internal static void AssertPinnedMuxer(ProcessStartInfo start)
+    {
+        AssertPinnedHost(start);
+        Assert.Equal(Path.Combine(start.Environment["DOTNET_ROOT"]!, "dotnet.exe"), start.FileName, ignoreCase: true);
+    }
+
     internal static void AssertPinnedHost(ProcessStartInfo start)
     {
         var expected = new FileInfo(typeof(object).Assembly.Location).Directory!.Parent!.Parent!.Parent!.FullName;
