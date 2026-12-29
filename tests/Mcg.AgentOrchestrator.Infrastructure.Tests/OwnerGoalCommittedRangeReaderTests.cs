@@ -177,7 +177,7 @@ public sealed class OwnerGoalCommittedRangeReaderTests
         {
             OrchestratorDirectory = repo.Root, SqliteStatePath = Path.Combine(repo.Root, "state.db"), IntegrationBranch = "main"
         };
-        var state = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        var state = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
         await state.SaveAsync(kernel, Token);
         if (landed)
         {
