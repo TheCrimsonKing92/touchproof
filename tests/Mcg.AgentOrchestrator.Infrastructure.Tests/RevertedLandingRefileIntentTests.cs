@@ -495,6 +495,7 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         {
             Id = goal.Id,
             Status = goal.Status,
+            Timeline = template.Timeline.Select(entry => entry with { GoalId = goal.Id }).ToArray(),
             SourceBacklogItemId = sourceLink?.ItemId,
             SourceBacklogCoverage = sourceLink?.Coverage,
             // Task ids are workspace-unique.
