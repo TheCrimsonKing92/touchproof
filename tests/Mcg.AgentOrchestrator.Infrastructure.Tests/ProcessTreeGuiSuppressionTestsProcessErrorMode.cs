@@ -328,6 +328,66 @@ public sealed class ProcessTreeGuiSuppressionTestsProcessErrorMode
         start.Environment["GIT_CONFIG_GLOBAL"] = "NUL";
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+        PinDotnetHost(start.Environment);
+    }
+
+    internal static void PinDotnetHost(IDictionary<string, string?> environment)
+    {
+        // A private test runtime may have no machine registration.
+        var runtimeRoot = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+        Assert.True(File.Exists(Path.Combine(runtimeRoot, "dotnet.exe")),
+            "The executing test runtime has no dotnet host: " + runtimeRoot);
+        environment["DOTNET_ROOT"] = runtimeRoot;
+        environment["DOTNET_ROOT_" + RuntimeInformation.ProcessArchitecture.ToString().ToUpperInvariant()] = runtimeRoot;
+        environment["DOTNET_MULTILEVEL_LOOKUP"] = "0";
+    }
+
+    internal static void AssertPinnedHost(ProcessStartInfo start)
+    {
+        var expected = new FileInfo(typeof(object).Assembly.Location).Directory!.Parent!.Parent!.Parent!.FullName;
+        Assert.Equal(expected, start.Environment["DOTNET_ROOT"], ignoreCase: true);
+        Assert.Equal(expected, start.Environment[$"DOTNET_ROOT_{RuntimeInformation.ProcessArchitecture}".ToUpperInvariant()], ignoreCase: true);
+        Assert.Equal("0", start.Environment["DOTNET_MULTILEVEL_LOOKUP"]);
+    }
+
+    [Xunit.Fact(Skip = "Requires Windows probe apphost.", SkipUnless = nameof(IsWindows))]
+    public void PinEnvironment_MissingAmbientDotnetRoot_LaunchesProbeWithLoadedRuntimeRoot()
+    {
+        var root = CreateRoot();
+        var architectureKey = $"DOTNET_ROOT_{RuntimeInformation.ProcessArchitecture}".ToUpperInvariant();
+        var previousRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        var previousArchitectureRoot = Environment.GetEnvironmentVariable(architectureKey);
+        try
+        {
+            var missing = Path.Combine(root, "missing");
+            Environment.SetEnvironmentVariable("DOTNET_ROOT", missing);
+            Environment.SetEnvironmentVariable(architectureKey, missing);
+            var start = new ProcessStartInfo(ProbeExecutable())
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                ArgumentList = { "--handle-list-probe", "echo", "pinned" }
+            };
+            PinEnvironment(start, root);
+            AssertPinnedHost(start);
+            using var child = ProcessTreeGuiSuppression.Start(start);
+            try
+            {
+                Assert.True(child.WaitForExit(60_000), "Pinned probe did not exit.");
+                if (child.ExitCode != 0)
+                    Assert.Fail(ProcessTreeGuiSuppressionTestsHandleListSupport.DescribeProbeChild(child));
+                Assert.Contains("pinned", child.StandardOutput.ReadToEnd());
+            }
+            finally
+            {
+                if (!child.HasExited) child.Kill(entireProcessTree: true);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNET_ROOT", previousRoot);
+            Environment.SetEnvironmentVariable(architectureKey, previousArchitectureRoot);
+            Directory.Delete(root, true);
+        }
     }
 
     private static void AssertSuppressed(uint mode) => Assert.Equal(

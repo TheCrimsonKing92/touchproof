@@ -45,7 +45,8 @@ public sealed class ProcessTreeGuiSuppressionTestsHandleListIsolation
             for (var i = 0; i < count; i++)
             {
                 var child = Assert.IsType<HandleListLaunchedProcess>(children[i]);
-                var values = JsonSerializer.Deserialize<long[]>(child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(120)).GetAwaiter().GetResult()!)!;
+                var values = JsonSerializer.Deserialize<long[]>(child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(120)).GetAwaiter().GetResult()
+                    ?? throw new Xunit.Sdk.XunitException("Handle probe exited before readiness. " + Support.DescribeProbeChild(child)))!;
                 using var childHandle = Support.OpenForDuplication(child.Id);
                 var matches = new HashSet<int>();
                 var ownMatches = new HashSet<int>();
@@ -67,7 +68,8 @@ public sealed class ProcessTreeGuiSuppressionTestsHandleListIsolation
             // Control: raw Process.Start inherits all sixteen still-inheritable sentinels.
             sentinels = Enumerable.Range(0, count).Select(_ => Support.InheritableSentinel()).ToArray();
             raw = Process.Start(Support.Probe(root, "handles", releaseName))!;
-            var rawValues = JsonSerializer.Deserialize<long[]>(raw.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(120)).GetAwaiter().GetResult()!)!;
+            var rawValues = JsonSerializer.Deserialize<long[]>(raw.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(120)).GetAwaiter().GetResult()
+                ?? throw new Xunit.Sdk.XunitException("Control probe exited before readiness. " + Support.DescribeProbeChild(raw)))!;
             using var rawHandle = Support.OpenForDuplication(raw.Id);
             var inherited = new HashSet<int>();
             foreach (var value in rawValues)

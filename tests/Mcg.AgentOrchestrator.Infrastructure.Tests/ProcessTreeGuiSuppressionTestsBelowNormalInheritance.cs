@@ -68,6 +68,29 @@ public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
         }
     }
 
+    [Fact]
+    public void ProbeFailureFormatter_NamesEarlyExitCodeAndStderr()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var root = ProcessTreeGuiSuppressionTestsProcessErrorMode.CreateRoot();
+        HandleListLaunchedProcess? child = null;
+        try
+        {
+            child = HandleListProcessLauncher.Start(ProcessTreeGuiSuppressionTestsHandleListSupport.Probe(root, "exit"));
+            var message = ProcessTreeGuiSuppressionTestsHandleListSupport.DescribeProbeChild(child);
+            Assert.Contains("0x00000003", message);
+            Assert.Contains("(3)", message);
+            Assert.Contains("probe-error", message);
+            Assert.Contains("0xE0434352", ProcessTreeGuiSuppressionTestsHandleListSupport.FormatProbeExit(-532462766, "crash"));
+        }
+        finally
+        {
+            ProcessTreeGuiSuppressionTestsHandleListSupport.Stop(child);
+            Directory.Delete(root, true);
+        }
+    }
+
     private static Process StartProbe(params string[] arguments)
     {
         var startInfo = new ProcessStartInfo("dotnet")
@@ -80,6 +103,8 @@ public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
         };
         startInfo.ArgumentList.Add(ResolveProbeAssembly());
         foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
+        ProcessTreeGuiSuppressionTestsProcessErrorMode.PinDotnetHost(startInfo.Environment);
+        ProcessTreeGuiSuppressionTestsProcessErrorMode.AssertPinnedHost(startInfo);
         return ProcessTreeGuiSuppression.Start(startInfo)
             ?? throw new InvalidOperationException("The priority probe did not start.");
     }

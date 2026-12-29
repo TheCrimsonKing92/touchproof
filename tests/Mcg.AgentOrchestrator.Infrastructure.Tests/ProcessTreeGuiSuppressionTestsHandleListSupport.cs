@@ -19,16 +19,38 @@ internal static class ProcessTreeGuiSuppressionTestsHandleListSupport
         return info;
     }
 
-    internal static void PinEnvironment(ProcessStartInfo info, string root)
-    {
+    internal static void PinEnvironment(ProcessStartInfo info, string root) =>
         ProcessTreeGuiSuppressionTestsProcessErrorMode.PinEnvironment(info, root);
-        // A remote test host may use a private runtime with no machine registration.
-        // Derive the apphost root from the loaded runtime, not ambient DOTNET_ROOT.
-        var runtimeRoot = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
-        Assert.True(File.Exists(Path.Combine(runtimeRoot, "dotnet.exe")),
-            "The executing test runtime has no dotnet host: " + runtimeRoot);
-        info.Environment["DOTNET_ROOT"] = runtimeRoot;
-        info.Environment["DOTNET_ROOT_" + RuntimeInformation.ProcessArchitecture.ToString().ToUpperInvariant()] = runtimeRoot;
+
+    internal static string DescribeProbeChild(HandleListLaunchedProcess child) =>
+        DescribeProbeChild(child.WaitForExit, () => child.ExitCode, child.StandardError);
+
+    internal static string DescribeProbeChild(Process child) =>
+        DescribeProbeChild(child.WaitForExit, () => child.ExitCode, child.StandardError);
+
+    private static string DescribeProbeChild(Func<int, bool> waitForExit, Func<int> exitCode, StreamReader error)
+    {
+        // Drain while waiting so a full pipe cannot prevent a crashing probe from exiting.
+        var read = Task.Run(error.ReadToEnd);
+        int? code = waitForExit(5_000) ? exitCode() : null;
+        try
+        {
+            return FormatProbeExit(code, read.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+        }
+        catch (TimeoutException)
+        {
+            return FormatProbeExit(code, "<stderr read timed out>");
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            return FormatProbeExit(code, $"<stderr unavailable: {ex.GetType().Name}>");
+        }
+    }
+
+    internal static string FormatProbeExit(int? exitCode, string stderr)
+    {
+        var exit = exitCode is int code ? $"exitCode=0x{unchecked((uint)code):X8} ({code})" : "exit=running";
+        return $"Probe {exit} stderr={(stderr.Length == 0 ? "<empty>" : stderr)}";
     }
 
     internal static SafeFileHandle Duplicate(IntPtr sourceProcess, IntPtr value)

@@ -61,6 +61,8 @@ internal static class GitDirectLaunchTestHarness
             DotnetChildProfileEnvironment.Apply(info.Environment);
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             info.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(directory, "absent-global-config");
+            ProcessTreeGuiSuppressionTestsProcessErrorMode.PinDotnetHost(info.Environment);
+            ProcessTreeGuiSuppressionTestsProcessErrorMode.AssertPinnedHost(info);
             var stdout = Path.Combine(directory, "stdout.txt");
             var stderr = Path.Combine(directory, "stderr.txt");
             using var start = OwnedProcessGroup.StartSuspendedContainedWithFileCapture(info, stdout, stderr, requestOwnConsole: true);
