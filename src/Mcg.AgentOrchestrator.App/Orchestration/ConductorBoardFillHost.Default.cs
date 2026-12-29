@@ -102,7 +102,8 @@ internal sealed partial class ConductorBoardFillHost
         var stack = GoalIntakeTargetStack.For(workspace);
         var lessons = new ConductorLessonSelector(workspace.OperatorLessonsStorePath)
             .Select(ConductorLessonSelector.AuthorTags("brief"));
-        var prompt = AuthorBriefDraftPrompt.Render(item, lessons, request.MainHead, stack, measureTagged: measureTagged) +
+        var prompt = AuthorBriefDraftPrompt.Render(item, lessons, request.MainHead, stack, measureTagged,
+            linkedLandedGoals: AuthorLinkedLandedGoals.ForWorkspace(workspace, item.Id)) +
             Environment.NewLine + Environment.NewLine + request.Prompt;
         Task<WorkerProcessRunResult> DispatchAsync(string input) => AuthorBriefDraftRound.DispatchAsync(
             input, workspace.ExecutionDirectory, runProcess ?? WorkerProcessRunner.RunBufferedAsync, model, token);

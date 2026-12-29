@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Parallel-safe: private backlog/state files and fake process, repository and filing boundaries.
+// Parallel-safe: private backlog, state and integration history with fake Author and filing boundaries.
 public sealed class BoardFillReselectionHostTests
 {
     [Theory]
@@ -13,7 +13,10 @@ public sealed class BoardFillReselectionHostTests
     public async Task Landed_slice_is_rechecked_then_retired_or_filed(bool stale)
     {
         using var fixture = new CliAuthorDraftCommandTests.Fixture();
-        var workspace = fixture.Workspace;
+        using var git = new InProcessGitFixture();
+        // Match the .NET acceptance criterion in CliAuthorDraftCommandTests.ValidMarkdown.
+        File.WriteAllText(Path.Combine(git.Repository, "App.sln"), "");
+        var workspace = fixture.Workspace with { ExecutionDirectory = git.Repository, IntegrationBranch = git.Branch };
         var activeItem = await fixture.Store.AddAsync("Actively claimed item");
         var setupKernel = new AgentOrchestratorKernel();
         var ownerId = setupKernel.CreateGoal("Landed slice\nFollow-up slices: remaining scope").Id;
