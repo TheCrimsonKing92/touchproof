@@ -53,7 +53,7 @@ internal static class TesterTestFileFindingRoute
         IReadOnlyList<ReviewFinding> testFindings, IReadOnlyList<string> landingFileScopes)
     {
         if (!WorkerResultBlockers.TryFindReviewFindingRound(verification, out var round, out _, AgentRole.Tester) ||
-            !ConductorGitRevisionReader.TryNormalize(driver.GetPreReviewEvidenceContext(goal).CandidateSha, out var sha))
+            !ConductorGitRevisionReader.TryNormalize(driver.GetPreReviewCandidateSha(goal), out var sha))
             return [];
 
         var changedPaths = landingFileScopes.Select(TesterFindingOwnerRoute.NormalizeLocationPath)

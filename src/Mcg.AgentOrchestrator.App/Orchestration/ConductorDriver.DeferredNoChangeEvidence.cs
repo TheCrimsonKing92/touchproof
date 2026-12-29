@@ -35,7 +35,7 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        var currentSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var currentSha = _getPreReviewCandidateSha(goal)?.Trim();
         if (!_focusedEvidenceRunnerConfigured || _executionDirectory is null ||
             !string.Equals(currentSha, outcome.CandidateSha, StringComparison.OrdinalIgnoreCase))
         {

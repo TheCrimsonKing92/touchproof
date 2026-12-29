@@ -116,11 +116,11 @@ internal sealed partial class ConductorDriver
         result = ExecuteDispatchAndStart(refreshedGoal, goalPrefix, policy, retryState);
         return true;
     }
-
+    internal Action<string>? EvidenceBuildObserver { get; set; }
     internal static PreReviewEvidenceContext BuildPreReviewEvidenceContext(Goal goal, string executionDirectory, string integrationBranch,
-        WorkerTargetHome? targetHome = null, string? orchestratorDirectory = null, TickTestImpactPlanMemo? memo = null) =>
-        GoalTargetImpactPlanScope.BuildEvidenceContext(goal, executionDirectory, integrationBranch, targetHome, orchestratorDirectory, memo);
-
+        WorkerTargetHome? targetHome = null, string? orchestratorDirectory = null, TickTestImpactPlanMemo? memo = null, Action<string>? observe = null) =>
+        GoalTargetImpactPlanScope.BuildEvidenceContext(goal, executionDirectory, integrationBranch, targetHome, orchestratorDirectory, memo, observe: observe);
+    internal string? GetPreReviewCandidateSha(Goal goal) => _getPreReviewCandidateSha(goal);
     internal PreReviewEvidenceContext GetPreReviewEvidenceContext(Goal goal) => _getPreReviewEvidenceContext(goal);
 
     internal static PreReviewEvidenceContext BuildPreReviewEvidenceContext(

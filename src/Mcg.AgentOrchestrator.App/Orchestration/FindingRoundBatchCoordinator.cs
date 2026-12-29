@@ -822,7 +822,7 @@ internal static class FindingRoundBatchCoordinator
         var verification = task.LastVerification ?? (useRetainedVerification ? task.VerificationHistory.LastOrDefault() : null);
         if (!WorkerResultBlockers.TryFindReviewFindingRound(verification, out var round, out _, task.RequiredRole)) return null;
         execution = ResolveExecution(driver, goal, round);
-        if (driver._getPreReviewEvidenceContext(goal).CandidateSha?.Trim() is not { } candidate ||
+        if (driver.GetPreReviewCandidateSha(goal)?.Trim() is not { } candidate ||
             !ConductorGitRevisionReader.IsValid(candidate)) return null;
         return new(task.Id, candidate, ConductorDriver.BuildFindingRoundFingerprint(task.Id, verification!.CompletedAt, round),
             execution.BatchBasis);

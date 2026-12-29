@@ -93,6 +93,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(MultiRepositoryLandingRepairTests), "Checks that the setup add and commit before the repair run launch no Git processes."),
         new(typeof(MultiRepositoryPlainRefReadRatchetTests), "Checks zero Git launches for in-process plain-ref reads on the acceptance-gate fixture against real rev-parse."),
         new(typeof(OwnerGoalCommittedRangeReaderTests), "Pins zero git launches for owner console committed ranges, merge bases, candidate refs and cold workspace summaries."),
+        new(typeof(PreReviewCandidateShaAccessorTests), "Compares candidate HEAD launch counts and verbs with the full evidence path."),
         new(typeof(ProgressiveReviewSteeringRepositoryTemplateTests), "Pins the probe savings of copying the progressive-review steering fixture."),
         new(typeof(ProspectiveEvidenceGateResolverClassLineageTests), "Pins cat-file, grep and merge-base launches for one extraction rewrite and read, plus the lineage fixture setup ceiling."),
         new(typeof(RegisteredWorktreeSnapshotTests), "Measures worktree add launches and warm fixture setup probes for private registered copies."),
