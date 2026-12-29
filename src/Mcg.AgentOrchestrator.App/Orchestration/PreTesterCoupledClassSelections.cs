@@ -40,6 +40,9 @@ internal static class PreTesterCoupledClassSelections
 
         foreach (var check in plan.Checks)
         {
+            // PreTesterReverseDependencySelections owns these classes and applies its own decision.
+            if (RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck(check)) continue;
+
             var projectIndex = check.Command.ToList().IndexOf("--project");
             if (check.TestClassSelections is not { Count: > 0 } names) continue;
             if (projectIndex < 0 || projectIndex + 1 >= check.Command.Count)
