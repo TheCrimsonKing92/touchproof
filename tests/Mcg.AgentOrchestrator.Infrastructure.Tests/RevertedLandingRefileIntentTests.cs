@@ -331,6 +331,9 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
             _ => []
         };
         var repository = await SaveGoals(workspace, Objective, goals);
+        foreach (var goal in goals)
+            File.Delete(Path.Combine(workspace.GoalLifecycleEventsDirectory, goal.Id + ".jsonl"));
+
         var store = OpenInbox(workspace);
         var intent = QueueRefile(store, SourcePrefix, []);
         var working = new AgentOrchestratorKernel();
