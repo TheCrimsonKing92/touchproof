@@ -43,9 +43,12 @@ public sealed class CommitPairLinearRangeParityTests
     {
         using var fixture = new Fixture();
         var fork = fixture.Oracle("HEAD");
-        var main = Advance(fixture, 1);
+        fixture.Git("commit", "--allow-empty", "-m", "main branch");
+        var main = fixture.Oracle("HEAD");
         fixture.Git("checkout", "-b", "side", fork);
-        var side = Advance(fixture, 1);
+        fixture.Git("commit", "--allow-empty", "-m", "side branch");
+        var side = fixture.Oracle("HEAD");
+        Assert.NotEqual(main, side);
         if (merge)
         {
             fixture.Git("checkout", "fixture-main");
