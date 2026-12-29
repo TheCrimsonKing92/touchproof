@@ -24,7 +24,8 @@ internal static class FocusedEvidenceTraitExcludedSelection
     internal static TraitFilteredSelections Apply(
         string worktreePath, AcceptanceGateEngineSettings settings,
         IReadOnlyList<(string Target, string Project, FocusedEvidenceFilter? Filter)> validated,
-        out IReadOnlyList<FocusedEvidenceDroppedSelection> dropped)
+        out IReadOnlyList<FocusedEvidenceDroppedSelection> dropped,
+        bool excludeFullVerificationOnly = true)
     {
         var result = new TraitFilteredSelections();
         var omissions = new List<FocusedEvidenceDroppedSelection>();
@@ -55,7 +56,19 @@ internal static class FocusedEvidenceTraitExcludedSelection
                 Runner = usesVstest ? "vstest" : ResolveDotnetTestRunner(worktreePath, item.Project) };
             if (AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(probe) &&
                 AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(probe))
+            {
                 exclusions.Add(("Category", "HostIntegration"));
+                if (excludeFullVerificationOnly && settings.BalancedLanePool is { } pool)
+                {
+                    foreach (var exclusion in pool.TraitExclusions)
+                    {
+                        if (AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(exclusion).ToArray()
+                                is ["--filter-not-trait", var trait] &&
+                            trait.StartsWith("Category=", StringComparison.Ordinal))
+                            exclusions.Add(("Category", trait["Category=".Length..]));
+                    }
+                }
+            }
             if (exclusions.Count == 0)
             {
                 result.Add(item);

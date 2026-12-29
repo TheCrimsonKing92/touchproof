@@ -136,7 +136,8 @@ internal static class FocusedEvidenceExecution
                 worktreePath,
                 out var focusedChecks,
                 out var coverage,
-                out var rejection))
+                out var rejection,
+                excludeFullVerificationOnly: executionOwner.ExcludeFullVerificationOnly))
         {
             return new FocusedEvidenceRunResult(
                 request,

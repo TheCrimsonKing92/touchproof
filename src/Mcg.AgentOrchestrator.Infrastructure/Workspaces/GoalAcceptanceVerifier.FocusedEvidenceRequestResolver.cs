@@ -14,13 +14,12 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal static partial class FocusedEvidenceRequestResolver
 {
     internal static bool TryBuildFocusedEvidenceChecks(
-        string request,
-        AcceptanceGateEngineSettings engineSettings,
-        string worktreePath,
+        string request, AcceptanceGateEngineSettings engineSettings, string worktreePath,
         out IReadOnlyList<AcceptanceManifestCheck> checks,
         out FocusedEvidenceCoverage coverage,
         out FocusedEvidenceRejection rejection,
-        IClassDurationHistory? durationHistory = null)
+        IClassDurationHistory? durationHistory = null,
+        bool excludeFullVerificationOnly = true)
     {
         checks = [];
         coverage = new FocusedEvidenceCoverage(TargetToChecks: []);
@@ -122,7 +121,8 @@ internal static partial class FocusedEvidenceRequestResolver
             }
         }
 
-        validated = FocusedEvidenceTraitExcludedSelection.Apply(worktreePath, engineSettings, validated, out var dropped);
+        validated = FocusedEvidenceTraitExcludedSelection.Apply(
+            worktreePath, engineSettings, validated, out var dropped, excludeFullVerificationOnly);
         validated = FocusedEvidenceTestlessClassSelection.Apply(worktreePath, validated, dropped, out dropped);
         validated = FocusedEvidenceNestedProjectClassSelection.Apply(worktreePath, validated, dropped, out dropped);
         // Historical rule: more than four focused targets collapsed to one whole-project check per
