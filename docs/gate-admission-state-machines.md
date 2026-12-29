@@ -360,6 +360,26 @@ The sole owning writer is `src/Mcg.AgentOrchestrator.Core/Application/SelectionD
 | 8 | Unclassified | Every expected identity executed and none failed | ExecutedPass | `SelectionDispositionReducer.Reduce` confirms complete passing execution. | Terminal |
 | 9 | Unclassified | Remaining evidence includes an unexecuted expected skip without corroboration | AmbiguousOrMissingResults | `SelectionDispositionReducer.Reduce` withholds a pass. | Terminal |
 
+## K19S. Temporary source-arm custody
+
+`SourceArmCustodyTransitions` owns the detached source arm. Each exit resolves synchronously within the current evidence run, including cancellation and exceptional unwinding. The arm takes no new lease.
+
+**States.** Requested, CandidateChecked, Provisioned, Fenced, Mutated, Running, Restored, RestorationUnverified, and Preserved.
+
+| From | Named exit | Bound | Destination and evidence |
+| --- | --- | --- | --- |
+| Requested | CheckCandidate | current evidence run | CandidateChecked after candidate and diff validation, otherwise Preserved. |
+| CandidateChecked | Provision | current evidence run | Provisioned after detached creation at a fresh direct child of the baselines root, otherwise Preserved. |
+| Provisioned | Fence | current evidence run | Fenced after labelling, exact path match, candidate HEAD and empty porcelain including untracked files. Preserved on mismatch or incomplete inspection. |
+| Fenced | Mutate | current evidence run | Mutated after edits complete, Running for cleanup on interruption. |
+| Mutated | Start | current evidence run | Running for focused execution or immediate cleanup. |
+| Running | Restore | current evidence run | Restored after successful removal and confirmed absence, RestorationUnverified on failure, timeout, exception or remaining directory. |
+| RestorationUnverified | PreserveTree | current evidence run | Preserved with the original restoration outcome, reason and absolute path in the receipt. |
+
+Restored and Preserved are terminal. Only Restored verifies restoration for deferral.
+The fence guards against drift and mistakes. An adversary with write access to the baselines root can race the check.
+A refused fence leaves the tree intact and returns inconclusive evidence. Removal runs once, with no fallback deletion.
+
 ## K19. Goal worktree custody
 
 **States.** Missing, LeaseUnavailable, Recovering, OwnerRefused, Verified, Prepared, and AmbiguousPreserved.
@@ -423,4 +443,4 @@ the stop in force pending explicit intervention.
 6. **Merge-train failure attribution.** `MergeTrainAttributionTransitions.Apply` owns attribution outcome writes. The model and ownership tests cover bounded exits, prefix recovery, runner refusals and replay. Inconclusive and Unavailable outcomes use the retained hung-lane evidence described in Gap 17.
 
 Each follow-up confirms or adjusts its proposed bounds and exercises expiry with a controlled tick or clock. Cover successful exit, timeout and replay for every applicable state. Exercise rejected transitions so deadlines cannot grant landing authority or revive a terminal binding.
-7. **K19 temporary source-arm restoration.** Check clean HEAD and arm identity before exact-text mutation and cover interruption during restoration.
+7. **K19 temporary source-arm restoration.** K19S records the fence and restoration exits exercised by `WorktreeCustodyLifecycleModelTests`.
