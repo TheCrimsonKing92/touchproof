@@ -108,6 +108,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(WorkerGitContextInProcessRevisionTests), "Pins rev-parse and branch launches for worker context revision lookups and targeted fallbacks."),
         new(typeof(WorkerGitContextSingleStatusTests), "Pins the status and diff command shape of a worker's changed-file query."),
         new(typeof(WorkerResultClassificationFixtureSetupBudgetTests), "Bounds construction and copying of classification fixtures across test cases."),
+        new(typeof(WorkerTargetRepositoryFactsParityTests), "Counts git launches during dispatch preparation to prove typed target facts replace the branch, HEAD and main-identity reads."),
         new(typeof(WorkTreeInProcessConfirmationTests), "Pins fallback launch counts for individual worktree-location confirmations."),
         new(typeof(WorktreeChangeSetConfigKeyParityTests), "Checks probe routing for a change-set read under specific Git configuration overrides."),
         new(typeof(WorktreeChangeSetConfigRelevanceTests), "Checks Git fallback routing for individual configuration cases in an isolated worktree digest fixture."),
