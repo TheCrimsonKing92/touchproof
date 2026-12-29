@@ -32,9 +32,8 @@ public sealed class TerminalGoalSweepGoalEventsTests : CliCommandTestBase
 
         Xunit.Assert.Equal(GoalStatus.Superseded, persisted.Status);
         Xunit.Assert.Equal(WorkTaskStatus.Cancelled, persisted.Tasks.Single().Status);
-        Xunit.Assert.Contains("Goal timeline delivery pending for", output, StringComparison.Ordinal);
-        Xunit.Assert.Contains(Path.GetFileName(workspace.SqliteStatePath), output, StringComparison.Ordinal);
-        Xunit.Assert.Contains(goal.Id.Value, output, StringComparison.Ordinal);
+        Xunit.Assert.Contains("SWEEP_WARNING kind=goal-events-append-failed", output, StringComparison.Ordinal);
+        Xunit.Assert.Contains($"goal={goal.Id.Value[..8]}", output, StringComparison.Ordinal);
     }
 
     [Xunit.Fact]

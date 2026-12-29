@@ -59,6 +59,7 @@ public sealed record GoalSnapshot(
     [JsonIgnore] internal IReadOnlyList<ProgressEvent>? CapturedPendingTimeline { get; init; }
     [JsonIgnore] internal Action? AcknowledgeTimeline { get; init; }
     [JsonIgnore] internal Action<Action>? RegisterCommittedProjection { get; init; }
+    [JsonIgnore] internal Action<string, Exception>? TimelineDeliveryFailed { get; init; }
     [JsonIgnore] internal DeferredGoalTimeline? DeferredTimeline { get; init; }
 }
 

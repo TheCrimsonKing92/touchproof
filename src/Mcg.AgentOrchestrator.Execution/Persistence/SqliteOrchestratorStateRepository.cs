@@ -2936,6 +2936,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             AcknowledgeTimeline = current.AcknowledgeTimeline,
             CapturedPendingTimeline = current.CapturedPendingTimeline,
             RegisterCommittedProjection = current.RegisterCommittedProjection,
+            TimelineDeliveryFailed = current.TimelineDeliveryFailed,
             DependsOn = PickStoreOwnedList(baseline.DependsOn, stored.DependsOn, current.DependsOn),
             // Slice-batch ownership is immutable aggregate intake metadata. Operator/store changes win
             // over a stale conductor tick exactly like the other store-owned snapshot fields.
@@ -3881,7 +3882,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                     await InsertOutboxMessageAsync(conn, message, cancellationToken);
             }
             beforeCommit?.Invoke();
-            await CommitTimelineAsync(conn, cancellationToken, deferProjection: register is not null);
+            await CommitTimelineAsync(conn, cancellationToken, deferProjection: register is not null,
+                deliveryFailed: snapshot.TimelineDeliveryFailed);
             register?.Invoke(() =>
             {
                 using var delivery = OpenConnection();

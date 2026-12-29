@@ -45,7 +45,7 @@ public sealed partial class SqliteOrchestratorStateRepository
     public Action<GoalLifecycleCommit>? TimelineCommitted { get; init; }
 
     private async Task CommitTimelineAsync(SqliteConnection connection, CancellationToken token,
-        bool deferProjection = false)
+        bool deferProjection = false, Action<string, Exception>? deliveryFailed = null)
     {
         await RunNonQueryAsync(connection, "COMMIT", token);
         if (TimelineAcknowledgements.TryGetValue(connection, out var batch))
@@ -58,7 +58,7 @@ public sealed partial class SqliteOrchestratorStateRepository
 
         try
         {
-            DrainTimeline(connection);
+            DrainTimeline(connection, deliveryFailed: deliveryFailed);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException or JsonException)
         {
@@ -66,7 +66,8 @@ public sealed partial class SqliteOrchestratorStateRepository
         }
     }
 
-    private void DrainTimeline(SqliteConnection connection, string? deliveryId = null)
+    private void DrainTimeline(SqliteConnection connection, string? deliveryId = null,
+        Action<string, Exception>? deliveryFailed = null)
     {
         var directory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(connection.DataSource))!, "goal-events");
         using var command = connection.CreateCommand();
@@ -86,7 +87,18 @@ public sealed partial class SqliteOrchestratorStateRepository
         {
             var entries = JsonSerializer.Deserialize<ProgressEventSnapshot[]>(json, SerializerOptions)!;
             for (var index = 0; index < entries.Length; index++)
-                GoalEventsJournal.Deliver(directory, Goal.RestoreProgressEvent(entries[index]), $"{id}/{index}", TimelineCommitted);
+            {
+                var entry = entries[index];
+                try
+                {
+                    GoalEventsJournal.Deliver(directory, Goal.RestoreProgressEvent(entry), $"{id}/{index}", TimelineCommitted);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    deliveryFailed?.Invoke(entry.GoalId, ex);
+                    throw;
+                }
+            }
 
             using var remove = connection.CreateCommand();
             remove.CommandTimeout = 1;
