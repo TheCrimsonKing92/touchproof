@@ -351,7 +351,7 @@ public sealed class ProcessTreeGuiSuppressionTestsProcessErrorMode
     }
 
     [Xunit.Fact(Skip = "Requires Windows probe apphost.", SkipUnless = nameof(IsWindows))]
-    public void PinEnvironment_MissingAmbientDotnetRoot_LaunchesProbeWithLoadedRuntimeRoot()
+    public async Task PinEnvironment_MissingAmbientDotnetRoot_LaunchesProbeWithLoadedRuntimeRoot()
     {
         var root = CreateRoot();
         var architectureKey = $"DOTNET_ROOT_{RuntimeInformation.ProcessArchitecture}".ToUpperInvariant();
@@ -372,10 +372,13 @@ public sealed class ProcessTreeGuiSuppressionTestsProcessErrorMode
             using var child = ProcessTreeGuiSuppression.Start(start);
             try
             {
+                var stdout = child.StandardOutput.ReadToEndAsync();
+                var stderr = child.StandardError.ReadToEndAsync();
                 Assert.True(child.WaitForExit(60_000), "Pinned probe did not exit.");
+                await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(10));
                 if (child.ExitCode != 0)
-                    Assert.Fail(ProcessTreeGuiSuppressionTestsHandleListSupport.DescribeProbeChild(child));
-                Assert.Contains("pinned", child.StandardOutput.ReadToEnd());
+                    Assert.Fail(ProcessTreeGuiSuppressionTestsHandleListSupport.FormatProbeExit(child.ExitCode, await stderr));
+                Assert.Contains("pinned", await stdout);
             }
             finally
             {
