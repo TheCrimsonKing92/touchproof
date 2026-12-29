@@ -111,7 +111,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
             DateTimeOffset.UtcNow,
             sandboxOptions: new WorkerSandboxOptions(false, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget),
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-            commandExists: _ => true));
+            commandExists: _ => true,
+            repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
         Assert.Contains(oldAgent.Id.Value, error.Message, StringComparison.Ordinal);
         Assert.Contains(task.Id.Value, error.Message, StringComparison.Ordinal);
@@ -149,7 +150,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
                 HasAnthropicApiKey: false,
                 HasCliCredentialArtifact: true,
                 CredentialArtifactPath: null),
-            commandExists: RealClaudeLauncherExists));
+            commandExists: RealClaudeLauncherExists,
+            repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
         Assert.Equal(agent.Id, task.AssignedAgentId);
         Assert.Equal("claude-cli", task.LastDispatch!.WorkerName);
@@ -186,7 +188,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
             DateTimeOffset.UtcNow,
             sandboxOptions: new WorkerSandboxOptions(false, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget),
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-            commandExists: _ => true));
+            commandExists: _ => true,
+            repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
         Assert.Contains(oldAgent.Id.Value, error.Message, StringComparison.Ordinal);
         Assert.Contains(task.Id.Value, error.Message, StringComparison.Ordinal);
@@ -224,7 +227,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
                 HasAnthropicApiKey: false,
                 HasCliCredentialArtifact: true,
                 CredentialArtifactPath: null),
-            commandExists: executable => !RealClaudeLauncherExists(executable)));
+            commandExists: executable => !RealClaudeLauncherExists(executable),
+            repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
         Assert.Equal(agent.Id, task.AssignedAgentId);
         Assert.Equal("codex-cli", task.LastDispatch!.WorkerName);
@@ -473,7 +477,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         dispatchedAt,
         new DispatchModelOverride(profileName, modelName, null),
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     Assert.Equal(task.Id, ex.TaskId);
     Assert.False(Directory.Exists(promptRoot));
@@ -1127,7 +1132,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         root,
         DateTimeOffset.UtcNow,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     Assert.Contains("already has passing verification", ex.Message, StringComparison.Ordinal);
     Assert.True(task.LastDispatch is null);
@@ -1406,7 +1412,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         commandExists: RealClaudeLauncherExists,
-        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
+        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal(assignedAgent.Id, task.AssignedAgentId);
     Assert.Equal("claude-cli", task.LastDispatch!.WorkerName);
@@ -1509,7 +1516,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var dispatch = task.LastDispatch!;
     var preflight = File.ReadAllText(Path.Combine(
@@ -1657,7 +1665,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         commandExists: RealClaudeLauncherExists,
-        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
+        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var preflight = File.ReadAllText(Path.Combine(workingDirectory, ".orchestrator-context", goal.Id.Value, "subscription-preflight.md"));
 
@@ -1695,7 +1704,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         commandExists: _ => true,
-        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
+        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var preflight = File.ReadAllText(Path.Combine(workingDirectory, ".orchestrator-context", goal.Id.Value, "subscription-preflight.md"));
     Assert.Equal("codex-cli", task.LastDispatch!.WorkerName);
@@ -1807,7 +1817,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         commandExists: RealClaudeLauncherExists,
-        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
+        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var preflight = File.ReadAllText(Path.Combine(workingDirectory, ".orchestrator-context", goal.Id.Value, "subscription-preflight.md"));
     Assert.Equal("claude-cli", task.LastDispatch!.WorkerName);
@@ -1860,7 +1871,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var preflight = File.ReadAllText(Path.Combine(workingDirectory, ".orchestrator-context", goal.Id.Value, "subscription-preflight.md"));
     Assert.Equal("codex-cli", task.LastDispatch!.WorkerName);
@@ -1922,7 +1934,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         dispatchedAt,
         sandboxOptions: sandbox,
         commandExists: RealClaudeLauncherExists,
-        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
+        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.IsType<DispatchReadinessReady>(readiness);
     Assert.True(planItem.CanPrepare);
@@ -2653,7 +2666,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         root,
         DateTimeOffset.UtcNow,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     Assert.Contains("{subscriptionReasoningEffort}", ex.Message, StringComparison.Ordinal);
     Assert.True(task.LastDispatch is null);
@@ -2727,7 +2741,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         root,
         DateTimeOffset.UtcNow,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     Assert.Contains("Subscription preflight failed", ex.Message, StringComparison.Ordinal);
     Assert.Contains("only echoes prompt path", ex.Message, StringComparison.Ordinal);
@@ -2761,7 +2776,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
         root,
         DateTimeOffset.UtcNow,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     Assert.Contains("{subscriptionModelName}", ex.Message, StringComparison.Ordinal);
     Assert.True(task.LastDispatch is null);
@@ -2855,7 +2871,8 @@ public void WorkerProfileDispatcherRejectsDeveloperSubscriptionProfilesThatCanno
         Environment.CurrentDirectory,
         DateTimeOffset.UtcNow,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     var unsupported = new AgentDefinition(
         AgentId.New(),
@@ -2874,7 +2891,8 @@ public void WorkerProfileDispatcherRejectsDeveloperSubscriptionProfilesThatCanno
         Environment.CurrentDirectory,
         DateTimeOffset.UtcNow,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
-        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
+        commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 }
 
     [Xunit.Fact(DisplayName = "WorkerProfileDispatcher_writes_hash_bound_handoff_without_duplicate_payload")]

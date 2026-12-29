@@ -3,13 +3,75 @@ using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 [Xunit.Collection("IsolatedProcessSpawningShardC")]
+[LiveTreeStructural]
 public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestSupport
 {
     private static readonly GoalId GoalKey = new("1234567890abcdef1234567890abcdef");
     private static readonly DateTimeOffset At = DateTimeOffset.Parse("2026-06-27T12:00:00Z");
+
+    [Fact]
+    public void ModelSelectionSubscriptionPreparationCallsSupplyRepositoryFacts()
+    {
+        var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "tests",
+            "Mcg.AgentOrchestrator.Infrastructure.Tests", "WorkerDispatchTestsModelSelection.cs");
+        var missing = SubscriptionCallsWithoutFacts(File.ReadAllText(path));
+
+        // These tests seed real repositories and exercise dispatch against their live git state.
+        string[] realGitTests =
+        [
+            nameof(WorkerDispatchTestsModelSelection.WorkerProfileDispatcherTemplateConformingReviewerResultKeepsHaiku),
+            nameof(WorkerDispatchTestsModelSelection.WorkerProfileDispatcherReviewerGuardrailRequiresVerdictAndBlockersBeforeLightRetry),
+            nameof(WorkerDispatchTestsModelSelection.ReviewerSubscriptionDispatchUsesXhighReasoningOnlyForHighRiskIntakeLabels),
+            nameof(WorkerDispatchTestsModelSelection.SubscriptionDispatchOverrideProfileReplacesAgentDefault),
+            nameof(WorkerDispatchTestsModelSelection.SubscriptionDispatchOverrideReasoningBeatsAgentDefault),
+            nameof(WorkerDispatchTestsModelSelection.SubscriptionDispatchEmitsFirstClassSubscriptionAliasAndReasoning)
+        ];
+        Assert.Empty(missing.Except(realGitTests));
+        Assert.Empty(realGitTests.Except(missing));
+    }
+
+    [Fact]
+    public void SubscriptionPreparationGuardFlagsCallWithoutRepositoryFacts()
+    {
+        const string source = """
+            class Fixture
+            {
+                public void FixtureMissingFacts()
+                {
+                    WorkerProfileDispatcher.PrepareSubscriptionTask(task, repositoryFacts: facts);
+                    WorkerProfileDispatcher.PrepareSubscriptionTask(
+                        Nested(repositoryFacts: facts), "repositoryFacts:", /* repositoryFacts: facts */
+                        commandExists: _ => true);
+                    // WorkerProfileDispatcher.PrepareSubscriptionTask(task);
+                }
+            }
+            """;
+        Assert.Equal("FixtureMissingFacts", Assert.Single(SubscriptionCallsWithoutFacts(source)));
+    }
+
+    private static IEnumerable<string> SubscriptionCallsWithoutFacts(string source)
+    {
+        var root = CSharpSyntaxTree.ParseText(source).GetRoot();
+        foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            var name = call.Expression switch
+            {
+                MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+                IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
+                _ => null
+            };
+            if (name == nameof(WorkerProfileDispatcher.PrepareSubscriptionTask) &&
+                !call.ArgumentList.Arguments.Any(argument => argument.NameColon?.Name.Identifier.ValueText == "repositoryFacts"))
+            {
+                yield return call.Ancestors().OfType<MethodDeclarationSyntax>().First().Identifier.ValueText;
+            }
+        }
+    }
 
     [Theory]
     [InlineData(AgentRole.Planner)]
