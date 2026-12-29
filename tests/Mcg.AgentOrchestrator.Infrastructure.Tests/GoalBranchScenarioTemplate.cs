@@ -61,8 +61,11 @@ internal static class GoalBranchScenarioTemplate
             WriteCopy(file, Path.Combine(worktree, Path.GetRelativePath(oldWorktree, file)), File.ReadAllBytes(file));
 
         MergeTrainRecheckFixtureTemplate.RepairWorktreeLinks(source.Root, root, "Goal-branch scenario template", Map);
-        MergeTrainRecheckFixtureTemplate.RefreshIndex(worktree);
-        MergeTrainRecheckFixtureTemplate.RefreshIndex(root);
+        if (!OperatingSystem.IsWindows())
+        {
+            MergeTrainRecheckFixtureTemplate.RefreshIndex(worktree);
+            MergeTrainRecheckFixtureTemplate.RefreshIndex(root);
+        }
         return worktree;
     }
 
@@ -87,6 +90,8 @@ internal static class GoalBranchScenarioTemplate
         {
             var baseline = Snapshot(Path.Combine(root, ".git"));
             Builder.HandBuild(root, TemplateGoalId, recipe.Path, recipe.Content, recipe.Message);
+            MergeTrainRecheckFixtureTemplate.RefreshIndex(GoalWorktrees.WorktreePath(root, TemplateGoalId));
+            MergeTrainRecheckFixtureTemplate.RefreshIndex(root);
             var branchRef = Path.Combine(root, ".git", "refs", "heads", "goal",
                 GoalWorktrees.BranchName(TemplateGoalId)["goal/".Length..]);
             if (!File.Exists(branchRef) || Directory.Exists(Path.Combine(root, ".git", "reftable")))

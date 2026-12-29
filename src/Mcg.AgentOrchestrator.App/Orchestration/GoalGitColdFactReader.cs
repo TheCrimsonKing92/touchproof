@@ -15,22 +15,33 @@ internal sealed class GoalGitColdFactReader
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     private readonly int maxFileReads;
+    private readonly int maxCommitVisits;
 
-    internal GoalGitColdFactReader(int maxFileReads = DefaultMaxFileReads)
+    internal GoalGitColdFactReader(int maxFileReads = DefaultMaxFileReads, int maxCommitVisits = DefaultMaxFileReads)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxFileReads);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxCommitVisits);
         this.maxFileReads = maxFileReads;
+        this.maxCommitVisits = maxCommitVisits;
     }
 
     internal abstract record Result
     {
         internal sealed record Available(IReadOnlyDictionary<string, string> GoalTips, string IntegrationTip,
-            IReadOnlyCollection<string> WorktreePaths, string? HeadRef, string? HeadCommit, string CommonDirectory) : Result;
+            IReadOnlyCollection<string> WorktreePaths, string? HeadRef, string? HeadCommit, string CommonDirectory,
+            MergedEvidence MergedFacts) : Result;
 
         internal sealed record Unavailable(string Reason) : Result;
     }
 
-    internal Result Read(string executionDirectory, string integrationBranch)
+    internal abstract record MergedEvidence
+    {
+        internal sealed record Available(IReadOnlySet<string> Branches) : MergedEvidence;
+        internal sealed record Unavailable(string Reason) : MergedEvidence;
+    }
+
+    internal Result Read(string executionDirectory, string integrationBranch,
+        Func<string, GoalBranchObjectReader>? objectReaderFactory = null)
     {
         try
         {
@@ -43,7 +54,7 @@ internal sealed class GoalGitColdFactReader
                 Environment.GetEnvironmentVariable("GIT_CONFIG_PARAMETERS") is not null)
                 return new Result.Unavailable("Git environment override");
 
-            return new ReadAttempt(maxFileReads).Read(executionDirectory, HeadsPrefix + integrationBranch);
+            return new ReadAttempt(maxFileReads, maxCommitVisits, objectReaderFactory).Read(executionDirectory, HeadsPrefix + integrationBranch);
         }
         catch (UnprovenMetadataException exception)
         {
@@ -58,7 +69,8 @@ internal sealed class GoalGitColdFactReader
 
     private sealed class UnprovenMetadataException(string reason) : Exception(reason);
 
-    private sealed class ReadAttempt(int remainingFileReads)
+    private sealed class ReadAttempt(int remainingFileReads, int maxCommitVisits,
+        Func<string, GoalBranchObjectReader>? objectReaderFactory)
     {
         internal Result.Available Read(string executionDirectory, string integrationRef)
         {
@@ -88,7 +100,34 @@ internal sealed class GoalGitColdFactReader
             var headRef = head.StartsWith(SymbolicPrefix, StringComparison.Ordinal) ? head[SymbolicPrefix.Length..] : null;
             var headCommit = headRef is null ? head.ToLowerInvariant() : headRef == integrationRef ? integrationTip : null;
             return new Result.Available(goalTips, integrationTip, ReadWorktrees(commonDirectory, mainWorktree),
-                headRef, headCommit, commonDirectory);
+                headRef, headCommit, commonDirectory, ReadMerged(executionDirectory, commonDirectory,
+                    integrationRef, integrationTip, headRef, headCommit, goalTips));
+        }
+
+        private MergedEvidence ReadMerged(string root, string commonDirectory, string integrationRef,
+            string tip, string? headRef, string? headCommit, IReadOnlyDictionary<string, string> goalTips)
+        {
+            if (headRef != integrationRef || headCommit != tip)
+                return new MergedEvidence.Unavailable("HEAD is not attached to the integration tip");
+
+            var objects = new MergeTrainGitObjectReader(commonDirectory);
+            // The reader caches parsed commits, so each distinct visit consumes one read,
+            // including validation of tips outside HEAD's history. Bypass graph shortcuts.
+            var remaining = maxCommitVisits;
+            byte[] ReadCommit(string id, string type)
+            {
+                if (remaining == 0) throw new IOException("Commit visit limit exceeded");
+                remaining--;
+                return objects.Read(id, type);
+            }
+
+            using var reader = objectReaderFactory?.Invoke(root) ?? new GoalBranchObjectReader(root, ReadCommit);
+            if (!GoalBranchMergedSetReader.TryRead(reader, tip, goalTips, out var merged))
+                return new MergedEvidence.Unavailable("Incomplete integration ancestry");
+
+            if (integrationRef.StartsWith(GoalGitFactIndex.GoalBranchRefPrefix, StringComparison.Ordinal))
+                merged = merged.Append(integrationRef[HeadsPrefix.Length..]).ToHashSet(StringComparer.Ordinal);
+            return new MergedEvidence.Available(merged);
         }
 
         private (string CommonDirectory, string MainWorktree, string LocalDirectory) ReadLayout(string executionDirectory)

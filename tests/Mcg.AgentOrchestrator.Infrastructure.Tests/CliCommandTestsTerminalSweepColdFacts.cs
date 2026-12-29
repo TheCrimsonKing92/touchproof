@@ -184,4 +184,59 @@ public sealed class CliCommandTestsTerminalSweepColdFacts : CliCommandTestBase
         using var realGit = InProcessGitFunnel.Observe(realOnly: true);
         return InfrastructureTestSupport.RunFixtureGit(workingDirectory, args.ToArray());
     }
+
+    [Xunit.Fact]
+    public void Run_MixedBranchesMatchGitCleanup()
+    {
+        var landed = GoalId.New();
+        var ahead = GoalId.New();
+        string[] Sweep(bool cold)
+        {
+            var root = CreateAcceptanceRepository();
+            try
+            {
+                var kernel = new AgentOrchestratorKernel();
+                foreach (var id in new[] { landed, ahead })
+                {
+                    var task = new TaskSpec(TaskId.New(), "Do work", AgentRole.Developer);
+                    var goal = kernel.CreateGoal(id, "Completed " + id, [task]);
+                    kernel.ActivateGoal(id, AgentCatalog.Default().Agents);
+                    kernel.RecordTaskVerification(id, task.Id, new TaskVerificationRecord(
+                        "manual", root, 0, "passed", string.Empty, DateTimeOffset.UtcNow));
+                    var branch = GoalWorktrees.BranchName(id);
+                    if (id == landed) RunGit(root, "branch", branch);
+                    else
+                    {
+                        RunGit(root, "checkout", "-b", branch);
+                        File.WriteAllText(Path.Combine(root, "ahead.txt"), "unmerged");
+                        RunGit(root, "add", "ahead.txt");
+                        RunGit(root, "-c", "commit.gpgsign=false", "commit", "-m", "Ahead");
+                        RunGit(root, "checkout", "main");
+                    }
+                    GoalOperationJournal.Completed(root, goal, "conductor:land", "landed");
+                    kernel = WithGoalStatus(kernel, id, GoalStatus.Completed);
+                }
+
+                var calls = new List<string>();
+                var result = TerminalGoalSweep.Run(kernel, root, "main", gitRunner: (directory, args) =>
+                {
+                    calls.Add(string.Join(' ', args));
+                    return StableGitRunner(directory, args);
+                }, inProcessColdFacts: cold);
+                Assert.Equal(calls.Count, result.GitSpawnCount);
+                Assert.Equal(cold ? 0 : 1, calls.Count(call => call == MergedGoalQuery));
+                Assert.Contains(result.Goals.Single(g => g.GoalId == landed).Repairs,
+                    repair => repair.Kind == "merged-branch-cleanup");
+                Assert.Contains(result.Goals.Single(g => g.GoalId == ahead).Blockers,
+                    blocker => blocker.Kind == "completed-branch-unmerged");
+                var remaining = RunGitOutput(root, "branch", "--format=%(refname:short)", "--list", "goal/*").Trim();
+                Assert.Equal(GoalWorktrees.BranchName(ahead), remaining);
+                return result.Goals.SelectMany(g => g.Repairs.Select(r => $"{g.GoalId} repair {r.Kind}")
+                    .Concat(g.Blockers.Select(b => $"{g.GoalId} blocker {b.Kind}"))).Order(StringComparer.Ordinal).ToArray();
+            }
+            finally { CleanupAcceptanceRepository(root, ahead); }
+        }
+
+        Assert.Equal(Sweep(false), Sweep(true));
+    }
 }
