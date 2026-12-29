@@ -47,7 +47,7 @@ internal sealed partial class ConductorDriver
             if (executed.Length == 0) continue;
 
             // Candidate discovery can touch git; only an eligible stored delivery needs it.
-            var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+            var candidateSha = _getPreReviewCandidateSha(goal)?.Trim();
             if (!ConductorGitRevisionReader.IsValid(candidateSha) ||
                 !string.Equals(candidateSha, deliveredCandidate, StringComparison.OrdinalIgnoreCase)) continue;
 

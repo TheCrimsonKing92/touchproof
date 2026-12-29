@@ -39,7 +39,7 @@ internal sealed partial class ConductorDriver
 
     private string? BuildCandidateFailureDetailEntry(Goal goal)
     {
-        var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var candidateSha = _getPreReviewCandidateSha(goal)?.Trim();
         if (string.IsNullOrEmpty(candidateSha))
             return null;
 

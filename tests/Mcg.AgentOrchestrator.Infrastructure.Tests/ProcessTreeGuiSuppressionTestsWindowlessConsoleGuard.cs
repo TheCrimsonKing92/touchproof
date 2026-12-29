@@ -151,22 +151,13 @@ internal static class ConsoleHostExperimentHarness
         try
         {
             var path = Path.Combine(directory, "report.json");
-            var info = new ProcessStartInfo("dotnet")
-            {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
-            };
-            foreach (var arg in new[] { ResolveProbeAssembly(), "--conhost-experiment", "--launches", launches.ToString(CultureInfo.InvariantCulture),
-                         "--arms", arms, "--report", path, "--startup-only", startupOnly.ToString().ToLowerInvariant(), "--work-dir", directory })
-                info.ArgumentList.Add(arg);
-            info.Environment.Remove("DOTNET_STARTUP_HOOKS");
-            info.Environment.Remove(ChildConsoleLaunchPolicy.OffSwitchVariable);
-            if (environmentOverrides is not null)
-                foreach (var entry in environmentOverrides) info.Environment[entry.Key] = entry.Value;
-            info.ArgumentList.Add("--own-console-check");
-            info.ArgumentList.Add(ownConsoleCheck.ToString().ToLowerInvariant());
-            info.ArgumentList.Add("--sdk-own-console-check");
-            info.ArgumentList.Add(sdkOwnConsoleCheck.ToString().ToLowerInvariant());
+            var info = CreateStartInfo(ResolveProbeAssembly(),
+            [
+                "--conhost-experiment", "--launches", launches.ToString(CultureInfo.InvariantCulture),
+                "--arms", arms, "--report", path, "--startup-only", startupOnly.ToString().ToLowerInvariant(),
+                "--work-dir", directory, "--own-console-check", ownConsoleCheck.ToString().ToLowerInvariant(),
+                "--sdk-own-console-check", sdkOwnConsoleCheck.ToString().ToLowerInvariant()
+            ], environmentOverrides);
             // Explicit CreateNoWindow gives this fixture its own windowless console even in an interactive test run.
             using (ProcessTreeGuiSuppression.AcquireErrorModeForChildSpawn())
                 host = Process.Start(info) ?? throw new InvalidOperationException("Measurement host did not start.");
@@ -201,6 +192,25 @@ internal static class ConsoleHostExperimentHarness
             }
             try { Directory.Delete(directory, recursive: true); } catch { }
         }
+    }
+
+    internal static ProcessStartInfo CreateStartInfo(string probeAssembly, IReadOnlyList<string> arguments,
+        IReadOnlyDictionary<string, string>? environmentOverrides = null)
+    {
+        var info = new ProcessStartInfo
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        info.ArgumentList.Add(probeAssembly);
+        foreach (var arg in arguments) info.ArgumentList.Add(arg);
+        ProcessTreeGuiSuppressionTestsProcessErrorMode.PinDotnetMuxer(info);
+        ProcessTreeGuiSuppressionTestsProcessErrorMode.AssertPinnedMuxer(info);
+        info.Environment.Remove("DOTNET_STARTUP_HOOKS");
+        info.Environment.Remove(ChildConsoleLaunchPolicy.OffSwitchVariable);
+        if (environmentOverrides is not null)
+            foreach (var entry in environmentOverrides) info.Environment[entry.Key] = entry.Value;
+        return info;
     }
 
     private static string ResolveProbeAssembly()

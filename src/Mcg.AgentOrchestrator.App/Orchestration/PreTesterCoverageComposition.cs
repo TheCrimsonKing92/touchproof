@@ -79,7 +79,7 @@ internal static class PreTesterCoverageComposition
         if (!TryNormalizeFindingEvidenceRequest(originalRequest, driver._getFindingEvidenceEngineSettings(goal),
                 (project, name) => driver._resolveFindingEvidenceSiblingClasses(goal, project, name),
                 out originalRequest, out _, out _, out _)) return [];
-        var liveSha = driver._getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var liveSha = driver.GetPreReviewCandidateSha(goal)?.Trim();
         if (!string.Equals(liveSha, candidateSha, StringComparison.OrdinalIgnoreCase) ||
             BuildFindingEvidenceExecutionBasisIdentity(driver._getFindingEvidenceEngineSettings(goal)) != basis) return [];
         TryResolveFindingEvidenceCoverage(task, originalRequest, candidateSha, basis,

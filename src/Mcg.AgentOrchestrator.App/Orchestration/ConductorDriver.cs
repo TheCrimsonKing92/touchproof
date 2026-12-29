@@ -23,12 +23,9 @@ internal sealed partial class ConductorDriver
         AgentOrchestratorKernel kernel, Goal goal, IReadOnlyList<AgentDefinition> agents,
         WorkerProfileCatalog profiles, DateTimeOffset now, ModelInventory? inventory = null, string? executionDirectory = null, Func<string, GoalId, string?>? resolveWorktree = null, string? integrationBranch = null) =>
         GoalExecutionProjection.Build(goal, agents, executionDirectory, profiles, kernel.ProviderHoldScope, now, resolveWorktree, kernel, inventory, integrationBranch).Verdict;
-
     private sealed record JournalLifecycleFacts(bool IsMerged, bool IsRecorded, bool IsCleanedUp);
-
     internal sealed class EvidenceMutationLeaseUnavailableException(string message)
         : InvalidOperationException(message);
-
     private const int MaxCriterionRetryEvidenceLines = 30;
     private static readonly TimeSpan DefaultBuildServerShutdownTimeout = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan EvidenceMutationLeaseDuration = TimeSpan.FromMinutes(30);
@@ -60,6 +57,7 @@ internal sealed partial class ConductorDriver
     private readonly Func<Goal, string, DotnetBuildEnvironmentLease?, CancellationToken, FocusedEvidenceRunResult> _runDualArmFocusedEvidence;
     internal readonly bool _focusedEvidenceRunnerConfigured;
     internal readonly Func<Goal, PreReviewEvidenceContext> _getPreReviewEvidenceContext;
+    private readonly Func<Goal, string?> _getPreReviewCandidateSha;
     internal readonly Func<Goal, AcceptanceGateEngineSettings> _getFindingEvidenceEngineSettings;
     internal readonly Func<Goal, string, string, IReadOnlyList<string>> _resolveFindingEvidenceSiblingClasses;
     private readonly Action<GoalId, TaskId, PreReviewEvidenceReceipt> _recordPreReviewEvidence;
@@ -855,7 +853,8 @@ internal sealed partial class ConductorDriver
         SliceBatchParentExecutionGuard = new SliceBatchParentExecutionGuard(() => kernel.Goals);
         _isVerificationGateSatisfied = goal => kernel.BuildVerificationGate(goal.Id).IsSatisfied;
         _gateReadyCandidateProjector = GateReadyCandidateProjector.CreateForRepository(dir, workspace.IntegrationBranch);
-        _getPreReviewEvidenceContext = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-context", () => BuildPreReviewEvidenceContext(goal, dir, workspace.IntegrationBranch, WorkerTargetHomeFactory.For(OrchestratorHome.ResolveForLaunch(workspace.ExecutionDirectory), workspace), workspace.OrchestratorDirectory, _testImpactPlanMemo));
+        _getPreReviewEvidenceContext = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-context", () => BuildPreReviewEvidenceContext(goal, dir, workspace.IntegrationBranch, WorkerTargetHomeFactory.For(OrchestratorHome.ResolveForLaunch(workspace.ExecutionDirectory), workspace), workspace.OrchestratorDirectory, _testImpactPlanMemo, EvidenceBuildObserver));
+        _getPreReviewCandidateSha = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-context", () => GoalTargetImpactPlanScope.ResolveCandidateSha(goal, dir));
         RecoveryCandidateRevision = goal => GoalWorktrees.TryResolve(dir, goal.Id) is { } worktree ? TryResolveGitHead(worktree) : null;
         _getFindingEvidenceEngineSettings = goal => AcceptanceGateEngineSettings.Load(
             GoalWorktrees.TryResolve(dir, goal.Id) ?? dir, workspace.ProjectHomeDirectoryOrNull);
@@ -1058,6 +1057,7 @@ internal sealed partial class ConductorDriver
                 NoApplicableTests: true,
                 MappingNeedsInput: false));
         _getPreReviewEvidenceContext = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-context", () => contextReader(goal));
+        _getPreReviewCandidateSha = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-context", () => contextReader(goal).CandidateSha);
         _getFindingEvidenceEngineSettings = getFindingEvidenceEngineSettings ??
             (_ => new AcceptanceGateEngineSettings());
         _resolveFindingEvidenceSiblingClasses = (goal, project, requestedClass) => ConductorTickStepLedger.MeasureWithinWalk("walk-finding-sibling-classes",

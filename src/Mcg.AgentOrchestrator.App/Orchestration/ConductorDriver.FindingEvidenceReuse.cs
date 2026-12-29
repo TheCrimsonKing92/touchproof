@@ -36,7 +36,7 @@ internal sealed partial class ConductorDriver
             return false;
         }
 
-        var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var candidateSha = _getPreReviewCandidateSha(goal)?.Trim();
         var pendingFindings = FindingRoundBatchCoordinator.PendingFindings(trigger.TriggeringTask, candidateSha);
         if (!ConductorGitRevisionReader.IsValid(candidateSha) || pendingFindings.Length == 0)
         {
@@ -110,7 +110,7 @@ internal sealed partial class ConductorDriver
         }
 
         var task = trigger.TriggeringTask;
-        var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var candidateSha = _getPreReviewCandidateSha(goal)?.Trim();
         if (!ConductorGitRevisionReader.IsValid(candidateSha)) return false;
         var executionBasisIdentity = BuildFindingEvidenceExecutionBasisIdentity(
             _getFindingEvidenceEngineSettings(goal));

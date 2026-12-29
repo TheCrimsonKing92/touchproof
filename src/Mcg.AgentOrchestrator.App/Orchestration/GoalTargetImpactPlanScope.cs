@@ -6,11 +6,19 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Owns manifest scoping for goal evidence and recovery plans on foreign targets.
 internal static class GoalTargetImpactPlanScope
 {
+    internal static string? ResolveCandidateSha(Goal goal, string executionDirectory, Func<string, string?>? readHead = null) =>
+        ReadCandidateHead(GoalWorktrees.TryResolve(executionDirectory, goal.Id), readHead);
+
+    private static string? ReadCandidateHead(string? worktreePath, Func<string, string?>? readHead) =>
+        worktreePath is null ? null : (readHead ?? ConductorDriver.TryResolveGitHead)(worktreePath);
+
     internal static PreReviewEvidenceContext BuildEvidenceContext(Goal goal, string executionDirectory,
-        string integrationBranch, WorkerTargetHome? targetHome, string? orchestratorDirectory, TickTestImpactPlanMemo? memo)
+        string integrationBranch, WorkerTargetHome? targetHome, string? orchestratorDirectory, TickTestImpactPlanMemo? memo,
+        Func<string, string?>? readHead = null, Action<string>? observe = null)
     {
+        observe?.Invoke("build");
         var worktreePath = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
-        var candidateSha = worktreePath is null ? null : ConductorDriver.TryResolveGitHead(worktreePath);
+        var candidateSha = ReadCandidateHead(worktreePath, readHead);
         RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null;
         var changedFiles = worktreePath is null
             ? Array.Empty<string>()
@@ -21,7 +29,7 @@ internal static class GoalTargetImpactPlanScope
             ? (summary, _) => memo!.Plan(candidate, summary) : null;
         var evidenceDirectory = orchestratorDirectory ?? targetHome?.ProjectHomeDirectory ??
             OrchestratorWorkspace.ForDirectory(executionDirectory).OrchestratorDirectory;
-        return BuildEvidenceContext(candidateSha, changedFiles, worktreePath, targetHome, evidenceDirectory, goal, plan) with
+        return BuildEvidenceContext(candidateSha, changedFiles, worktreePath, targetHome, evidenceDirectory, goal, plan, observe) with
         {
             FailureSourceRevisions = string.Equals(revisions?.Candidate, candidateSha, StringComparison.OrdinalIgnoreCase)
                 ? revisions : null
@@ -30,13 +38,17 @@ internal static class GoalTargetImpactPlanScope
 
     internal static PreReviewEvidenceContext BuildEvidenceContext(
         string? candidateSha, IReadOnlyList<string> changedFiles, string? repositoryRoot, WorkerTargetHome? targetHome,
-        string? orchestratorDirectory, Goal? goal, Func<RepositoryChangeSummary, string, RepositoryTestImpactPlan>? rawPlanner = null)
+        string? orchestratorDirectory, Goal? goal, Func<RepositoryChangeSummary, string, RepositoryTestImpactPlan>? rawPlanner = null,
+        Action<string>? observe = null)
     {
         var changeSummary = RepositoryChangeClassifier.Classify(changedFiles);
         var boundedPlan = ReverseDependencyBreadthBound.Apply(
             Plan(changeSummary, repositoryRoot, targetHome, rawPlanner), changeSummary.Files.Select(file => file.Path));
         var plan = ReverseDependencyEvidenceCostGate.Apply(boundedPlan, selections =>
-            ReverseDependencyEvidenceCostHistory.Read(repositoryRoot, orchestratorDirectory, selections, changedFiles, targetHome?.ProjectHomeDirectory));
+        {
+            observe?.Invoke("cost-history");
+            return ReverseDependencyEvidenceCostHistory.Read(repositoryRoot, orchestratorDirectory, selections, changedFiles, targetHome?.ProjectHomeDirectory);
+        });
         return PreReviewEvidenceContextBuilder.Build(candidateSha, changeSummary, plan, goal: goal, worktreePath: repositoryRoot);
     }
 
