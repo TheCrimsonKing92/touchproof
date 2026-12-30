@@ -4,6 +4,17 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 public sealed class SelectedExecutionBackstopMissClassifierTests
 {
     [Theory]
+    [InlineData("Ns.Outer+Inner.M(value: 1.5)")]
+    [InlineData("Ns.Outer+Inner.M[Case 1.5]")]
+    public void NestedClassWithDataCaseSuffixIsMiss(string identity)
+    {
+        var result = SelectedExecutionBackstopMissClassifier.Classify([identity],
+            [new(1, "goal", "commit", true) { SkippedClasses = ["Ns.Outer.Inner"] }]);
+        Assert.True(result.IsMiss);
+        Assert.Empty(result.UnmatchedTests);
+    }
+
+    [Theory]
     [InlineData("Ns.C", "Ns.C.Method", true)]
     [InlineData("Ns.C", "Other.C.Method", false)]
     [InlineData("Ns.C", "ns.C.Method", false)]

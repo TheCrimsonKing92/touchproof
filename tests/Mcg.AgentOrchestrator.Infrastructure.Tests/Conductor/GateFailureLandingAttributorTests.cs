@@ -10,6 +10,17 @@ public sealed class GateFailureLandingAttributorTests : IClassFixture<GateFailur
     public GateFailureLandingAttributorTests(RepositoryFixture repository) => _repository = repository;
 
     [Fact]
+    public void DataCaseSuffixesGroupUnderTheSameClassKey()
+    {
+        var probe = Probe("Cls", RepositoryFixture.ExistingPath);
+        string[] identities = ["Ns.Cls.M", "Ns.Cls.M(value: 1.5)", "Ns.Cls.M[Case 1]", "Ns.Cls.M[Case 1.5]"];
+        var probes = identities.Select(identity => probe with { TestIdentity = identity }).ToArray();
+        var attributions = new GateFailureLandingAttributor(_repository.Root).Attribute(
+            GoalWithTasks(), null, Reading(probes), probes.Select(Check).ToArray());
+        Assert.Equal("Cls", Assert.Single(attributions).ClassName);
+    }
+
+    [Fact]
     public void AddedLandingWinsOverReferencedChangedTypeInMergedCandidate()
     {
         var attribution = Attribute(Probe("RebindReplayProbe", RepositoryFixture.RebindPath, "Driver"));

@@ -42,10 +42,11 @@ internal static class MainFullVerificationLandingAttribution
 
     private static bool ReachesClass(string test, IReadOnlySet<string> classes)
     {
-        var method = test.LastIndexOf('.');
-        if (method <= 0) return false;
-        var separator = test.LastIndexOfAny(['.', '+'], method - 1);
-        return classes.Contains(test[(separator + 1)..method]);
+        var parsed = TestIdentity.Parse(test);
+        if (parsed.Method.Length == 0) return false;
+        if (parsed.OuterClass.Length > 0 && classes.Contains(parsed.OuterClass)) return true;
+        return parsed.NestedClassChain.Count > 0 && parsed.NestedClassChain[^1].Length > 0
+            && classes.Contains(parsed.NestedClassChain[^1]);
     }
 
     private static IReadOnlySet<string>? ReadReach(string checkout, string commit)

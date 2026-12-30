@@ -6,6 +6,29 @@ using static Mcg.AgentOrchestrator.App.Orchestration.MainFullVerificationRerunSt
 // Parallel-safe: private TRX files and databases, injected clock and verifier.
 public sealed class MainFullVerificationHoldEventTests
 {
+    [Fact]
+    public void DataCaseSuffixWithDotsStillReachesOwningClass()
+    {
+        var failures = MainFullVerificationLandingAttribution.Resolve(
+            ["Ns.RedTests.Regression(value: 1.5)"], ["newest", "older"],
+            sha => new HashSet<string> { sha == "older" ? "RedTests" : "OtherTests" },
+            sha => sha == "older" ? "goal-2" : "goal-1");
+        var failure = Assert.Single(failures);
+        Assert.Equal("older", failure.Landing);
+        Assert.Equal("goal-2", failure.Goal);
+    }
+
+    [Theory]
+    [InlineData("Outer", "commit")]
+    [InlineData("Middle", null)]
+    [InlineData("Inner", "commit")]
+    public void NestedReachChecksOnlyOuterAndInnermostClasses(string candidate, string? expected)
+    {
+        var failures = MainFullVerificationLandingAttribution.Resolve(
+            ["Ns.Outer+Middle+Inner.M[Case 1.5]"], ["commit"], _ => new HashSet<string> { candidate }, _ => null);
+        Assert.Equal(expected, Assert.Single(failures).Landing);
+    }
+
     private const string Commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string FailingTest = "Example.RedTests.Regression";
     private static readonly DateTimeOffset Now = new(2026, 11, 21, 9, 0, 0, TimeSpan.Zero);
