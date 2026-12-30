@@ -182,7 +182,7 @@ public sealed class BoardFillContradictionHoldTests
         var second = Assert.Single(h.Fixture.Store.ReadAll().Where(round => round.MainHead == NextHead));
         Assert.True(second.Assessment!.Fileable);
         Assert.DoesNotContain("backlog-changed", second.Assessment.FailingReasons);
-        Assert.DoesNotContain("backlog-ineligible", second.Assessment.FailingReasons);
+        Assert.DoesNotContain(second.Assessment.FailingReasons, reason => reason.StartsWith("backlog-ineligible", StringComparison.Ordinal));
         h.Host.ServiceTick(h.Fixture.Kernel);
         Assert.Equal(2, h.NoteAttempts);
     }

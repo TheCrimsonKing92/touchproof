@@ -27,9 +27,9 @@ public sealed class BoardFillFileabilityTests
     [InlineData("missing", "backlog-missing")]
     [InlineData("changed", "backlog-changed")]
     [InlineData("noted", "backlog-changed")]
-    [InlineData("closed", "backlog-ineligible")]
-    [InlineData("owner-gated", "backlog-ineligible")]
-    [InlineData("readiness", "backlog-ineligible")]
+    [InlineData("closed", "backlog-ineligible:status")]
+    [InlineData("owner-gated", "backlog-ineligible:owner-gated")]
+    [InlineData("readiness", "backlog-ineligible:readiness unsatisfied")]
     public void Each_failed_condition_records_a_reason_and_blocks(string fault, string reason)
     {
         using var h = new BoardFillAssessmentTestFixture();
@@ -97,7 +97,7 @@ public sealed class BoardFillFileabilityTests
             h.Kernel.Goals.ToArray(), BoardFillAssessmentTestFixture.Ready);
         Assert.False(assessment.Fileable);
         Assert.Equal(new[] { "structural:sections", "premise-bullet-1:contradicted", "preflight:build-output-path",
-            "backlog-changed", "backlog-linked-goal:" + goal.Id.Value, "backlog-ineligible" }, assessment.FailingReasons);
+            "backlog-changed", "backlog-linked-goal:" + goal.Id.Value, "backlog-ineligible:active-source-goal" }, assessment.FailingReasons);
     }
 
     [Fact]

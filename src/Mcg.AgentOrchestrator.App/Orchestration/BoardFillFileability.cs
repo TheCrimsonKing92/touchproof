@@ -36,10 +36,14 @@ internal static class BoardFillFileability
         else
         {
             if (BoardFillReadyItemSelector.ChangeStamp(current) != round.ChangeStamp) reasons.Add("backlog-changed");
-            reasons.AddRange(goals.Where(goal => goal.SourceBacklogItemId == current.Id && !goal.IsTerminal)
-                .OrderBy(goal => goal.Id.Value, StringComparer.Ordinal).Select(goal => "backlog-linked-goal:" + goal.Id.Value));
-            if (BoardFillReadyItemSelector.Select([current], goals, new HashSet<string>(), readiness) is null)
-                reasons.Add("backlog-ineligible");
+            var linked = goals.Where(goal => goal.SourceBacklogItemId == current.Id && !goal.IsTerminal)
+                .OrderBy(goal => goal.Id.Value, StringComparer.Ordinal).ToArray();
+            reasons.AddRange(linked.Select(goal => "backlog-linked-goal:" + goal.Id.Value));
+            var condition = BoardFillReadyItemSelector.IneligibleCondition(current, linked.Length > 0);
+            if (condition is not null)
+                reasons.Add("backlog-ineligible:" + condition);
+            else if (readiness(current) is { Eligible: false } blocked)
+                reasons.Add($"backlog-ineligible:readiness {blocked.Suffix.Trim()}".TrimEnd());
         }
         string? landedGoalId = null;
         if (landed is { Count: > 0 } && ScopeTestPaths(markdown) is { Length: > 0 } paths)

@@ -52,14 +52,21 @@ internal static class BoardFillReadyItemSelector
             .ToHashSet(StringComparer.Ordinal);
         var failures = rounds?.Where(BoardFillFailureKind.CountsTowardItem).ToLookup(round => round.BacklogItemId,
             StringComparer.Ordinal);
-        return items.Where(item => item.Status == BacklogItemStatus.Open &&
-            !alreadyDrafted.Contains(item.Id) &&
+        return items.Where(item => !alreadyDrafted.Contains(item.Id) &&
             (failures is null || failures[item.Id].Count(round => round.ChangeStamp >= ChangeStamp(item)) < MaxFailedRoundsPerChange) &&
-            !activeSources.Contains(item.Id) &&
-            !IsOwnerGated(item) && !IsAuthorRefused(item) &&
-            !BoardFillContradictionHold.Blocks(item, currentMainHead, changedFiles))
+            IneligibleCondition(item, activeSources.Contains(item.Id), currentMainHead, changedFiles) is null)
             .DistinctBy(item => item.Id, StringComparer.Ordinal)
             .Select(item => (Item: item, Ready: readiness(item)));
+    }
+
+    internal static string? IneligibleCondition(BacklogItem item, bool hasActiveSource,
+        string? currentMainHead = null, Func<string, string, IReadOnlyList<string>?>? changedFiles = null)
+    {
+        if (item.Status != BacklogItemStatus.Open) return "status";
+        if (IsOwnerGated(item)) return "owner-gated";
+        if (IsAuthorRefused(item)) return "author-refused";
+        if (BoardFillContradictionHold.Blocks(item, currentMainHead, changedFiles)) return "contradiction-hold";
+        return hasActiveSource ? "active-source-goal" : null;
     }
 
     internal static BacklogItem? SelectReady(IEnumerable<(BacklogItem Item, BacklogReadiness Ready)> candidates,
