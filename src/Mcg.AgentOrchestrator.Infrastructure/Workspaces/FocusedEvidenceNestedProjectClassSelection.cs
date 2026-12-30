@@ -5,13 +5,13 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class FocusedEvidenceNestedProjectClassSelection
 {
-    internal static bool ProjectContainsClass(string worktreePath, string project, string className)
+    internal static bool ProjectContainsClass(string worktreePath, string project, string className, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
         // An external link makes a class selectable explicitly, but its directory owns umbrella routing.
         var directory = Path.GetDirectoryName(Path.GetFullPath(Path.Combine(worktreePath, project)))!;
         var prefix = Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return FocusedEvidenceRequestResolver.FindFocusedEvidenceClassFiles(worktreePath, project, className).Any(path =>
+        return FocusedEvidenceRequestResolver.FindFocusedEvidenceClassFiles(worktreePath, project, className, sourceIndex).Any(path =>
             Path.GetFullPath(path).StartsWith(prefix, comparison) &&
             RepositoryProjectOwnership.FindNestedProjectFile(worktreePath, directory, path) is null);
     }
@@ -27,8 +27,9 @@ internal static class FocusedEvidenceNestedProjectClassSelection
         string worktreePath,
         IReadOnlyList<(string Target, string Project, FocusedEvidenceFilter? Filter)> validated,
         IReadOnlyList<FocusedEvidenceDroppedSelection> priorDrops,
-        out IReadOnlyList<FocusedEvidenceDroppedSelection> dropped)
+        out IReadOnlyList<FocusedEvidenceDroppedSelection> dropped, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
+        sourceIndex = FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex);
         var result = new List<(string Target, string Project, FocusedEvidenceFilter? Filter)>();
         var omissions = new List<FocusedEvidenceDroppedSelection>(priorDrops);
         var discoveries = new Dictionary<string, SourceDeclarations[]>(StringComparer.OrdinalIgnoreCase);
@@ -41,7 +42,7 @@ internal static class FocusedEvidenceNestedProjectClassSelection
             }
 
             if (!discoveries.TryGetValue(item.Project, out var sources))
-                discoveries[item.Project] = sources = ReadDeclarations(worktreePath, item.Project);
+                discoveries[item.Project] = sources = ReadDeclarations(worktreePath, item.Project, sourceIndex);
 
             var retained = new List<FocusedEvidenceFilterToken>();
             foreach (var token in filter.Tokens)
@@ -72,12 +73,13 @@ internal static class FocusedEvidenceNestedProjectClassSelection
     private static bool IsPositive(FocusedEvidenceFilterToken token) =>
         token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method;
 
-    private static SourceDeclarations[] ReadDeclarations(string worktreePath, string project)
+    private static SourceDeclarations[] ReadDeclarations(string worktreePath, string project, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
         try
         {
-            return FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(worktreePath, project)
-                .Select(path => new SourceDeclarations(path, FocusedEvidenceDeclarationFactStore.Current.Read(path, worktreePath)))
+            sourceIndex = FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex);
+            return sourceIndex.CompileItems(project)
+                .Select(path => new SourceDeclarations(path, sourceIndex.Facts(path)))
                 .ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

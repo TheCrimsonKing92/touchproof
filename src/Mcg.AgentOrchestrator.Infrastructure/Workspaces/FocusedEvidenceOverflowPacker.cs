@@ -16,15 +16,16 @@ internal static class FocusedEvidenceOverflowPacker
 
     internal static ParallelPlan? PackParallel(
         string request, AcceptanceGateEngineSettings settings, string worktreePath,
-        IClassDurationHistory history, out string reason)
+        IClassDurationHistory history, out string reason, Func<string, FocusedEvidenceSourceIndex>? createIndex = null)
     {
         reason = "max-shards-1";
         if (settings.MaxConcurrentShards <= 1)
             return null;
 
+        var sourceIndex = createIndex?.Invoke(worktreePath) ?? new FocusedEvidenceSourceIndex(worktreePath);
         reason = "unresolvable-selection";
         if (!FocusedEvidenceRequestResolver.TryBuildFocusedEvidenceChecks(request, settings, worktreePath,
-                out var checks, out var coverage, out _, history) ||
+                out var checks, out var coverage, out _, history, sourceIndex: sourceIndex) ||
             coverage.DroppedSelections is { Count: > 0 } || checks.Count == 0)
             return null;
 
@@ -82,7 +83,7 @@ internal static class FocusedEvidenceOverflowPacker
         var packedRequest = string.Join("; ", populated.Select(lane => $"{project}:{lane.Filter}"));
         reason = "packed-selection-changed";
         if (!FocusedEvidenceRequestResolver.TryBuildFocusedEvidenceChecks(packedRequest, settings, worktreePath,
-                out var packed, out var packedCoverage, out _, history) ||
+                out var packed, out var packedCoverage, out _, history, sourceIndex: sourceIndex) ||
             packedCoverage.DroppedSelections is { Count: > 0 } || packed.Count != populated.Length ||
             packed.Where((check, index) => check.Project != project ||
                 !IsExplicitParallelLane(check) ||

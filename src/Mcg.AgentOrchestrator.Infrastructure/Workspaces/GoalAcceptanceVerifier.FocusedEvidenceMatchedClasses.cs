@@ -1,4 +1,3 @@
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using FocusedEvidenceFilter = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceFilter;
 using FocusedEvidenceTokenKind = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceTokenKind;
 
@@ -32,8 +31,9 @@ internal static partial class FocusedEvidenceRequestResolver
     private static FocusedEvidenceBudget MeasureFocusedEvidenceBudget(
         string worktreePath,
         IReadOnlyList<(string Target, string Project, FocusedEvidenceFilter? Filter)> validated,
-        int totalTargets)
+        int totalTargets, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
+        sourceIndex = FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex);
         var matchesByProject = new Dictionary<string, Dictionary<string, IReadOnlyList<string>>>(StringComparer.OrdinalIgnoreCase);
         var expandedTargets = totalTargets;
         foreach (var group in validated.GroupBy(item => item.Project, StringComparer.OrdinalIgnoreCase))
@@ -47,7 +47,7 @@ internal static partial class FocusedEvidenceRequestResolver
                 continue;
             }
 
-            var declarations = ReadFocusedEvidenceBudgetDeclarations(worktreePath, group.Key, tokens.Select(token => token.Value).ToArray());
+            var declarations = ReadFocusedEvidenceBudgetDeclarations(worktreePath, group.Key, tokens.Select(token => token.Value).ToArray(), sourceIndex);
             var selectedClasses = new HashSet<string>(StringComparer.Ordinal);
             var matchesByToken = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
             var unmatchedTerms = 0;
@@ -72,31 +72,15 @@ internal static partial class FocusedEvidenceRequestResolver
     }
 
     internal static IReadOnlyDictionary<string, string> ReadFocusedEvidenceBudgetDeclarations(
-        string worktreePath, string project, IReadOnlyList<string> terms)
+        string worktreePath, string project, IReadOnlyList<string> terms, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
+        sourceIndex = FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex);
         var declarations = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
-            foreach (var path in EnumerateFocusedEvidenceSourceFiles(worktreePath, project))
-            {
-                var text = File.ReadAllText(path);
-                if (!terms.Any(term => text.Contains(term, StringComparison.OrdinalIgnoreCase)))
-                {
-                    continue;
-                }
-
-                var root = CSharpSourceFileRootReader.Read(path);
-                foreach (var declaration in root.DescendantNodes().OfType<TypeDeclarationSyntax>()
-                             .Where(declaration => declaration is ClassDeclarationSyntax or RecordDeclarationSyntax))
-                {
-                    var namespaceNames = declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
-                        .Reverse().Select(item => item.Name.ToString());
-                    var containingTypes = declaration.Ancestors().OfType<TypeDeclarationSyntax>()
-                        .Reverse().Select(item => item.Identifier.ValueText);
-                    var simpleName = declaration.Identifier.ValueText;
-                    declarations[string.Join('.', namespaceNames.Concat(containingTypes).Append(simpleName))] = simpleName;
-                }
-            }
+            foreach (var path in sourceIndex.CompileItems(project))
+                foreach (var declaration in sourceIndex.BudgetDeclarations(path, terms))
+                    declarations[declaration.Key] = declaration.Value;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
