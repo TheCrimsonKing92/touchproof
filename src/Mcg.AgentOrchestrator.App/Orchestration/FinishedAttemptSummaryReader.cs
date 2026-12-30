@@ -9,7 +9,9 @@ internal static class FinishedAttemptSummaryReader
         IReadOnlyList<FailingTest> FailingTests,
         IReadOnlyDictionary<string, double> ExecutedSecondsByClass,
         double UnattributedSeconds,
-        bool DurationsComplete);
+        bool DurationsComplete,
+        IReadOnlyList<string?>? FatalTestIdentities = null,
+        IReadOnlyList<string>? SkippedOnlyClasses = null);
 
     internal sealed record FailingTest(string? Name, string? FailureMessage, string? TopStackFrame);
 

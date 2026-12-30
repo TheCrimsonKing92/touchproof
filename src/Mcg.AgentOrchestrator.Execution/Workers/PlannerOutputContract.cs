@@ -831,7 +831,8 @@ internal static partial class PlannerOutputContract
         IReadOnlyList<string>? acceptanceCriteria,
         out string resolvedPlan,
         out string diagnostic,
-        (int Start, HashSet<int> FailedCitations)? repairLine = null)
+        (int Start, HashSet<int> FailedCitations)? repairLine = null,
+        PlannerMissingNewFileCitationList? missingCitations = null)
     {
         resolvedPlan = plan;
         diagnostic = string.Empty;
@@ -1012,6 +1013,7 @@ internal static partial class PlannerOutputContract
                     var canonicalCitationPath = NormalizedShortCitationPath(canonicalPath);
                     if (!CanUseTrackedCitation(workingDirectory, canonicalPath, canonicalCitationPath, location))
                     {
+                        missingCitations?.Add(candidate, citedPath);
                         if (RecordRepairFailure(citationIndex))
                             continue;
 
@@ -1019,7 +1021,7 @@ internal static partial class PlannerOutputContract
                         diagnostic = DescribeCitationFailure(plan, citation, citationStart,
                             MissingNewFileMarkerReason,
                             $" Tracked match `{canonicalPath}` is unavailable as an existing target citation in this checkout." +
-                            $"{Environment.NewLine}{ResolvedCitationEvidencePrefix}{evidence}");
+                            $"{Environment.NewLine}{ResolvedCitationEvidencePrefix}{evidence}") + OtherMissingCitations(candidate);
                         return false;
                     }
 
@@ -1037,7 +1039,7 @@ internal static partial class PlannerOutputContract
                 if (matches.Length > 1)
                 {
                     // Other ambiguous citations can be repaired separately. Keep checking the rest of the line.
-                    if (repairLine is not null)
+                    if (repairLine is not null || missingCitations is not null)
                         continue;
 
                     // Compare the same citation slots before and after replacing the ambiguous path.
@@ -1082,6 +1084,8 @@ internal static partial class PlannerOutputContract
                         casingSuggestion = $" Did you mean `{ExplicitCitationPath(matchWithCorrectCasing)}{location}`?";
                 }
 
+                if (paths is not null)
+                    missingCitations?.Add(candidate, citedPath);
                 if (RecordRepairFailure(citationIndex))
                     continue;
 
@@ -1091,7 +1095,8 @@ internal static partial class PlannerOutputContract
                         " Cite the full repository-relative file path.")
                     : DescribeCitationFailure(plan, citation, citationStart,
                         MissingNewFileMarkerReason,
-                        " No tracked file matches the short citation. Cite the full repository-relative file path." + casingSuggestion);
+                        " No tracked file matches the short citation. Cite the full repository-relative file path." + casingSuggestion) +
+                        OtherMissingCitations(candidate);
                 return false;
             }
 
@@ -1170,6 +1175,7 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
+            missingCitations?.Add(candidate, citedPath);
             if (RecordRepairFailure(citationIndex))
                 continue;
 
@@ -1177,7 +1183,7 @@ internal static partial class PlannerOutputContract
                 ? string.Empty
                 : $" Did you mean `{suggestion}`?";
             diagnostic = DescribeCitationFailure(plan, citation, citationStart,
-                MissingNewFileMarkerReason, suggestionText);
+                MissingNewFileMarkerReason, suggestionText) + OtherMissingCitations(candidate);
             return false;
         }
 
@@ -1206,8 +1212,22 @@ internal static partial class PlannerOutputContract
 
         return true;
 
+        string OtherMissingCitations(string firstCandidate)
+        {
+            var paths = PlannerMissingNewFileCitationList.Collect(firstCandidate, list =>
+                TryResolveCitedPaths(plan, workingDirectory, trackedFiles, revalidateDurablePlan,
+                    acceptanceCriteria, out _, out _, missingCitations: list));
+            return paths.Count == 0
+                ? string.Empty
+                : Environment.NewLine + "Other unmarked new-file citations: " +
+                    string.Join(", ", paths.Select(path => $"'{path}'"));
+        }
+
         bool RecordRepairFailure(int citationIndex)
         {
+            if (missingCitations is not null)
+                return true;
+
             if (repairLine is not { } screening)
                 return false;
 

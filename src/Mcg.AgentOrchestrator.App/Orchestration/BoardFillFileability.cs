@@ -41,6 +41,7 @@ internal static class BoardFillFileability
             if (BoardFillReadyItemSelector.Select([current], goals, new HashSet<string>(), readiness) is null)
                 reasons.Add("backlog-ineligible");
         }
+        string? landedGoalId = null;
         if (landed is { Count: > 0 } && ScopeTestPaths(markdown) is { Length: > 0 } paths)
         {
             var match = landed.OrderBy(entry => entry.GoalId, StringComparer.Ordinal)
@@ -48,8 +49,15 @@ internal static class BoardFillFileability
                 .FirstOrDefault(entry => !string.IsNullOrWhiteSpace(entry.Commit) &&
                     new HashSet<string>(entry.ChangedTests, StringComparer.Ordinal).IsSupersetOf(paths));
             if (match is not null)
+            {
+                landedGoalId = match.GoalId;
                 reasons.Add($"already-landed:goal {match.GoalId} commit {match.Commit} test {paths[0]}");
+            }
         }
+        if (markdown is not null &&
+            BoardFillNearDuplicate.LinkedCompletedGoal(markdown, round.BacklogItemId, goals) is { } duplicate &&
+            (landedGoalId is null || !duplicate.Id.StartsWith(landedGoalId, StringComparison.Ordinal)))
+            reasons.Add($"already-landed:goal {duplicate.Id} near-duplicate");
         return new(verification, preflight, scope, reasons.Count == 0, reasons);
     }
 
