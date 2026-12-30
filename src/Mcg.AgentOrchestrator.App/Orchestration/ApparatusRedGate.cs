@@ -458,5 +458,5 @@ internal sealed class ApparatusRedGate
     }
 
     private static string NormalizePath(string path) =>
-        path.Replace('\\', '/').Trim().TrimStart('.', '/');
+        RepositoryPath.Normalize(path);
 }
