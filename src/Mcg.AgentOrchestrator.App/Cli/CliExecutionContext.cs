@@ -461,7 +461,7 @@ internal sealed class DefaultCliGoalWorktreeService : ICliGoalWorktreeService
         GoalWorktrees.TryRebaseOntoMain(executionDirectory, goalId, trunkBranch: trunkBranch);
 
     public bool NeedsRebaseOntoMain(string executionDirectory, GoalId goalId) =>
-        GitCli.Run(executionDirectory, "merge-base", "--is-ancestor", "HEAD", BranchName(goalId)).ExitCode != 0;
+        CommitAncestryReader.IsAncestor(executionDirectory, "HEAD", BranchName(goalId)).Outcome != CommitAncestryOutcome.Ancestor;
 
     public bool IsWorktreeClean(string executionDirectory, GoalId goalId) => GoalWorktrees.IsWorktreeClean(executionDirectory, goalId);
 

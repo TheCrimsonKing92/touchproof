@@ -488,6 +488,75 @@ public sealed class LandingExecutorTests : Xunit.IClassFixture<IsolatedDotnetRoo
         }
     }
 
+    [Xunit.Fact]
+    public void IntegrationAncestryCheckFailure_EscalatesWithoutDivergedFact()
+    {
+        var repo = CreateGitRepository();
+        try
+        {
+            var (workspace, kernel, goal) = CreateAcceptedCandidate(repo, "src/candidate.txt");
+            RunGit(repo, "branch", LandingExecutor.IntegrationBranchName);
+            var main = ReadGit(repo, "rev-parse", "main");
+            var integration = ReadGit(repo, "rev-parse", LandingExecutor.IntegrationBranchName);
+            // Force the memo to delegate to git even for full SHA-1 operands.
+            Directory.CreateDirectory(Path.Combine(repo, ".git", "refs", "replace"));
+            var seen = false;
+            using var scope = LandingExecutor.UseGitRunner((directory, args) =>
+            {
+                if (args is ["merge-base", "--is-ancestor", var first, var second] && first == integration && second == main)
+                {
+                    seen = true;
+                    return new GitCli.GitResult(128, "", "fatal: injected ancestry failure");
+                }
+                return GitCli.Run(directory, args);
+            });
+
+            var result = LandingExecutor.Execute(kernel, goal, workspace);
+
+            Assert.True(seen);
+            Assert.False(result.MainAdvanced);
+            var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
+            Assert.Contains("git-ancestry-check-failed", escalation.Reason, StringComparison.Ordinal);
+            Assert.Contains("128", escalation.Reason, StringComparison.Ordinal);
+            Assert.Contains("fatal: injected ancestry failure", escalation.Reason, StringComparison.Ordinal);
+            Assert.DoesNotContain("integration-not-on-bound-main", escalation.Reason, StringComparison.Ordinal);
+            Assert.DoesNotContain("state not present on bound main", escalation.Reason, StringComparison.Ordinal);
+            Assert.Null(escalation.Decision);
+            Assert.Equal(main, ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(integration, ReadGit(repo, "rev-parse", LandingExecutor.IntegrationBranchName));
+        }
+        finally
+        {
+            TryDeleteDirectory(repo);
+        }
+    }
+
+    [Xunit.Fact]
+    public void GenuinelyDivergedIntegration_EscalatesNotOnBoundMain()
+    {
+        var repo = CreateGitRepository();
+        try
+        {
+            var (workspace, kernel, goal) = CreateAcceptedCandidate(repo, "src/candidate.txt");
+            RunGit(repo, "checkout", "-b", LandingExecutor.IntegrationBranchName);
+            AppendCommit(repo, "src/integration.txt", "integration only");
+            RunGit(repo, "checkout", "main");
+
+            var result = LandingExecutor.Execute(kernel, goal, workspace);
+
+            Assert.False(result.MainAdvanced);
+            var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
+            var decision = Assert.IsType<PolicyDecisionRecord>(escalation.Decision);
+            Assert.Equal(6, decision.Rung);
+            Assert.Equal("integration-not-on-bound-main", decision.DiscriminatingEvidence);
+            Assert.Equal("diverged", Assert.Single(decision.Facts, fact => fact.Name == "integrationAncestry").Value);
+        }
+        finally
+        {
+            TryDeleteDirectory(repo);
+        }
+    }
+
     [Xunit.Fact(DisplayName = "LandingExecutor holds and preserves integration state ahead of bound main")]
     public void IntegrationAheadOfBoundMainIsHeldWithoutMutation()
     {
