@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -29,7 +30,7 @@ internal sealed record LaneTestDurationSnapshot(IReadOnlyDictionary<string, doub
                 var fileTotals = new Dictionary<string, double>(StringComparer.Ordinal);
                 foreach (var row in document.Descendants().Where(e => e.Name.LocalName == "UnitTestResult"))
                 {
-                    if (!string.Equals((string?)row.Attribute("outcome"), "Passed", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!TrxOutcomeClassifier.IsPassed((string?)row.Attribute("outcome"))) continue;
                     var raw = (string?)row.Attribute("duration");
                     if (raw is null) return Empty("duration-missing:" + path);
                     if (!TimeSpan.TryParse(raw, CultureInfo.InvariantCulture, out var duration) || duration < TimeSpan.Zero)

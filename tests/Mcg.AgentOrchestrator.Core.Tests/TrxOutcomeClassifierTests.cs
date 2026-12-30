@@ -33,4 +33,34 @@ public sealed class TrxOutcomeClassifierTests
         Assert.Equal(passed, TrxOutcomeClassifier.IsPassed(outcome));
         Assert.Equal(skipped, TrxOutcomeClassifier.IsSkipped(outcome));
     }
+
+    [Theory]
+    [InlineData("Failed", false)]
+    [InlineData(" fAILED ", false)]
+    [InlineData("Error", false)]
+    [InlineData(" eRROR ", false)]
+    [InlineData("Timeout", false)]
+    [InlineData(" tIMEOUT ", false)]
+    [InlineData("Aborted", false)]
+    [InlineData(" aBORTED ", false)]
+    [InlineData("NotRunnable", false)]
+    [InlineData(" nOTrUNNABLE ", false)]
+    [InlineData("Passed", false)]
+    [InlineData(" pASSED ", false)]
+    [InlineData("NotExecuted", true)]
+    [InlineData(" nOTeXECUTED ", true)]
+    [InlineData("Inconclusive", false)]
+    [InlineData(" iNCONCLUSIVE ", false)]
+    [InlineData("Pending", false)]
+    [InlineData(" pENDING ", false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData(null, false)]
+    [InlineData("Skipped", true)]
+    [InlineData("Unknown", false)]
+    [InlineData(" sKIPPED ", true)]
+    public void ClassifiesNotRun(string? outcome, bool notRun)
+    {
+        Assert.Equal(notRun, TrxOutcomeClassifier.IsNotRun(outcome));
+    }
 }

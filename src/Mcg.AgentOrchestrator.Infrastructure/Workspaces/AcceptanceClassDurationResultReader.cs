@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Xml.Linq;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -45,8 +46,8 @@ internal static class AcceptanceClassDurationResultReader
                 foreach (var row in document.Descendants().Where(node => node.Name.LocalName == "UnitTestResult"))
                 {
                     var outcome = (string?)row.Attribute("outcome");
-                    if (outcome is "NotExecuted" or "Skipped") continue;
-                    if (!string.Equals(outcome, "Passed", StringComparison.OrdinalIgnoreCase)) return null;
+                    if (TrxOutcomeClassifier.IsNotRun(outcome)) continue;
+                    if (!TrxOutcomeClassifier.IsPassed(outcome)) return null;
                     if (!TimeSpan.TryParse((string?)row.Attribute("duration"), CultureInfo.InvariantCulture, out var duration) || duration < TimeSpan.Zero)
                         return null;
                     definitions.TryGetValue((string?)row.Attribute("testId") ?? "", out var definition);
