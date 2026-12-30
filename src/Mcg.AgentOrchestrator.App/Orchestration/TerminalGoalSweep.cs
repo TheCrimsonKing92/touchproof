@@ -1256,7 +1256,7 @@ internal static partial class TerminalGoalSweep
         GoalId goalId,
         string integrateSha)
     {
-        var path = Path.Combine(orchestratorDirectory, "goal-events", $"{goalId.Value}.jsonl");
+        var path = GoalEventFilePaths.GoalFile(GoalEventFilePaths.EventsDirectory(orchestratorDirectory), goalId.Value);
         if (!File.Exists(path))
         {
             return false;
