@@ -9,7 +9,8 @@ internal static class GateStatusRemoteWait
     {
         var observedAt = DateTimeOffset.UtcNow;
         GateStatusTextView.Print(GateHeartbeatArtifacts.ReadStableSlots(observedAt), observedAt,
-            Count(workspace, observedAt), Rows(workspace, observedAt));
+            Count(workspace, observedAt), Rows(workspace, observedAt),
+            GateStatusLiveAttemptDetail.Read(workspace.OrchestratorDirectory, observedAt));
     }
 
     internal static IReadOnlyList<GateStatusRemoteWaitDetail.Row> Rows(OrchestratorWorkspace? workspace,

@@ -73,7 +73,7 @@ public sealed class GateStatusRemoteWaitTests
     {
         var expected = string.Join(Environment.NewLine,
             "Gate status:",
-            "host: verdict=NONE running=0 stalled=0 slots=0; covers per-goal and cohort gates alike; NONE covers build-slot lease occupancy only; a live acceptance coordinator or remote receipt finalization may still be running; verify the exact attempt and process identity before concluding a terminal state; do not restart acceptance solely because observation is absent",
+            "host: verdict=NONE running=0 stalled=0 slots=0; covers per-goal and cohort gates alike; NONE covers build-slot leases and listed live acceptance attempts; remote receipt finalization may still be running; do not restart acceptance solely because observation is absent",
             "");
         Assert.Equal(expected, CaptureConsole(() => GateStatusTextView.Print([], Now, 0, [])));
         Assert.Equal(CaptureConsole(() => GateStatusTextView.Print([], Now)), expected);
@@ -134,9 +134,9 @@ public sealed class GateStatusRemoteWaitTests
     {
         var line = HostLine([], 0);
         Assert.DoesNotContain("no process check needed", line);
-        Assert.Contains("NONE covers build-slot lease occupancy only", line);
-        Assert.Contains("a live acceptance coordinator or remote receipt finalization may still be running", line);
-        Assert.Contains("verify the exact attempt and process identity before concluding a terminal state", line);
+        Assert.Contains("NONE covers build-slot leases and listed live acceptance attempts", line);
+        Assert.Contains("remote receipt finalization may still be running", line);
+        Assert.Contains("covers per-goal and cohort gates alike", line);
         Assert.Contains("do not restart acceptance solely because observation is absent", line);
     }
 

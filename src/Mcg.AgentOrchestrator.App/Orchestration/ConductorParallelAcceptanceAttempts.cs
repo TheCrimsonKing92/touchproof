@@ -4115,7 +4115,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         return attempt;
     }
 
-    private static ConductorParallelAcceptanceAttempt? TryReadAttemptFile(string path)
+    internal static ConductorParallelAcceptanceAttempt? TryReadAttemptFile(string path)
     {
         try
         {

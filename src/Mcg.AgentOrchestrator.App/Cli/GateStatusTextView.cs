@@ -5,7 +5,8 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 internal static class GateStatusTextView
 {
     public static void Print(IReadOnlyList<GateHeartbeatStatus> statuses, DateTimeOffset? observedAt = null,
-        int remoteWaits = 0, IReadOnlyList<GateStatusRemoteWaitDetail.Row>? remoteWaitRows = null)
+        int remoteWaits = 0, IReadOnlyList<GateStatusRemoteWaitDetail.Row>? remoteWaitRows = null,
+        GateStatusLiveAttemptDetail.Snapshot? liveAttempts = null)
     {
         Console.WriteLine("Gate status:");
         var now = observedAt ?? DateTimeOffset.UtcNow;
@@ -34,11 +35,27 @@ internal static class GateStatusTextView
                 $"heartbeat={status.Path} verdict={verdict.Label}");
         }
 
+        var attempts = liveAttempts ?? GateStatusLiveAttemptDetail.Snapshot.Empty;
+        foreach (var row in attempts.Rows)
+        {
+            if (row.Verdict == GateLiveness.Running)
+                running++;
+            else
+                stalled++;
+
+            Console.WriteLine($"live-attempt: kind={row.Kind} members={row.Members} attempt={row.AttemptId} " +
+                $"target={Quote(row.Target ?? "unknown")} heartbeat_age={FormatGateDuration(row.Age)} " +
+                $"verdict={row.Verdict.ToString().ToUpperInvariant()}");
+        }
+        foreach (var notice in attempts.Notices)
+            Console.WriteLine($"live-attempt-census: {notice}");
+
         var hostVerdict = GateHostVerdict.Label(running, stalled, remoteWaits);
         Console.WriteLine(
             $"host: verdict={hostVerdict}" + (remoteWaits > 0 ? $" remote_waits={remoteWaits}" : "") +
+            (attempts.Rows.Count > 0 ? $" live-attempts={attempts.Rows.Count}" : "") +
             $" running={running} stalled={stalled} slots={statuses.Count}; covers per-goal and cohort gates alike" +
-            (hostVerdict == "NONE" ? "; NONE covers build-slot lease occupancy only; a live acceptance coordinator or remote receipt finalization may still be running; verify the exact attempt and process identity before concluding a terminal state; do not restart acceptance solely because observation is absent" :
+            (hostVerdict == "NONE" ? "; NONE covers build-slot leases and listed live acceptance attempts; remote receipt finalization may still be running; do not restart acceptance solely because observation is absent" :
                 hostVerdict == "RUNNING (remote)" ? "; gate waiting on remote lane; no build-slot process to check" : ""));
 
         if (remoteWaitRows is not null)
