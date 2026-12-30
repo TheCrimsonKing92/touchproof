@@ -61,7 +61,8 @@ public static partial class GoalWorktrees
             if (!TryResolveCandidateMergeBase(worktreePath, integrationBranch, out var baseSha))
                 return Fail("missing-merge-base", out failureReason);
             var changed = CommitPairReadMemo.Shared.ChangedFilesBetweenCommits(worktreePath, baseSha, "HEAD",
-                static (directory, args) => GitCli.Run(directory, CandidateGitTimeoutMilliseconds, args));
+                static (directory, args) => GitCli.Run(directory, CandidateGitTimeoutMilliseconds, args),
+                CommitPairChangedPathsReader.ReadForMemo);
             if (changed.UncacheableCommand is { } command && !IsUsable(command))
                 return Fail("changed-files-unavailable", out failureReason);
             var changedFiles = changed.Value;
