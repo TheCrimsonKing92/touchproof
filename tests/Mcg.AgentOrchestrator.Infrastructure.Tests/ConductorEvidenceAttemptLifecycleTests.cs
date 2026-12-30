@@ -274,10 +274,8 @@ public sealed class ConductorEvidenceAttemptLifecycleTests
                 var goalDirectory = Directory.EnumerateDirectories(root).Single();
                 using var lease = StorageRetentionMaintenance.AcquireAttemptWriterLease(goalDirectory);
                 holderAcquired.Set();
-                if (!holderRelease.Wait(TimeSpan.FromSeconds(10)))
-                {
-                    throw new TimeoutException("Writer-lease holder release signal was not observed.");
-                }
+                Assert.True(holderRelease.Wait(TestHangGuard.Bound),
+                    "Writer-lease holder release signal was not observed.");
             }
             catch (Exception ex)
             {
@@ -293,7 +291,8 @@ public sealed class ConductorEvidenceAttemptLifecycleTests
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(root, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default);
             var attempt = coordinator.CreateAttemptForTests(candidate);
             holder.Start();
-            Assert.True(holderAcquired.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(holderAcquired.Wait(TestHangGuard.Bound),
+                "The holder thread did not acquire the writer lease.");
 
             var exitCode = ConductorParallelAcceptanceAttemptCoordinator.RunOwnedProcess(
                 attempt.MetadataPath,
@@ -309,7 +308,7 @@ public sealed class ConductorEvidenceAttemptLifecycleTests
         finally
         {
             holderRelease.Set();
-            holder.Join(TimeSpan.FromSeconds(10));
+            holder.Join(TestHangGuard.Bound);
             Directory.Delete(root, recursive: true);
         }
         Assert.Null(holderException);

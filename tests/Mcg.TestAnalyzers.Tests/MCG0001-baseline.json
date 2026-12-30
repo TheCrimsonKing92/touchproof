@@ -198,12 +198,6 @@
     "count": 2
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorDriverTestsLifecycleStates.cs",
-    "member": "ConductorDriverTestsLifecycleStates.ConductorDriverDispatchRemediationTimeoutIsBoundedAndPreservesFailure()",
-    "id": "MCG0001",
-    "count": 2
-  },
-  {
     "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorDriverTestsPreTesterStaleCandidate.cs",
     "member": "ConductorDriverTestsPreTesterStaleCandidate.Scenario.Driver(System.Action)",
     "id": "MCG0001",
@@ -220,12 +214,6 @@
     "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorEvidenceAttemptLifecycleTests.LiveAttemptObservation_DoesNotEnterWriterLeaseBoundary()",
     "id": "MCG0001",
     "count": 1
-  },
-  {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorEvidenceAttemptLifecycleTests.cs",
-    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorEvidenceAttemptLifecycleTests.OwnedProcess_LeaseTimeoutWritesTransientExitReceipt()",
-    "id": "MCG0001",
-    "count": 2
   },
   {
     "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorEvidenceAttemptLifecycleTests.cs",

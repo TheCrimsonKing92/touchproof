@@ -386,8 +386,8 @@ public sealed partial class ConductorDriverTestsLifecycleStates
             var advance = Task.Run(() =>
                 driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative));
 
-            Assert.True(shutdownEntered.Wait(TimeSpan.FromSeconds(1)));
-            Assert.True(advance.Wait(TimeSpan.FromSeconds(1)));
+            Assert.True(shutdownEntered.Wait(TestHangGuard.Bound), "Dispatch remediation never entered build server shutdown.");
+            Assert.True(advance.Wait(TestHangGuard.Bound), "AdvanceOnce did not return while shutdown was blocked.");
             var escalated = Assert.IsType<ConductorAdvanceOutcome.Escalated>(advance.Result.Outcome);
 
             Assert.Equal(spawnFailReason, escalated.Reason);
