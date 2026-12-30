@@ -164,8 +164,6 @@ public sealed class StaleCheckpointTesterRoundHistoryTests(WorkerBuildScopeDispa
             var workspace = OrchestratorWorkspace.ForDirectory(fixture.Main);
             repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
             writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-            foreach (var entry in Goal.Timeline)
-                writer.AppendTimelineEvent(entry);
             Kernel.SetEventWriter(writer);
             repository.SaveAsync(Kernel).GetAwaiter().GetResult();
             baselines = Kernel.ExportSnapshot().Goals.ToDictionary(snapshot => snapshot.Id, StringComparer.Ordinal);
