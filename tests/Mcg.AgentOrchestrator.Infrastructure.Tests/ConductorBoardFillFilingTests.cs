@@ -243,6 +243,111 @@ public sealed class ConductorBoardFillFilingTests
     }
 
     [Fact]
+    public void Prerequisite_added_after_assessment_refuses_filing_as_dependency_changed()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        Assert.Empty(h.Drafts.Item.Dependencies);
+        var draft = h.Assessed();
+        h.AddPrerequisite("Running");
+        Assert.Equal(draft.ChangeStamp, BoardFillReadyItemSelector.ChangeStamp(h.Drafts.Item));
+
+        var attempt = h.Host.AttemptFiling(draft.Id);
+
+        Assert.Equal("refused", attempt.Result);
+        Assert.Equal("not-fileable:dependency-changed", attempt.Reason);
+        Assert.True(attempt.Terminal);
+        Assert.Empty(h.Intake.Requests);
+        var stored = Assert.Single(Assert.Single(h.Drafts.Store.ReadAll()).Filings!);
+        Assert.Equal(attempt.Id, stored.Id);
+        Assert.True(stored.Terminal);
+        Assert.Equal("not-fileable:dependency-changed", stored.Reason);
+
+        h.Board = new(h.Policy.BoardFillTargetActiveGoals, new HashSet<string>());
+        h.Host.ServiceTick(h.Drafts.Kernel);
+        Assert.Empty(h.Intake.Requests);
+        using var receipt = JsonDocument.Parse(Assert.Single(h.FilingEvents()));
+        var detail = receipt.RootElement.GetProperty("detail").GetString();
+        Assert.Contains("result=refused", detail);
+        Assert.Contains("terminal=true reason=not-fileable:dependency-changed", detail);
+    }
+
+    [Fact]
+    public void Dependency_refusal_allows_redrafting_only_after_landing_and_other_refusals_still_exclude()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.AddPrerequisite("Running");
+        Assert.Equal("not-fileable:dependency-changed", h.Host.AttemptFiling(draft.Id).Reason);
+
+        Mcg.AgentOrchestrator.Infrastructure.BacklogItem? SelectItem()
+        {
+            var item = h.Drafts.Item;
+            return BoardFillReadyItemSelector.Select([item], [], h.Drafts.Store.AlreadyDrafted([item]),
+                h.Readiness, h.Drafts.Store.ReadAll());
+        }
+
+        Assert.Null(SelectItem());
+        h.AddPrerequisite("Merged");
+        Assert.Equal(draft.ChangeStamp, BoardFillReadyItemSelector.ChangeStamp(h.Drafts.Item));
+        Assert.Same(h.Drafts.Item, SelectItem());
+
+        var next = h.Assessed(fileable: false);
+        Assert.Equal("not-fileable:changed", h.Host.AttemptFiling(next.Id).Reason);
+        Assert.Null(SelectItem());
+    }
+
+    [Fact]
+    public void Readiness_evaluation_failure_refuses_retryably_without_intake()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.Readiness = _ => throw new IOException("Cannot read goals");
+
+        var attempt = h.Host.AttemptFiling(draft.Id);
+
+        Assert.Equal("refused", attempt.Result);
+        Assert.Equal("dependency-readiness-unavailable", attempt.Reason);
+        Assert.False(attempt.Terminal);
+        Assert.Empty(h.Intake.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Readiness_allows_filing_when_prerequisites_landed_or_absent(bool landed)
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        if (landed) h.AddPrerequisite("Merged");
+
+        var attempt = h.Host.AttemptFiling(draft.Id);
+
+        Assert.Equal("filed", attempt.Result);
+        Assert.Single(h.Intake.Requests);
+        Assert.Equal(1, h.ReadinessCalls);
+    }
+
+    [Fact]
+    public void Replay_of_created_goal_skips_readiness()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.Drafts.Store.BeginFiling(draft.Id, h.Drafts.Clock.UtcNow);
+        var created = h.Intake.File(new(draft.Id, h.Drafts.DraftPath, draft.BacklogItemId), default);
+        h.Readiness = _ => throw new InvalidOperationException("Unexpected replay evaluation");
+
+        var recovered = h.Host.AttemptFiling(draft.Id);
+        var replay = h.Host.AttemptFiling(draft.Id);
+
+        Assert.Equal("filed", recovered.Result);
+        Assert.Equal("replayed", recovered.Intake!.Kind);
+        Assert.Equal(created.GoalId, recovered.GoalId);
+        Assert.Equal("replayed", replay.Result);
+        Assert.Equal(created.GoalId, replay.GoalId);
+        Assert.Equal(0, h.ReadinessCalls);
+    }
+
+    [Fact]
     public void Already_filed_backlog_item_is_retired_on_first_pass_at_target()
     {
         using var h = new BoardFillFilingTestFixture();

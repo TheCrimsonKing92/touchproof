@@ -35,5 +35,5 @@ internal static class PreTesterOutOfDiffRerunEligibility
         return colon <= 0 || colon == value.Length - 1 ? null : new(value[..colon], value[(colon + 1)..]);
     }
 
-    private static string Normalize(string path) => path.Replace('\\', '/').Trim().TrimStart('.', '/');
+    private static string Normalize(string path) => RepositoryPath.Normalize(path);
 }

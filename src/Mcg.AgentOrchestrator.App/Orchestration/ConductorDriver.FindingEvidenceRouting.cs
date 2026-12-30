@@ -674,7 +674,7 @@ internal sealed partial class ConductorDriver
                 changedPathReads, failureMessages));
 
     internal static string NormalizeFindingEvidencePath(string? path) =>
-        (path ?? string.Empty).Replace('\\', '/').Trim().TrimStart('.', '/');
+        RepositoryPath.Normalize(path ?? string.Empty);
 
     internal ConductorParallelAcceptanceRunResult RunPreReviewBaselineArmFocusedEvidence(
         ConductorParallelAcceptanceCandidate candidate,

@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -244,7 +245,7 @@ internal static class ApparatusRedClassifier
 
         foreach (var changedPath in changedPaths)
         {
-            var normalized = changedPath.Replace('\\', '/').TrimStart('.', '/');
+            var normalized = RepositoryPath.Normalize(changedPath);
             if (ContainsBounded(message, normalized) ||
                 ContainsBounded(message, normalized.Replace('/', '\\')))
             {

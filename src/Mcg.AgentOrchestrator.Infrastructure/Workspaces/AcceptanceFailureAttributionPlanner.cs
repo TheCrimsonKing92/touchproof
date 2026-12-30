@@ -448,7 +448,7 @@ internal static class AcceptanceFailureAttributionPlanner
     }
 
     private static string NormalizePath(string path) =>
-        path.Replace('\\', '/').Trim().TrimStart('.', '/');
+        RepositoryPath.Normalize(path);
 
     private static AcceptanceTestFailureAttribution Attribution(
         string identity,

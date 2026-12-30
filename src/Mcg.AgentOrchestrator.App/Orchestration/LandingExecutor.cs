@@ -285,8 +285,22 @@ internal static partial class LandingExecutor
                 () => RepairAdmissionBlocker(staleRepairEvidence));
 
         var previousIntegrationRevision = TryResolveBranch(executionDirectory, IntegrationBranchName);
-        var integrationDiverged = previousIntegrationRevision is not null &&
-            RunGit(executionDirectory, "merge-base", "--is-ancestor", previousIntegrationRevision, boundMainRevision).ExitCode != 0;
+        var ancestry = previousIntegrationRevision is null ? null :
+            CommitAncestryReader.IsAncestor(executionDirectory, previousIntegrationRevision, boundMainRevision, GitRunner);
+        if (ancestry?.Outcome == CommitAncestryOutcome.Failed)
+        {
+            var command = ancestry.FailedCommand ?? throw new InvalidOperationException("Failed ancestry read requires a git command.");
+            var detail = !command.ProcessStarted ? "git did not start" :
+                command.DrainTimedOut ? "git output drain timed out" : $"git exited {command.ExitCode}";
+            var reason = $"git-ancestry-check-failed: merge-base --is-ancestor {previousIntegrationRevision} {boundMainRevision}: {detail}";
+            if (!string.IsNullOrWhiteSpace(command.Error))
+                reason += $": {command.Error.Trim()}";
+            OperatorInbox.RecordLandingEscalation(workspace, goal, reason, IntegrationBranchName);
+            eventWriter?.AppendGoalEscalated(goal.Id, GoalLifecycleState.Verified, goal.Status, reason, IntegrationBranchName);
+            return new LandingResult(goal.Id.Value, goalPrefix, new LandingDecision.Escalate(reason), IntegrationBranchName,
+                false, $"Parked on {IntegrationBranchName}: {reason}");
+        }
+        var integrationDiverged = ancestry?.Outcome == CommitAncestryOutcome.NotAncestor;
         landingFacts = landingFacts with
         {
             IntegrationAncestry = previousIntegrationRevision is null ? "absent" : integrationDiverged ? "diverged" : "on-bound-main"

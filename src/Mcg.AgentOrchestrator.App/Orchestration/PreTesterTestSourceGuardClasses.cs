@@ -17,7 +17,7 @@ internal static class PreTesterTestSourceGuardClasses
     internal static IReadOnlyList<FindingEvidenceSelection> Select(
         string worktreePath, IReadOnlyList<string> changedPaths)
     {
-        if (!changedPaths.Any(path => path.Replace('\\', '/').TrimStart('.', '/')
+        if (!changedPaths.Any(path => RepositoryPath.Normalize(path)
                 .StartsWith("tests/", StringComparison.OrdinalIgnoreCase))) return [];
         var root = Path.Combine(worktreePath, "tests");
         if (!Directory.Exists(root)) return [];

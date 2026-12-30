@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -37,7 +38,8 @@ internal sealed record BoardFillIntakeResult(string Kind, string? GoalId, string
 }
 internal sealed record BoardFillGoalBoard(int NonTerminalCount, IReadOnlySet<string> LinkedBacklogItemIds);
 internal sealed record BoardFillFilingSeams(IBoardFillGoalIntake Intake, Func<BoardFillGoalBoard> Board,
-    Func<string?> MainHead, Func<string, string, IReadOnlyList<string>?> ChangedPaths);
+    Func<string?> MainHead, Func<string, string, IReadOnlyList<string>?> ChangedPaths,
+    Func<IReadOnlyList<BacklogItem>, Func<BacklogItem, BacklogReadiness>>? Readiness = null);
 internal sealed record BoardFillDependencyResult(string GoalId, bool Applied, string Stdout, string Stderr, int ExitCode);
 internal sealed record BoardFillFilingCompetition(IReadOnlyList<string> DraftIds, string DecidedBy);
 internal sealed record BoardFillFilingAttempt(string Id, string RequestKey, DateTimeOffset StartedAt,

@@ -39,8 +39,26 @@ public sealed class BoardFillDailyAllowanceTests
         Assert.Equal(1, h.Store.StartedOnUtcDay(h.Clock.UtcNow));
     }
 
+    [Fact]
+    public void Dependency_changed_refusal_does_not_count_against_the_allowance()
+    {
+        using var h = new BoardFillAssessmentTestFixture();
+        var draft = h.Finished();
+        var attempt = h.Store.BeginFiling(draft.Id, h.Clock.UtcNow) with
+        {
+            Result = "refused", Terminal = true, Reason = "not-fileable:dependency-changed", FinishedAt = h.Clock.UtcNow
+        };
+        h.Store.FinishFiling(draft.Id, attempt);
+
+        Assert.Equal(0, h.Store.StartedOnUtcDay(h.Clock.UtcNow));
+        var other = attempt with { Reason = "not-fileable:owner-gated" };
+        Assert.Equal(1, BoardFillDailyAllowance.Count([draft with { Filings = [other] }], h.Clock.UtcNow));
+    }
+
     [Theory]
     [InlineData("draft", "stale-head", true)]
+    [InlineData("draft", "not-fileable:dependency-changed", false)]
+    [InlineData("draft", "not-fileable:dependency-changed,owner-gated", true)]
     [InlineData("draft", "not-fileable:backlog-linked", true)]
     [InlineData("draft", "not-fileable:owner-gated", true)]
     [InlineData("draft", "not-fileable:backlog-changed,owner-gated", true)]
