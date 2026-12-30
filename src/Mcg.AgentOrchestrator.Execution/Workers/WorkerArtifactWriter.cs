@@ -84,18 +84,18 @@ internal sealed partial class WorkerArtifactWriter
             File.WriteAllText(scratchIgnore, "*" + Environment.NewLine);
         }
 
-        WriteText(Path.Combine(contextDirectory, "objective.md"), BuildObjective(goal));
+        WriteText(Path.Combine(contextDirectory, WorkerContextFileNames.Objective), BuildObjective(goal));
         WriteOptionalArtifact(Path.Combine(contextDirectory, CriteriaSelfCheckPromptContext.FileName),
             CriteriaSelfCheckPromptContext.BuildArtifact(task.RequiredRole));
         WriteText(
-            Path.Combine(contextDirectory, "current-task.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.CurrentTask),
             BuildCurrentTaskForStack(task, workingDirectory, ProjectStackResolver.GuidanceStack(
                 ProjectStackResolver.Resolve(workingDirectory, _targetHome.ProjectHomeDirectory), _targetHome.IsOrchestratorHome), preserveCompleteArtifacts,
                 task.RequiredRole == AgentRole.Tester ? WorkerResultSubmission.PathFor(workingDirectory, goal.Id) : null,
                 _targetHome) +
             (task.RequiredRole is AgentRole.Tester or AgentRole.Reviewer &&
                 preflightFindings?.Any(line => line.StartsWith("GATE_TEST_SELECTOR_DIAGNOSTIC", StringComparison.Ordinal)) == true
-                ? Environment.NewLine + "Selector naming diagnostic: read subscription-preflight.md in this context. " +
+                ? Environment.NewLine + $"Selector naming diagnostic: read {WorkerContextFileNames.SubscriptionPreflight} in this context. " +
                     "Findings are advisory; use existing findings/evidence-request and audited obligation-rebind routes."
                 : string.Empty));
         var durablePlannerPlans = ResolveDurablePlannerPlans(goal.Tasks, task.Id);
@@ -103,23 +103,23 @@ internal sealed partial class WorkerArtifactWriter
         var durablePlan = durablePlannerPlans.Values.LastOrDefault(resolution => resolution.Succeeded);
         var plannerUsesDurableResearch = task.RequiredRole == AgentRole.Planner && durableResearch.Succeeded;
         WriteOptionalArtifact(
-            Path.Combine(contextDirectory, "research-notes.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.ResearchNotes),
             durableResearch.Succeeded ? durableResearch.Research : null);
         WriteOptionalArtifact(
-            Path.Combine(contextDirectory, "planner-plan.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.PlannerPlan),
             durablePlan?.Succeeded == true ? durablePlan.Plan : null);
         WriteText(
-            Path.Combine(contextDirectory, "prior-task-summaries.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.PriorTaskSummaries),
             BuildPriorTaskSummaries(goal.Tasks, task.Id, durablePlannerPlans));
         WriteText(
-            Path.Combine(contextDirectory, "prior-task-evidence.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.PriorTaskEvidence),
             BuildPriorTaskEvidence(
                 goal.Tasks,
                 task.Id,
                 durablePlannerPlans,
                 preserveCompleteArtifacts));
         WriteOptionalArtifact(
-            Path.Combine(contextDirectory, "prior-goal-evidence.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.PriorGoalEvidence),
             citedPriorEvidence);
         ReviewerChangedFileScopeException? reviewerScopeError = null;
         IReadOnlyList<string> changedFiles;
@@ -162,10 +162,10 @@ internal sealed partial class WorkerArtifactWriter
         var repositoryDiffs = WorkerRepositoryDiffArtifacts.Write(
             goal, contextDirectory, _gitContext, PriorVerificationMaxChars, preserveCompleteArtifacts);
         WriteText(
-            Path.Combine(contextDirectory, "deterministic-verification.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.DeterministicVerification),
             BuildDeterministicVerification(goal, task, workingDirectory, changedFiles, testImpactPlan, reviewerScopeError, reviewerScope));
         WriteText(
-            Path.Combine(contextDirectory, "workflow-brokers.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.WorkflowBrokers),
             BuildWorkflowBrokers(
                 goal,
                 task,
@@ -174,10 +174,10 @@ internal sealed partial class WorkerArtifactWriter
                 changedFiles,
                 testImpactPlan,
                 repositoryDiffs));
-        WriteText(Path.Combine(contextDirectory, "context-budget.md"), BuildContextBudget(goal, task, workingDirectory, plannerUsesDurableResearch, repositoryDiffs));
+        WriteText(Path.Combine(contextDirectory, WorkerContextFileNames.ContextBudget), BuildContextBudget(goal, task, workingDirectory, plannerUsesDurableResearch, repositoryDiffs));
         var selectedSkills = _skillSelector.SelectSkillRequirements(goal, task, workingDirectory);
-        WriteText(Path.Combine(contextDirectory, "selected-skills.md"), _skillSelector.BuildSelectedSkills(goal, task, workingDirectory, contextDirectory));
-        var sourceSurveyPath = Path.Combine(contextDirectory, "source-survey.md");
+        WriteText(Path.Combine(contextDirectory, WorkerContextFileNames.SelectedSkills), _skillSelector.BuildSelectedSkills(goal, task, workingDirectory, contextDirectory));
+        var sourceSurveyPath = Path.Combine(contextDirectory, WorkerContextFileNames.SourceSurvey);
         if (plannerUsesDurableResearch)
         {
             File.Delete(sourceSurveyPath);
@@ -187,15 +187,15 @@ internal sealed partial class WorkerArtifactWriter
             WriteText(sourceSurveyPath, _sourceSurvey.BuildSourceSurvey(goal, task, workingDirectory));
         }
         WriteText(
-            Path.Combine(contextDirectory, "diff-summary.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.DiffSummary),
             _gitContext.BuildDiffSummary(workingDirectory, preserveCompleteArtifacts));
         if (preflightFindings is { Count: > 0 })
         {
-            WriteText(Path.Combine(contextDirectory, "subscription-preflight.md"), BuildPreflight(preflightFindings));
+            WriteText(Path.Combine(contextDirectory, WorkerContextFileNames.SubscriptionPreflight), BuildPreflight(preflightFindings));
         }
 
         WriteText(
-            Path.Combine(contextDirectory, "digest.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.Digest),
             BuildDigest(
                 goal,
                 task,
@@ -212,9 +212,9 @@ internal sealed partial class WorkerArtifactWriter
             .Concat(answeredEvidenceTexts ?? []);
         var storeReferences = WriteStoreReferences(contextDirectory, storeSources, orchestratorStoreRoot, clock ?? new SystemClock());
         WriteText(
-            Path.Combine(contextDirectory, "manifest.md"),
+            Path.Combine(contextDirectory, WorkerContextFileNames.Manifest),
             BuildManifest(goal, task, workingDirectory, guidanceFiles, preflightFindings, contextDirectory, plannerUsesDurableResearch, storeReferences, repositoryDiffs));
-        WriteText(Path.Combine(contextDirectory, "context-package.json"), BuildContextPackage(goal, task, contextDirectory, storeReferences));
+        WriteText(Path.Combine(contextDirectory, WorkerContextFileNames.ContextPackage), BuildContextPackage(goal, task, contextDirectory, storeReferences));
         WriteArtifactRegistry(contextDirectory, goal, task, workingDirectory, guidanceFiles, preflightFindings, storeReferences, repositoryDiffs);
         SnapshotCurrentPackage(contextDirectory, task.Id, guidanceFiles);
         RolePackageRetention.Retain(orchestratorStoreRoot, goal.Id, task.Id, Path.Combine(contextDirectory, "packages", task.Id.Value), clock ?? new SystemClock());
@@ -334,26 +334,26 @@ internal sealed partial class WorkerArtifactWriter
             lines.Add(string.Empty);
         }
         lines.Add("## Evidence Pointers");
-        lines.Add("- current-task.md: current task brief and verification plan.");
-        lines.Add("- objective.md: full goal objective.");
-        lines.Add("- deterministic-verification.md: deterministic checklist of manifest presence, verification records, worker result contracts, and generated-path risk.");
-        lines.Add("- selected-skills.md: deterministic local skill selection with paths, reasons, and usage notes.");
+        lines.Add($"- {WorkerContextFileNames.CurrentTask}: current task brief and verification plan.");
+        lines.Add($"- {WorkerContextFileNames.Objective}: full goal objective.");
+        lines.Add($"- {WorkerContextFileNames.DeterministicVerification}: deterministic checklist of manifest presence, verification records, worker result contracts, and generated-path risk.");
+        lines.Add($"- {WorkerContextFileNames.SelectedSkills}: deterministic local skill selection with paths, reasons, and usage notes.");
         if (!plannerUsesDurableResearch)
         {
-            lines.Add("- source-survey.md: compact repository source inventory and task-term matches.");
+            lines.Add($"- {WorkerContextFileNames.SourceSurvey}: compact repository source inventory and task-term matches.");
         }
-        lines.Add("- diff-summary.md: compact git status and changed-file summary for current workspace state.");
+        lines.Add($"- {WorkerContextFileNames.DiffSummary}: compact git status and changed-file summary for current workspace state.");
         lines.AddRange(WorkerRepositoryDiffArtifacts.IndexLines(repositoryDiffs));
         if (preflightFindings is { Count: > 0 })
         {
-            lines.Add("- subscription-preflight.md: deterministic profile, sandbox, worktree, retry, and capability status for this dispatch.");
+            lines.Add($"- {WorkerContextFileNames.SubscriptionPreflight}: deterministic profile, sandbox, worktree, retry, and capability status for this dispatch.");
         }
 
-        lines.Add("- prior-task-summaries.md: compact prior task summaries; read before full evidence.");
-        lines.Add("- prior-task-evidence.md: fuller prior verification output; read after summaries when needed.");
+        lines.Add($"- {WorkerContextFileNames.PriorTaskSummaries}: compact prior task summaries; read before full evidence.");
+        lines.Add($"- {WorkerContextFileNames.PriorTaskEvidence}: fuller prior verification output; read after summaries when needed.");
         if (hasCitedPriorEvidence)
         {
-            lines.Add("- prior-goal-evidence.md: bounded classifier receipts and verification summaries for prior goal/task ids cited by the brief.");
+            lines.Add($"- {WorkerContextFileNames.PriorGoalEvidence}: bounded classifier receipts and verification summaries for prior goal/task ids cited by the brief.");
         }
         if (File.Exists(Path.Combine(workingDirectory, ".orchestrator-handoff.md")))
         {
@@ -669,7 +669,7 @@ internal sealed partial class WorkerArtifactWriter
         var brokerCommandHint = TargetToolchainDetector.GetBrokerCommandHint(toolchain, goalPrefix, attemptName);
         var planningRole = task.RequiredRole is AgentRole.Planner or AgentRole.Researcher;
         var developerBuildOnly = toolchain == Toolchain.Dotnet && task.RequiredRole == AgentRole.Developer &&
-            !BuildRoleVisibility("deterministic-verification.md").Contains(task.RequiredRole.ToString(), StringComparer.Ordinal);
+            !BuildRoleVisibility(WorkerContextFileNames.DeterministicVerification).Contains(task.RequiredRole.ToString(), StringComparer.Ordinal);
         var lines = new List<string>
         {
             "# Workflow Brokers",
@@ -694,14 +694,14 @@ internal sealed partial class WorkerArtifactWriter
         {
             lines.AddRange([
                 "- build-test-selection",
-                "  Artifact: deterministic-verification.md",
+                $"  Artifact: {WorkerContextFileNames.DeterministicVerification}",
                 $"  Use for: choosing focused tests, identifying required checks, and {brokerNote}.",
                 $"  Suggested command shape: `{brokerCommandHint}`",
                 $"  Current recommendation: {testImpactPlan.Summary}",
                 $"  Current commands: {(testImpactCommands.Length == 0 ? "(none)" : string.Join(" ; ", testImpactCommands))}",
                 "  Failure handling: failing required checks are actionable verification failures; include the command and exit evidence.",
                 "- static-policy-checks",
-                "  Artifact: deterministic-verification.md",
+                $"  Artifact: {WorkerContextFileNames.DeterministicVerification}",
                 "  Use for: required verification policy, generated-path risk, worker-result contract checks, and manifest presence.",
                 $"  Current policy: {verificationPolicy.Summary}",
                 "  Failure handling: required policy failures block acceptance until fixed or explicitly explained.",
@@ -713,7 +713,7 @@ internal sealed partial class WorkerArtifactWriter
         {
             lines.AddRange([
                 "- diff-summary",
-                "  Artifact: diff-summary.md",
+                $"  Artifact: {WorkerContextFileNames.DiffSummary}",
                 "  Use for: existing workspace changes, changed files, diff stat, and generated-output noise checks.",
                 "  Failure handling: unexpected dirty files are blockers unless they are part of the assigned task.",
             ]);
@@ -731,7 +731,7 @@ internal sealed partial class WorkerArtifactWriter
         {
             lines.AddRange([
                 "- acceptance-evidence",
-                "  Artifact: deterministic-verification.md plus current-task.md",
+                $"  Artifact: {WorkerContextFileNames.DeterministicVerification} plus {WorkerContextFileNames.CurrentTask}",
                 "  Use for: acceptance manifest status, verification history, model-fit evidence, and WORKER_RESULT completeness.",
                 "  Failure handling: missing acceptance evidence should become an explicit blocker or a verify command, not a silent pass.",
             ]);
@@ -766,9 +766,9 @@ internal sealed partial class WorkerArtifactWriter
                 lines.IndexOf("- diff-summary"),
                 [
                     "- source-survey",
-                    "  Artifact: source-survey.md",
+                    $"  Artifact: {WorkerContextFileNames.SourceSurvey}",
                     "  Use for: bounded source discovery, likely tests, public symbols, call-site hints, and ownership hints.",
-                    "  Failure handling: if source-survey.md is missing or stale, run a narrow `rg --files` scoped to the task path before editing."
+                    $"  Failure handling: if {WorkerContextFileNames.SourceSurvey} is missing or stale, run a narrow `rg --files` scoped to the task path before editing."
                 ]);
         }
 
@@ -795,24 +795,24 @@ internal sealed partial class WorkerArtifactWriter
             $"Working directory: {workingDirectory}",
             string.Empty,
             "## Budget",
-            $"- digest.md inline target: {DigestTextMaxChars} chars per text section, {DigestEvidenceMaxChars} chars per evidence section.",
-            $"- prior-task-evidence.md retrieval budget: {PriorVerificationMaxChars} chars.",
-            $"- diff-summary.md retrieval budget: {WorkerGitContext.DiffSummaryRetrievalMaxChars} chars.",
+            $"- {WorkerContextFileNames.Digest} inline target: {DigestTextMaxChars} chars per text section, {DigestEvidenceMaxChars} chars per evidence section.",
+            $"- {WorkerContextFileNames.PriorTaskEvidence} retrieval budget: {PriorVerificationMaxChars} chars.",
+            $"- {WorkerContextFileNames.DiffSummary} retrieval budget: {WorkerGitContext.DiffSummaryRetrievalMaxChars} chars.",
             "- guidance files are copied completely and hash-attested; delivery mode is selected by worker-profile policy capability.",
             "- Large paid prompt risk is evaluated before dispatch; prefer handles below over copying large artifacts into task prose.",
             string.Empty,
             "## Retrieval Handles",
-            "- artifact-registry.json: authoritative list of artifacts, byte counts, hashes, freshness, and role visibility.",
-            "- manifest.md: human-readable artifact descriptions and role priorities.",
-            "- context-package.json: task package path and missing-artifact fallback guidance.",
+            $"- {WorkerContextFileNames.ArtifactRegistry}: authoritative list of artifacts, byte counts, hashes, freshness, and role visibility.",
+            $"- {WorkerContextFileNames.Manifest}: human-readable artifact descriptions and role priorities.",
+            $"- {WorkerContextFileNames.ContextPackage}: task package path and missing-artifact fallback guidance.",
             string.Empty,
             "## Decisions",
-            "- embed: digest.md, current-task.md, and role artifact priorities because they are compact mandatory orientation.",
+            $"- embed: {WorkerContextFileNames.Digest}, {WorkerContextFileNames.CurrentTask}, and role artifact priorities because they are compact mandatory orientation.",
             plannerUsesDurableResearch
-                ? "- summarize: prior-task-summaries.md, diff-summary.md, selected-skills.md, workflow-brokers.md, and deterministic-verification.md before opening full content."
-                : "- summarize: prior-task-summaries.md, source-survey.md, diff-summary.md, selected-skills.md, workflow-brokers.md, and deterministic-verification.md before opening full content.",
-            "- retrieve by handle: prior-task-evidence.md and copied guidance files only when their summaries, hashes, or task needs require them.",
-            "- omit from prompt prose: full logs, full diffs, generated artifacts, and unrelated guidance; use artifact-registry.json handles instead.",
+                ? $"- summarize: {WorkerContextFileNames.PriorTaskSummaries}, {WorkerContextFileNames.DiffSummary}, {WorkerContextFileNames.SelectedSkills}, {WorkerContextFileNames.WorkflowBrokers}, and {WorkerContextFileNames.DeterministicVerification} before opening full content."
+                : $"- summarize: {WorkerContextFileNames.PriorTaskSummaries}, {WorkerContextFileNames.SourceSurvey}, {WorkerContextFileNames.DiffSummary}, {WorkerContextFileNames.SelectedSkills}, {WorkerContextFileNames.WorkflowBrokers}, and {WorkerContextFileNames.DeterministicVerification} before opening full content.",
+            $"- retrieve by handle: {WorkerContextFileNames.PriorTaskEvidence} and copied guidance files only when their summaries, hashes, or task needs require them.",
+            $"- omit from prompt prose: full logs, full diffs, generated artifacts, and unrelated guidance; use {WorkerContextFileNames.ArtifactRegistry} handles instead.",
             string.Empty,
             "## Current Estimate Inputs",
             $"- completed prior tasks before this task: {completedPriorTasks}",
@@ -856,7 +856,7 @@ internal sealed partial class WorkerArtifactWriter
             {
                 var resolution = durablePlannerPlans[priorTask.Id];
                 lines.Add(resolution.Succeeded
-                    ? "Durable plan: complete Planner plan is in prior-task-evidence.md and is required implementation input."
+                    ? $"Durable plan: complete Planner plan is in {WorkerContextFileNames.PriorTaskEvidence} and is required implementation input."
                     : $"Durable plan: UNAVAILABLE ({resolution.Diagnostic}); retry Planner before implementation.");
             }
         }
@@ -1204,27 +1204,27 @@ internal sealed partial class WorkerArtifactWriter
             $"Working directory: {workingDirectory}",
             string.Empty,
             "## Artifacts",
-            "- artifact-registry.json: machine-readable artifact registry with relative paths, hashes, byte counts, summaries, freshness, and role visibility.",
-            "- digest.md: compact role-aware summary of objective, current task, prior outcomes, verification status, evidence pointers, and open risks/blockers.",
-            "- objective.md: full goal objective and goal status.",
-            "- current-task.md: current task description, role, working directory, verification plan, and retry evidence when present.",
-            "- deterministic-verification.md: deterministic checklist of manifest presence, verification records, worker result contracts, and generated-path risk.",
+            $"- {WorkerContextFileNames.ArtifactRegistry}: machine-readable artifact registry with relative paths, hashes, byte counts, summaries, freshness, and role visibility.",
+            $"- {WorkerContextFileNames.Digest}: compact role-aware summary of objective, current task, prior outcomes, verification status, evidence pointers, and open risks/blockers.",
+            $"- {WorkerContextFileNames.Objective}: full goal objective and goal status.",
+            $"- {WorkerContextFileNames.CurrentTask}: current task description, role, working directory, verification plan, and retry evidence when present.",
+            $"- {WorkerContextFileNames.DeterministicVerification}: deterministic checklist of manifest presence, verification records, worker result contracts, and generated-path risk.",
             plannerUsesDurableResearch
-                ? "- workflow-brokers.md: deterministic broker actions for build/test selection, diff summary, acceptance evidence, and backlog/log evidence."
-                : "- workflow-brokers.md: deterministic broker actions for build/test selection, source survey, diff summary, acceptance evidence, and backlog/log evidence.",
-            "- context-budget.md: deterministic prompt budget policy, retrieval handles, and embed/summarize/retrieve/omit decisions.",
-            "- selected-skills.md: deterministic skill selection with skill paths, availability, reasons, and usage notes.",
-            "- diff-summary.md: compact git status, changed files, and diff stat for the workspace.",
-            "- prior-task-summaries.md: compact prior task summaries with changed files, behavior changes, verification commands/results, risks, and model fit.",
-            "- prior-task-evidence.md: prior completed task verification evidence with a larger file budget than inline prompts.",
-            "- context-package.json: task-scoped package metadata and fallback guidance for this dispatch."
+                ? $"- {WorkerContextFileNames.WorkflowBrokers}: deterministic broker actions for build/test selection, diff summary, acceptance evidence, and backlog/log evidence."
+                : $"- {WorkerContextFileNames.WorkflowBrokers}: deterministic broker actions for build/test selection, source survey, diff summary, acceptance evidence, and backlog/log evidence.",
+            $"- {WorkerContextFileNames.ContextBudget}: deterministic prompt budget policy, retrieval handles, and embed/summarize/retrieve/omit decisions.",
+            $"- {WorkerContextFileNames.SelectedSkills}: deterministic skill selection with skill paths, availability, reasons, and usage notes.",
+            $"- {WorkerContextFileNames.DiffSummary}: compact git status, changed files, and diff stat for the workspace.",
+            $"- {WorkerContextFileNames.PriorTaskSummaries}: compact prior task summaries with changed files, behavior changes, verification commands/results, risks, and model fit.",
+            $"- {WorkerContextFileNames.PriorTaskEvidence}: prior completed task verification evidence with a larger file budget than inline prompts.",
+            $"- {WorkerContextFileNames.ContextPackage}: task-scoped package metadata and fallback guidance for this dispatch."
         };
 
         lines.AddRange(WorkerRepositoryDiffArtifacts.IndexLines(repositoryDiffs));
         if (!string.IsNullOrWhiteSpace(contextDirectory) &&
-            File.Exists(Path.Combine(contextDirectory, "prior-goal-evidence.md")))
+            File.Exists(Path.Combine(contextDirectory, WorkerContextFileNames.PriorGoalEvidence)))
         {
-            lines.Add("- prior-goal-evidence.md: bounded stored classifier receipts and verification summaries for prior evidence cited by the brief.");
+            lines.Add($"- {WorkerContextFileNames.PriorGoalEvidence}: bounded stored classifier receipts and verification summaries for prior evidence cited by the brief.");
         }
 
         if (CriteriaSelfCheckPromptContext.BuildArtifact(task.RequiredRole) is not null)
@@ -1235,26 +1235,26 @@ internal sealed partial class WorkerArtifactWriter
             lines.Add($"- {LinkedBacklogRecordEvidence.FileName}: full linked backlog record; delivery mode OnDemandFile; read before planning.");
 
         if (!string.IsNullOrWhiteSpace(contextDirectory) &&
-            File.Exists(Path.Combine(contextDirectory, "research-notes.md")))
+            File.Exists(Path.Combine(contextDirectory, WorkerContextFileNames.ResearchNotes)))
         {
-            lines.Add("- research-notes.md: complete validated Researcher artifact; pinned and never summarized.");
+            lines.Add($"- {WorkerContextFileNames.ResearchNotes}: complete validated Researcher artifact; pinned and never summarized.");
         }
 
         if (!string.IsNullOrWhiteSpace(contextDirectory) &&
-            File.Exists(Path.Combine(contextDirectory, "planner-plan.md")))
+            File.Exists(Path.Combine(contextDirectory, WorkerContextFileNames.PlannerPlan)))
         {
-            lines.Add("- planner-plan.md: complete validated Planner artifact; pinned and never summarized.");
+            lines.Add($"- {WorkerContextFileNames.PlannerPlan}: complete validated Planner artifact; pinned and never summarized.");
         }
 
         if (string.IsNullOrWhiteSpace(contextDirectory) ||
-            File.Exists(Path.Combine(contextDirectory, "source-survey.md")))
+            File.Exists(Path.Combine(contextDirectory, WorkerContextFileNames.SourceSurvey)))
         {
-            lines.Add("- source-survey.md: compact repository source inventory, directory counts, task-term file matches, public API symbols, likely tests, call-site hints, and ownership hints.");
+            lines.Add($"- {WorkerContextFileNames.SourceSurvey}: compact repository source inventory, directory counts, task-term file matches, public API symbols, likely tests, call-site hints, and ownership hints.");
         }
 
         if (preflightFindings is { Count: > 0 })
         {
-            lines.Add("- subscription-preflight.md: deterministic profile, sandbox, worktree, retry, and capability checks evaluated before dispatch.");
+            lines.Add($"- {WorkerContextFileNames.SubscriptionPreflight}: deterministic profile, sandbox, worktree, retry, and capability checks evaluated before dispatch.");
         }
 
         foreach (var guidanceFile in guidanceFiles)
@@ -1269,7 +1269,7 @@ internal sealed partial class WorkerArtifactWriter
         lines.AddRange(BuildRoleArtifactPriorities(task.RequiredRole, plannerUsesDurableResearch, ScoutRoundPolicy.IsScoutPlanner(goal, task)));
         lines.Add(string.Empty);
         lines.Add("## Missing Artifact Fallback");
-        lines.Add("If an artifact listed here is missing or has a failed hash in artifact-registry.json, read digest.md first, then current-task.md, prior-task-summaries.md, and diff-summary.md. Treat missing prior-task-evidence.md as a verification gap and report it in WORKER_RESULT blockers instead of guessing.");
+        lines.Add($"If an artifact listed here is missing or has a failed hash in {WorkerContextFileNames.ArtifactRegistry}, read {WorkerContextFileNames.Digest} first, then {WorkerContextFileNames.CurrentTask}, {WorkerContextFileNames.PriorTaskSummaries}, and {WorkerContextFileNames.DiffSummary}. Treat missing {WorkerContextFileNames.PriorTaskEvidence} as a verification gap and report it in WORKER_RESULT blockers instead of guessing.");
         AppendStoreReferenceManifest(lines, storeReferences);
 
         return string.Join(Environment.NewLine, lines);
@@ -1283,7 +1283,7 @@ internal sealed partial class WorkerArtifactWriter
             task.Id.Value,
             Path.Combine(contextDirectory, "packages", task.Id.Value),
             DateTimeOffset.UtcNow,
-            "Read digest.md first, then manifest.md and artifact-registry.json. If a referenced artifact is missing or hash verification fails, fall back to current-task.md, prior-task-summaries.md, and diff-summary.md; report the missing artifact as a blocker before using stale or guessed evidence.",
+            $"Read {WorkerContextFileNames.Digest} first, then {WorkerContextFileNames.Manifest} and {WorkerContextFileNames.ArtifactRegistry}. If a referenced artifact is missing or hash verification fails, fall back to {WorkerContextFileNames.CurrentTask}, {WorkerContextFileNames.PriorTaskSummaries}, and {WorkerContextFileNames.DiffSummary}; report the missing artifact as a blocker before using stale or guessed evidence.",
             storeReferences.Any(reference => reference.Resolved)
                 ? storeReferences.Where(reference => reference.Resolved).Select(reference => reference.RelativePath!).ToArray() : null);
         return JsonSerializer.Serialize(package, RegistryJsonOptions);
@@ -1295,7 +1295,7 @@ internal sealed partial class WorkerArtifactWriter
         var packageDirectory = Path.Combine(contextDirectory, "packages", taskId.Value);
         Directory.CreateDirectory(packageDirectory);
         // Optional artifacts must not survive a refresh after their source disappears.
-        File.Delete(Path.Combine(packageDirectory, "prior-goal-evidence.md"));
+        File.Delete(Path.Combine(packageDirectory, WorkerContextFileNames.PriorGoalEvidence));
         WorkerRepositoryDiffArtifacts.DeleteStaleArtifacts(packageDirectory);
         DeleteLinkedBacklogFile(Path.Combine(packageDirectory, LinkedBacklogRecordEvidence.FileName));
         SnapshotStoreReferences(contextDirectory, packageDirectory);
@@ -1332,18 +1332,18 @@ internal sealed partial class WorkerArtifactWriter
     {
         var artifactNames = new List<string>
         {
-            "digest.md",
-            "objective.md",
-            "current-task.md",
-            "deterministic-verification.md",
-            "workflow-brokers.md",
-            "context-budget.md",
-            "selected-skills.md",
-            "diff-summary.md",
-            "prior-task-summaries.md",
-            "prior-task-evidence.md",
-            "manifest.md",
-            "context-package.json"
+            WorkerContextFileNames.Digest,
+            WorkerContextFileNames.Objective,
+            WorkerContextFileNames.CurrentTask,
+            WorkerContextFileNames.DeterministicVerification,
+            WorkerContextFileNames.WorkflowBrokers,
+            WorkerContextFileNames.ContextBudget,
+            WorkerContextFileNames.SelectedSkills,
+            WorkerContextFileNames.DiffSummary,
+            WorkerContextFileNames.PriorTaskSummaries,
+            WorkerContextFileNames.PriorTaskEvidence,
+            WorkerContextFileNames.Manifest,
+            WorkerContextFileNames.ContextPackage
         };
 
         if (WorkerStandingRules.ContextFileNameForRole(task.RequiredRole) is { } standingRulesFile)
@@ -1351,7 +1351,7 @@ internal sealed partial class WorkerArtifactWriter
             artifactNames.Add(standingRulesFile);
         }
 
-        foreach (var optionalArtifact in new[] { "research-notes.md", "planner-plan.md", "source-survey.md", "prior-goal-evidence.md", CriteriaSelfCheckPromptContext.FileName })
+        foreach (var optionalArtifact in new[] { WorkerContextFileNames.ResearchNotes, WorkerContextFileNames.PlannerPlan, WorkerContextFileNames.SourceSurvey, WorkerContextFileNames.PriorGoalEvidence, CriteriaSelfCheckPromptContext.FileName })
         {
             if (File.Exists(Path.Combine(contextDirectory, optionalArtifact)))
             {
@@ -1361,7 +1361,7 @@ internal sealed partial class WorkerArtifactWriter
 
         if (preflightFindings is { Count: > 0 })
         {
-            artifactNames.Add("subscription-preflight.md");
+            artifactNames.Add(WorkerContextFileNames.SubscriptionPreflight);
         }
 
         artifactNames.AddRange(repositoryDiffs);
@@ -1389,7 +1389,7 @@ internal sealed partial class WorkerArtifactWriter
             entries,
             entries.All(entry => entry.Exists && entry.HashVerified));
 
-        WriteText(Path.Combine(contextDirectory, "artifact-registry.json"), JsonSerializer.Serialize(registry, RegistryJsonOptions));
+        WriteText(Path.Combine(contextDirectory, WorkerContextFileNames.ArtifactRegistry), JsonSerializer.Serialize(registry, RegistryJsonOptions));
     }
 
     private static ContextArtifactRegistryEntry BuildRegistryEntry(string contextDirectory, string relativePath, AgentRole currentRole)
@@ -1425,25 +1425,25 @@ internal sealed partial class WorkerArtifactWriter
         return relativePath switch
         {
             LinkedBacklogRecordEvidence.FileName => "Full linked backlog record available on demand before planning.",
-            "digest.md" => "Compact role-aware current context and evidence pointers.",
-            "objective.md" => "Full goal objective and status.",
-            "current-task.md" => "Current task, verification plan, retry evidence, and worker result contract schema.",
+            WorkerContextFileNames.Digest => "Compact role-aware current context and evidence pointers.",
+            WorkerContextFileNames.Objective => "Full goal objective and status.",
+            WorkerContextFileNames.CurrentTask => "Current task, verification plan, retry evidence, and worker result contract schema.",
             CriteriaSelfCheckPromptContext.FileName => "Full optional Developer criteria self-check procedure or attestation instructions.",
-            "deterministic-verification.md" => "Deterministic verification checklist before LLM review.",
-            "workflow-brokers.md" => "Deterministic broker action manifest for common worker chores.",
-            "context-budget.md" => "Prompt budget policy with artifact retrieval handles and embed/retrieve decisions.",
-            "selected-skills.md" => "Deterministic local skill selection with availability and usage notes.",
-            "research-notes.md" => "Complete validated Researcher artifact retained outside generic context trimming.",
-            "planner-plan.md" => "Complete validated Planner artifact retained outside generic context trimming.",
-            "source-survey.md" => "Compact repository source inventory, task-term matches, symbols, tests, call-site hints, and ownership hints.",
-            "diff-summary.md" => "Compact git status, changed files, and diff stat.",
+            WorkerContextFileNames.DeterministicVerification => "Deterministic verification checklist before LLM review.",
+            WorkerContextFileNames.WorkflowBrokers => "Deterministic broker action manifest for common worker chores.",
+            WorkerContextFileNames.ContextBudget => "Prompt budget policy with artifact retrieval handles and embed/retrieve decisions.",
+            WorkerContextFileNames.SelectedSkills => "Deterministic local skill selection with availability and usage notes.",
+            WorkerContextFileNames.ResearchNotes => "Complete validated Researcher artifact retained outside generic context trimming.",
+            WorkerContextFileNames.PlannerPlan => "Complete validated Planner artifact retained outside generic context trimming.",
+            WorkerContextFileNames.SourceSurvey => "Compact repository source inventory, task-term matches, symbols, tests, call-site hints, and ownership hints.",
+            WorkerContextFileNames.DiffSummary => "Compact git status, changed files, and diff stat.",
             _ when WorkerRepositoryDiffArtifacts.IsSupplementalName(relativePath) => WorkerRepositoryDiffArtifacts.Summary(relativePath),
-            "prior-task-summaries.md" => "Compact prior task outcomes and verification summaries.",
-            "prior-task-evidence.md" => "Larger prior verification evidence for targeted inspection.",
-            "prior-goal-evidence.md" => "Bounded stored classifier receipts and verification summaries for cited prior goals/tasks.",
-            "manifest.md" => "Human-readable artifact descriptions and role priorities.",
-            "context-package.json" => "Task-scoped context package metadata and missing-artifact fallback guidance.",
-            "subscription-preflight.md" => "Subscription dispatch preflight findings.",
+            WorkerContextFileNames.PriorTaskSummaries => "Compact prior task outcomes and verification summaries.",
+            WorkerContextFileNames.PriorTaskEvidence => "Larger prior verification evidence for targeted inspection.",
+            WorkerContextFileNames.PriorGoalEvidence => "Bounded stored classifier receipts and verification summaries for cited prior goals/tasks.",
+            WorkerContextFileNames.Manifest => "Human-readable artifact descriptions and role priorities.",
+            WorkerContextFileNames.ContextPackage => "Task-scoped context package metadata and missing-artifact fallback guidance.",
+            WorkerContextFileNames.SubscriptionPreflight => "Subscription dispatch preflight findings.",
             "AGENTS.md" => "Repository-local agent instructions.",
             WorkerStandingRules.ContextFileName => "Standing rules for the current Developer or Tester task.",
             WorkerStandingRules.PlannerContextFileName => "Standing Planner mapping and citation rules.",
@@ -1458,18 +1458,18 @@ internal sealed partial class WorkerArtifactWriter
         return relativePath switch
         {
             LinkedBacklogRecordEvidence.FileName => "read from the backlog store at dispatch preparation",
-            "prior-task-evidence.md" or "prior-task-summaries.md" => "generated from completed prior task verification records at dispatch preparation",
-            "prior-goal-evidence.md" => "resolved read-only from prior goal/task snapshots explicitly cited by author-controlled brief fields",
-            "deterministic-verification.md" => "generated from current task state and prior verification records at dispatch preparation",
-            "workflow-brokers.md" => "generated from current task, changed files, verification policy, and deterministic broker availability at dispatch preparation",
-            "context-budget.md" => "generated from role, current task, prompt budget constants, prior task count, and selected skill availability at dispatch preparation",
-            "selected-skills.md" => "generated from role, objective, task text, verification plan, and repository skill files at dispatch preparation",
-            "research-notes.md" or "planner-plan.md" => "materialized byte-complete from the latest validated upstream durable receipt",
-            "source-survey.md" => "generated from source files, objective, task text, and verification plan in the working directory at dispatch preparation",
-            "diff-summary.md" => "generated from git status and diff commands in the working directory at dispatch preparation",
+            WorkerContextFileNames.PriorTaskEvidence or WorkerContextFileNames.PriorTaskSummaries => "generated from completed prior task verification records at dispatch preparation",
+            WorkerContextFileNames.PriorGoalEvidence => "resolved read-only from prior goal/task snapshots explicitly cited by author-controlled brief fields",
+            WorkerContextFileNames.DeterministicVerification => "generated from current task state and prior verification records at dispatch preparation",
+            WorkerContextFileNames.WorkflowBrokers => "generated from current task, changed files, verification policy, and deterministic broker availability at dispatch preparation",
+            WorkerContextFileNames.ContextBudget => "generated from role, current task, prompt budget constants, prior task count, and selected skill availability at dispatch preparation",
+            WorkerContextFileNames.SelectedSkills => "generated from role, objective, task text, verification plan, and repository skill files at dispatch preparation",
+            WorkerContextFileNames.ResearchNotes or WorkerContextFileNames.PlannerPlan => "materialized byte-complete from the latest validated upstream durable receipt",
+            WorkerContextFileNames.SourceSurvey => "generated from source files, objective, task text, and verification plan in the working directory at dispatch preparation",
+            WorkerContextFileNames.DiffSummary => "generated from git status and diff commands in the working directory at dispatch preparation",
             _ when WorkerRepositoryDiffArtifacts.IsSupplementalName(relativePath) => "generated from the declared repository's goal worktree at dispatch preparation",
-            "context-package.json" => "generated with the current task package at dispatch preparation",
-            "subscription-preflight.md" => "generated from subscription preflight immediately before dispatch preparation",
+            WorkerContextFileNames.ContextPackage => "generated with the current task package at dispatch preparation",
+            WorkerContextFileNames.SubscriptionPreflight => "generated from subscription preflight immediately before dispatch preparation",
             "AGENTS.md" => "copied from working directory at dispatch preparation",
             _ when relativePath.StartsWith("store-refs/", StringComparison.Ordinal) => "resolved read-only from an explicit store reference at dispatch preparation",
             _ when relativePath.StartsWith(".agents/skills/", StringComparison.Ordinal) => "copied from the orchestrator skill directory at dispatch preparation",
@@ -1484,15 +1484,15 @@ internal sealed partial class WorkerArtifactWriter
             LinkedBacklogRecordEvidence.FileName => ["Planner"],
             WorkerStandingRules.ContextFileName => ["Developer", "Tester"],
             WorkerStandingRules.PlannerContextFileName => ["Planner"],
-            "deterministic-verification.md" => ["Tester", "Reviewer"],
+            WorkerContextFileNames.DeterministicVerification => ["Tester", "Reviewer"],
             CriteriaSelfCheckPromptContext.FileName => ["Developer", "Tester", "Reviewer"],
-            "diff-summary.md" => ["Developer", "Tester", "Reviewer"],
+            WorkerContextFileNames.DiffSummary => ["Developer", "Tester", "Reviewer"],
             _ when WorkerRepositoryDiffArtifacts.IsSupplementalName(relativePath) => ["Planner", "Researcher", "Developer", "Tester", "Reviewer"],
-            "subscription-preflight.md" => ["Developer", "Tester", "Reviewer"],
-            "prior-task-evidence.md" => ["Developer", "Tester", "Reviewer"],
-            "prior-goal-evidence.md" => ["Planner", "Researcher", "Developer", "Tester", "Reviewer"],
-            "research-notes.md" => ["Planner", "Developer", "Tester", "Reviewer"],
-            "planner-plan.md" => ["Developer", "Tester", "Reviewer"],
+            WorkerContextFileNames.SubscriptionPreflight => ["Developer", "Tester", "Reviewer"],
+            WorkerContextFileNames.PriorTaskEvidence => ["Developer", "Tester", "Reviewer"],
+            WorkerContextFileNames.PriorGoalEvidence => ["Planner", "Researcher", "Developer", "Tester", "Reviewer"],
+            WorkerContextFileNames.ResearchNotes => ["Planner", "Developer", "Tester", "Reviewer"],
+            WorkerContextFileNames.PlannerPlan => ["Developer", "Tester", "Reviewer"],
             "AGENTS.md" => ["Planner", "Researcher", "Developer", "Tester", "Reviewer"],
             _ => ["Planner", "Researcher", "Developer", "Tester", "Reviewer"]
         };
@@ -1546,12 +1546,12 @@ internal sealed partial class WorkerArtifactWriter
         {
             return
             [
-                "- 1. artifact-registry.json: confirm available artifacts, hashes, and freshness before opening content.",
-                "- 2. source-survey.md: inspect the bounded current-source inventory before broader repository reads.",
-                "- 3. selected-skills.md: read the selected planning skill before producing the criterion-owned plan.",
-                "- 4. context-budget.md: use retrieval handles before asking for other large evidence in prompts.",
-                "- 5. objective.md: preserve the goal, scope, and acceptance path.",
-                "- 6. digest.md: identify current role focus, blockers, and prior outcomes."
+                $"- 1. {WorkerContextFileNames.ArtifactRegistry}: confirm available artifacts, hashes, and freshness before opening content.",
+                $"- 2. {WorkerContextFileNames.SourceSurvey}: inspect the bounded current-source inventory before broader repository reads.",
+                $"- 3. {WorkerContextFileNames.SelectedSkills}: read the selected planning skill before producing the criterion-owned plan.",
+                $"- 4. {WorkerContextFileNames.ContextBudget}: use retrieval handles before asking for other large evidence in prompts.",
+                $"- 5. {WorkerContextFileNames.Objective}: preserve the goal, scope, and acceptance path.",
+                $"- 6. {WorkerContextFileNames.Digest}: identify current role focus, blockers, and prior outcomes."
             ];
         }
 
@@ -1559,57 +1559,57 @@ internal sealed partial class WorkerArtifactWriter
         {
             AgentRole.Planner =>
             [
-                "- 1. artifact-registry.json: confirm available artifacts, hashes, and freshness before opening content.",
-                "- 2. research-notes.md: consume the complete validated Researcher artifact; do not repeat a broad source survey.",
-                "- 3. selected-skills.md: read the selected planning skill before producing the criterion-owned plan.",
-                "- 4. context-budget.md: use retrieval handles before asking for other large evidence in prompts.",
-                "- 5. objective.md: preserve the goal, scope, and acceptance path.",
-                "- 6. digest.md: identify current role focus, blockers, and prior outcomes."
+                $"- 1. {WorkerContextFileNames.ArtifactRegistry}: confirm available artifacts, hashes, and freshness before opening content.",
+                $"- 2. {WorkerContextFileNames.ResearchNotes}: consume the complete validated Researcher artifact; do not repeat a broad source survey.",
+                $"- 3. {WorkerContextFileNames.SelectedSkills}: read the selected planning skill before producing the criterion-owned plan.",
+                $"- 4. {WorkerContextFileNames.ContextBudget}: use retrieval handles before asking for other large evidence in prompts.",
+                $"- 5. {WorkerContextFileNames.Objective}: preserve the goal, scope, and acceptance path.",
+                $"- 6. {WorkerContextFileNames.Digest}: identify current role focus, blockers, and prior outcomes."
             ],
             AgentRole.Researcher =>
             [
-                "- 1. artifact-registry.json: identify relevant artifacts and guidance before broad file reads.",
-                "- 2. selected-skills.md: read the selected research skill before gathering evidence.",
-                "- 3. context-budget.md: choose summaries and handles before opening larger artifacts.",
-                "- 4. digest.md: start with role focus, prior outcomes, and open risks.",
-                "- 5. prior-task-summaries.md: inspect compact prior findings before full logs."
+                $"- 1. {WorkerContextFileNames.ArtifactRegistry}: identify relevant artifacts and guidance before broad file reads.",
+                $"- 2. {WorkerContextFileNames.SelectedSkills}: read the selected research skill before gathering evidence.",
+                $"- 3. {WorkerContextFileNames.ContextBudget}: choose summaries and handles before opening larger artifacts.",
+                $"- 4. {WorkerContextFileNames.Digest}: start with role focus, prior outcomes, and open risks.",
+                $"- 5. {WorkerContextFileNames.PriorTaskSummaries}: inspect compact prior findings before full logs."
             ],
             AgentRole.Developer =>
             [
-                "- 1. artifact-registry.json: verify current context artifacts and hashes before implementation.",
-                "- 2. planner-plan.md and research-notes.md: use the complete validated upstream handoffs as implementation authority.",
-                "- 3. context-budget.md: prefer artifact handles over copying other large evidence into prompts.",
-                "- 4. workflow-brokers.md: use deterministic broker actions for test selection, diff summary, and acceptance evidence.",
-                "- 5. selected-skills.md: read only the relevant selected skills before editing or testing.",
-                "- 6. diff-summary.md: check existing workspace changes before editing.",
-                "- 7. current-task.md: anchor implementation scope and verification plan.",
-                "- 8. prior-task-summaries.md: read compact prior behavior, file, risk, and model-fit evidence first."
+                $"- 1. {WorkerContextFileNames.ArtifactRegistry}: verify current context artifacts and hashes before implementation.",
+                $"- 2. {WorkerContextFileNames.PlannerPlan} and {WorkerContextFileNames.ResearchNotes}: use the complete validated upstream handoffs as implementation authority.",
+                $"- 3. {WorkerContextFileNames.ContextBudget}: prefer artifact handles over copying other large evidence into prompts.",
+                $"- 4. {WorkerContextFileNames.WorkflowBrokers}: use deterministic broker actions for test selection, diff summary, and acceptance evidence.",
+                $"- 5. {WorkerContextFileNames.SelectedSkills}: read only the relevant selected skills before editing or testing.",
+                $"- 6. {WorkerContextFileNames.DiffSummary}: check existing workspace changes before editing.",
+                $"- 7. {WorkerContextFileNames.CurrentTask}: anchor implementation scope and verification plan.",
+                $"- 8. {WorkerContextFileNames.PriorTaskSummaries}: read compact prior behavior, file, risk, and model-fit evidence first."
             ],
             AgentRole.Tester =>
             [
-                "- 1. artifact-registry.json: verify artifact freshness and locate deterministic evidence.",
-                "- 2. context-budget.md: retrieve only evidence needed for the verification decision.",
-                "- 3. workflow-brokers.md: use deterministic broker actions for required checks and failure handling.",
-                "- 4. selected-skills.md: read selected verification/build hygiene skills before running checks.",
-                "- 5. diff-summary.md: identify changed files before selecting tests.",
-                "- 6. deterministic-verification.md: identify changed files, behavior claims, risks, and verification gaps.",
-                "- 7. current-task.md: map the required checks to the task verification plan."
+                $"- 1. {WorkerContextFileNames.ArtifactRegistry}: verify artifact freshness and locate deterministic evidence.",
+                $"- 2. {WorkerContextFileNames.ContextBudget}: retrieve only evidence needed for the verification decision.",
+                $"- 3. {WorkerContextFileNames.WorkflowBrokers}: use deterministic broker actions for required checks and failure handling.",
+                $"- 4. {WorkerContextFileNames.SelectedSkills}: read selected verification/build hygiene skills before running checks.",
+                $"- 5. {WorkerContextFileNames.DiffSummary}: identify changed files before selecting tests.",
+                $"- 6. {WorkerContextFileNames.DeterministicVerification}: identify changed files, behavior claims, risks, and verification gaps.",
+                $"- 7. {WorkerContextFileNames.CurrentTask}: map the required checks to the task verification plan."
             ],
             AgentRole.Reviewer =>
             [
-                "- 1. artifact-registry.json: verify hashes, freshness, and role-visible artifacts before LLM judgment.",
-                "- 2. context-budget.md: use summaries and handles before opening full prior evidence.",
-                "- 3. workflow-brokers.md: check deterministic broker failures before judging worker claims.",
-                "- 4. selected-skills.md: read selected review/verification skills before judging evidence.",
-                "- 5. diff-summary.md: inspect changed files and diff stat before broad review.",
-                "- 6. deterministic-verification.md: check deterministic failures, warnings, manifest status, and worker result contracts.",
-                "- 7. prior-task-summaries.md: review changed files, behavior changes, verification, risks, and model fit before full logs."
+                $"- 1. {WorkerContextFileNames.ArtifactRegistry}: verify hashes, freshness, and role-visible artifacts before LLM judgment.",
+                $"- 2. {WorkerContextFileNames.ContextBudget}: use summaries and handles before opening full prior evidence.",
+                $"- 3. {WorkerContextFileNames.WorkflowBrokers}: check deterministic broker failures before judging worker claims.",
+                $"- 4. {WorkerContextFileNames.SelectedSkills}: read selected review/verification skills before judging evidence.",
+                $"- 5. {WorkerContextFileNames.DiffSummary}: inspect changed files and diff stat before broad review.",
+                $"- 6. {WorkerContextFileNames.DeterministicVerification}: check deterministic failures, warnings, manifest status, and worker result contracts.",
+                $"- 7. {WorkerContextFileNames.PriorTaskSummaries}: review changed files, behavior changes, verification, risks, and model fit before full logs."
             ],
             _ =>
             [
-                "- 1. digest.md: start with compact context.",
-                "- 2. current-task.md: confirm the assigned work.",
-                "- 3. prior-task-summaries.md: inspect prior completed work before full evidence."
+                $"- 1. {WorkerContextFileNames.Digest}: start with compact context.",
+                $"- 2. {WorkerContextFileNames.CurrentTask}: confirm the assigned work.",
+                $"- 3. {WorkerContextFileNames.PriorTaskSummaries}: inspect prior completed work before full evidence."
             ]
         };
     }
@@ -1680,7 +1680,7 @@ internal sealed partial class WorkerArtifactWriter
 
         return verification.Succeeded
             ? "Verification command succeeded."
-            : "Verification command failed; inspect prior-task-evidence.md for output.";
+            : $"Verification command failed; inspect {WorkerContextFileNames.PriorTaskEvidence} for output.";
     }
 
     private static string SummarizeRisks(TaskVerificationRecord verification)
