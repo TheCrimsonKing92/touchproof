@@ -31,8 +31,14 @@ public sealed class ProspectiveEvidenceGateResolverNegativeTests
         using var fixture = new ProspectiveEvidenceGateFixture();
         var wait = fixture.CreateWait([ProspectiveEvidenceGateFixture.IncidentClass]);
         var (attemptId, trx, _) = fixture.WriteAttempt(ProspectiveEvidenceGateFixture.PassingRows);
-        var eventsDirectory = Path.Combine(fixture.Root, "blocked-events");
+        var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root);
+        var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
+        var eventsDirectory = workspace.GoalLifecycleEventsDirectory;
         var writer = new GoalLifecycleEventWriter(eventsDirectory);
+        // Isolate the retry receipt from the goal creation and wait request.
+        repository.SaveAsync(fixture.Kernel).GetAwaiter().GetResult();
+        File.Delete(writer.EventFilePath(fixture.Goal.Id));
+        Directory.Delete(eventsDirectory);
         var blockedPath = blockEventFile ? writer.EventFilePath(fixture.Goal.Id) : eventsDirectory;
         if (blockEventFile)
             Directory.CreateDirectory(blockedPath);
@@ -67,6 +73,7 @@ public sealed class ProspectiveEvidenceGateResolverNegativeTests
         Assert.Contains(trx, wait.Answer, StringComparison.Ordinal);
         Assert.Single(wait.AnswerHistory);
         Assert.Single(fixture.Goal.Timeline, entry => entry.Kind == ProgressKind.HumanInputReceived);
+        repository.SaveAsync(fixture.Kernel).GetAwaiter().GetResult();
         Assert.True(Directory.Exists(eventsDirectory));
         Assert.True(File.Exists(writer.EventFilePath(fixture.Goal.Id)));
         var persisted = JsonNode.Parse(File.ReadAllText(writer.EventFilePath(fixture.Goal.Id)))!;
