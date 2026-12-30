@@ -114,6 +114,7 @@ public static class AgentOutputDirectives
         "The descriptive form must end at a period, semicolon, or the end of the line. Alternatively, use the words '" + NewFileCitationMarkerRule.NewFileWords + "', '" +
         NewFileCitationMarkerRule.CreateVerb + "', or '" + NewFileCitationMarkerRule.AddVerb + "' within 24 characters before the path containing no other backtick. " +
         "One marker per path covers every later mention of that same resolved path anywhere in the plan. Mark at first mention. " +
+        NewFileCitationMarkerRule.LabelGuidance + " " +
         "Example " + NewFileCitationMarkerRule.ExemplarLine + ". " +
         "Suffix wildcard-free backticks with `(fixture path)` (directory) or `(string value)`. " +
         "To cite a symbol, use a double colon such as `Path/File.cs::SymbolName`, or `Path/File.cs:123`, or `Path/File.cs#L12`; " +

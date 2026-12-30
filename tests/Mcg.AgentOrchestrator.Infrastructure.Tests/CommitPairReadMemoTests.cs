@@ -7,6 +7,137 @@ using Mcg.AgentOrchestrator.Infrastructure;
 [Collection(CommitPairReadMemoGitConfigCollection.Name)]
 public sealed class CommitPairReadMemoTests
 {
+    [Theory]
+    [InlineData("linear")]
+    [InlineData("merge")]
+    [InlineData("empty")]
+    [InlineData("landed")]
+    public void ChangedFilesBetweenCommits_EligiblePair_MatchesGitWithoutLaunching(string shape)
+    {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
+        using var repo = new Repository();
+        using var attributes = new DiffConfigScope(repo.Root);
+        var baseline = repo.Base;
+        var candidate = "HEAD";
+        switch (shape)
+        {
+            case "linear":
+                repo.Commit("z.txt");
+                candidate = repo.Commit("a.txt");
+                break;
+            case "merge":
+                repo.Git("checkout", "-b", "topic");
+                repo.Commit("topic.txt");
+                repo.Git("checkout", "main");
+                repo.Commit("main.txt");
+                repo.Git("merge", "--no-ff", "topic", "-m", "merge topic");
+                break;
+            case "empty":
+                repo.Git("commit", "--allow-empty", "-m", "empty");
+                break;
+            case "landed":
+                repo.Git("checkout", "-b", "candidate");
+                repo.Commit("landed.txt");
+                repo.Git("checkout", "main");
+                repo.Git("merge", "--no-ff", "candidate", "-m", "land candidate");
+                repo.Git("checkout", "candidate");
+                baseline = repo.Git("merge-base", "main", "HEAD");
+                break;
+        }
+
+        AssertListingMatchesGit(repo, baseline, candidate, null);
+    }
+
+    [Theory]
+    [InlineData("rename")]
+    [InlineData("shallow")]
+    [InlineData("gitlink")]
+    [InlineData("quoted")]
+    public void ChangedFilesBetweenCommits_Decline_CountsAndRunsOriginalDiffOnce(string shape)
+    {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
+        using var source = shape == "shallow" ? new Repository() : null;
+        source?.Commit("source.txt");
+        using var repo = new Repository(source?.Root);
+        using var attributes = new DiffConfigScope(repo.Root);
+        var baseline = repo.Base;
+        var candidate = "HEAD";
+        var reason = InProcessCommitAncestry.Decline.UnsupportedObjectFormat;
+        switch (shape)
+        {
+            case "rename":
+                baseline = repo.Commit("before.txt");
+                repo.Git("mv", "before.txt", "after.txt");
+                repo.Git("commit", "-m", "rename");
+                candidate = repo.Git("rev-parse", "HEAD");
+                break;
+            case "shallow":
+                repo.Commit("local.txt");
+                reason = InProcessCommitAncestry.Decline.ShallowOrGrafted;
+                break;
+            case "gitlink":
+                repo.Git("update-index", "--add", "--cacheinfo", $"160000,{baseline},module");
+                repo.Git("commit", "-m", "gitlink");
+                candidate = repo.Git("rev-parse", "HEAD");
+                break;
+            case "quoted":
+                candidate = repo.Commit("caf\u00e9.txt");
+                break;
+        }
+
+        AssertListingMatchesGit(repo, baseline, candidate, reason);
+    }
+
+    private static void AssertListingMatchesGit(Repository repo, string baseline, string candidate,
+        InProcessCommitAncestry.Decline? expectedDecline)
+    {
+        string[] args = ["diff", "--name-only", "--no-ext-diff", baseline, candidate];
+        var expected = repo.Git(args).Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var memo = new CommitPairReadMemo(8);
+        var before = DeclineCount();
+        repo.Launches.Clear();
+
+        var answer = memo.ChangedFilesBetweenCommits(repo.Root, baseline, candidate, GitCli.Run,
+            CommitPairChangedPathsReader.ReadForMemo);
+
+        Assert.Null(answer.UncacheableCommand);
+        Assert.Equal(expected, answer.Value.ToArray());
+        if (expectedDecline is null)
+            Assert.Empty(repo.Launches);
+        else
+        {
+            Assert.Equal(args, Assert.Single(repo.Launches));
+            Assert.True(DeclineCount() > before);
+        }
+
+        long DeclineCount()
+        {
+            if (expectedDecline is null) return 0;
+            var prefix = $"ancestry_decline_{expectedDecline}=";
+            var counter = InProcessCommitAncestry.FormatCounters().Split(' ')
+                .Single(value => value.StartsWith(prefix, StringComparison.Ordinal));
+            return long.Parse(counter[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture);
+        }
+    }
+
+    private sealed class DiffConfigScope : IDisposable
+    {
+        private readonly string? _xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        private readonly string? _noSystem = Environment.GetEnvironmentVariable("GIT_ATTR_NOSYSTEM");
+
+        internal DiffConfigScope(string root)
+        {
+            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(root, "empty-config"));
+            if (!OperatingSystem.IsWindows()) Environment.SetEnvironmentVariable("GIT_ATTR_NOSYSTEM", "1");
+        }
+
+        public void Dispose()
+        {
+            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", _xdg);
+            if (!OperatingSystem.IsWindows()) Environment.SetEnvironmentVariable("GIT_ATTR_NOSYSTEM", _noSystem);
+        }
+    }
+
     [Fact]
     public void CommitPairReads_LinearEdge_MatchGitWithoutLaunching()
     {

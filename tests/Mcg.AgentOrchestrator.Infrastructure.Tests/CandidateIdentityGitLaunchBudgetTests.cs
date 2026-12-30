@@ -106,7 +106,7 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
         using (var cold = new GitLaunches())
         {
             first = ReadIdentity(fixture);
-            Assert.Equal(2, cold.Commands.Count(command => command == "diff"));
+            Assert.Equal(1, cold.Commands.Count(command => command == "diff"));
             Assert.Single(cold.Commands, command => command == "patch-id");
         }
 
@@ -137,7 +137,7 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
         using var launches = new GitLaunches();
         var updated = ReadIdentity(fixture);
 
-        Assert.Equal(2, launches.Commands.Count(command => command == "diff"));
+        Assert.Equal(1, launches.Commands.Count(command => command == "diff"));
         Assert.Single(launches.Commands, command => command == "patch-id");
         Assert.Matches("^[0-9a-fA-F]{40}$", updated.PatchId);
         Assert.NotEqual(first.PatchId, updated.PatchId);
@@ -184,7 +184,7 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
         using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new WorktreeTreeDigestFixture();
         using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
-        AssertAttributesChangeRelaunches(fixture, Path.Combine(fixture.Repo, ".git", "info", "attributes"));
+        AssertAttributesChangeRelaunches(fixture, Path.Combine(fixture.Repo, ".git", "info", "attributes"), expectedDiffLaunches: 2);
     }
 
     [Fact]
@@ -193,7 +193,7 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
         using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new WorktreeTreeDigestFixture();
         using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
-        AssertAttributesChangeRelaunches(fixture, Path.Combine(fixture.Root, "git", "attributes"));
+        AssertAttributesChangeRelaunches(fixture, Path.Combine(fixture.Root, "git", "attributes"), expectedDiffLaunches: 2);
     }
 
     [Fact]
@@ -207,10 +207,10 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
         fixture.Git("mv", "tracked.txt", trackedPath);
         fixture.Git("commit", "-m", "Move tracked file under ignored directory");
 
-        AssertAttributesChangeRelaunches(fixture, Path.Combine(ignoredDirectory, ".gitattributes"), trackedPath);
+        AssertAttributesChangeRelaunches(fixture, Path.Combine(ignoredDirectory, ".gitattributes"), expectedDiffLaunches: 1, trackedPath);
     }
 
-    private static void AssertAttributesChangeRelaunches(WorktreeTreeDigestFixture fixture, string attributesPath,
+    private static void AssertAttributesChangeRelaunches(WorktreeTreeDigestFixture fixture, string attributesPath, int expectedDiffLaunches,
         string trackedPath = "tracked.txt")
     {
         fixture.Git("checkout", "-b", "fixture-candidate");
@@ -229,7 +229,7 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
 
         using var launches = new GitLaunches();
         var updated = ReadIdentity(fixture);
-        Assert.Equal(2, launches.Commands.Count(command => command == "diff"));
+        Assert.Equal(expectedDiffLaunches, launches.Commands.Count(command => command == "diff"));
         Assert.Single(launches.Commands, command => command == "patch-id");
         Assert.Matches("^[0-9a-fA-F]{40}$", updated.PatchId);
         Assert.NotEqual(first.PatchId, updated.PatchId);
