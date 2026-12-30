@@ -69,7 +69,7 @@ public sealed partial class SqliteOrchestratorStateRepository
     private void DrainTimeline(SqliteConnection connection, string? deliveryId = null,
         Action<string, Exception>? deliveryFailed = null)
     {
-        var directory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(connection.DataSource))!, "goal-events");
+        var directory = GoalEventFilePaths.EventsDirectory(Path.GetDirectoryName(Path.GetFullPath(connection.DataSource))!);
         using var command = connection.CreateCommand();
         command.CommandTimeout = 1;
         command.CommandText = "SELECT id, payload_json FROM state_outbox WHERE kind = $kind ORDER BY rowid";

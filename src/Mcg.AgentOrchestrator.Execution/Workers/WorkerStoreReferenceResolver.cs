@@ -62,7 +62,7 @@ internal static partial class WorkerStoreReferenceResolver
             var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(storeRoot));
             var relativePath = reference.Kind switch
             {
-                "goal-events" => $"goal-events/{reference.Locator}.jsonl",
+                "goal-events" => GoalEventFilePaths.RelativeGoalFile(reference.Locator),
                 "cohort-receipt" => "cohort-acceptance.db",
                 "train-receipt" => "merge-train-acceptance.db",
                 _ => reference.Locator.Replace('\\', '/')

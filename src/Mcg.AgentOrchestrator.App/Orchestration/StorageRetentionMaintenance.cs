@@ -3250,7 +3250,7 @@ internal static partial class StorageRetentionMaintenance
         IReadOnlyCollection<StorageRetentionGoal> goals,
         List<EvidenceRetentionDecision> decisions)
     {
-        var root = Path.Combine(orchestratorDirectory, "goal-events");
+        var root = GoalEventFilePaths.EventsDirectory(orchestratorDirectory);
         if (!Directory.Exists(root))
         {
             return;

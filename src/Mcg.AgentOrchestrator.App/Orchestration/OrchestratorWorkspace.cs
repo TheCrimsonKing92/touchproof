@@ -191,7 +191,8 @@ public sealed record OrchestratorWorkspace(
             Path.Combine(orchestrator, "transcript.md"));
     }
 
-    public string GoalLifecycleEventsDirectory => Path.Combine(OrchestratorDirectory, "goal-events");
+    /// <summary>Directory for the goal-events artifact.</summary>
+    public string GoalLifecycleEventsDirectory => GoalEventFilePaths.EventsDirectory(OrchestratorDirectory);
 
     public string BacklogStorePath => Path.Combine(OrchestratorDirectory, "backlog.db");
 

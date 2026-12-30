@@ -125,7 +125,7 @@ internal static class BoardHistoryTraceReader
                     }));
             });
 
-        var eventDirectory = Path.Combine(orchestratorDirectory, "goal-events");
+        var eventDirectory = GoalEventFilePaths.EventsDirectory(orchestratorDirectory);
         foreach (var path in Files(eventDirectory, root => Directory.GetFiles(root, "*.jsonl", SearchOption.TopDirectoryOnly), skipped))
             ReadInput(path, () =>
             {

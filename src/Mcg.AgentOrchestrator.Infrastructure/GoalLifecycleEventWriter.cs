@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -36,7 +35,6 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
     private readonly DispatchProviderSessionRetentionOptions _sessionRetentionOptions;
     private readonly Action<GoalLifecycleCommit>? _committed;
 
-    private readonly ConcurrentDictionary<string, object> _locks = new();
     private readonly AsyncLocal<string?> _activeDeliveryId = new();
 
     public GoalLifecycleEventWriter(
@@ -380,10 +378,10 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId);
         ArgumentNullException.ThrowIfNull(append);
-        var fileLock = _locks.GetOrAdd(goalId.Value, _ => new object());
-        lock (fileLock)
+        var path = EventFilePath(goalId);
+        lock (GoalEventCursorRegistry.LockFor(path))
         {
-            if (ContainsDeliveryId(EventFilePath(goalId), deliveryId))
+            if (ContainsDeliveryId(path, deliveryId))
                 return;
 
             var priorDeliveryId = _activeDeliveryId.Value;
@@ -401,10 +399,7 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
 
     private void Append(GoalId goalId, string eventType, Action<JsonObject> addFields)
     {
-        var key = goalId.Value;
-        var fileLock = _locks.GetOrAdd(key, _ => new object());
-
-        lock (fileLock)
+        lock (GoalEventCursorRegistry.LockFor(EventFilePath(goalId)))
         {
             var timestamp = _clock.UtcNow;
             var obj = new JsonObject
@@ -427,7 +422,7 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
     }
 
     public string EventFilePath(GoalId goalId) =>
-        Path.Combine(_eventsDirectory, $"{goalId.Value}.jsonl");
+        GoalEventFilePaths.GoalFile(_eventsDirectory, goalId.Value);
 
     private static bool ContainsDeliveryId(string path, string deliveryId)
     {
