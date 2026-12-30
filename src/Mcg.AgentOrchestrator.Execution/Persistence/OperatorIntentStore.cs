@@ -168,7 +168,11 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
     public static SqliteOperatorIntentStore ForDirectories(string orchestratorDirectory, string logDirectory) =>
         new(Path.Combine(orchestratorDirectory, DatabaseFileName), logDirectory);
 
-    public static SqliteOperatorIntentStore OpenExisting(string orchestratorDirectory, string logDirectory)
+    public static SqliteOperatorIntentStore OpenExisting(string orchestratorDirectory, string logDirectory) =>
+        OpenExisting(orchestratorDirectory, logDirectory, null);
+
+    internal static SqliteOperatorIntentStore OpenExisting(string orchestratorDirectory, string logDirectory,
+        Func<string, FileStream>? openSidecar)
     {
         var dbPath = Path.GetFullPath(Path.Combine(orchestratorDirectory, DatabaseFileName));
         if (!File.Exists(dbPath))
@@ -176,7 +180,7 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
 
         var store = new SqliteOperatorIntentStore(dbPath, logDirectory, readOnly: true);
         // Schema refusal must not create WAL sidecars in the source store.
-        using var snapshot = new StoreInspectionSnapshot(dbPath);
+        using var snapshot = new StoreInspectionSnapshot(dbPath, openSidecar: openSidecar);
         var conn = snapshot.Connection;
         var state = StoreSchemaVersions.Verify(conn, StoreSchemaRegistry.OperatorIntents);
         if (state != StoreSchemaState.Current)

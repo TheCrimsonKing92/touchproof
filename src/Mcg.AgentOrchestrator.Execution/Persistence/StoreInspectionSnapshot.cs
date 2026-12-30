@@ -10,7 +10,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // downgrade a newly opened writer to read-only, even after inspection finishes.
 internal sealed class StoreInspectionSnapshot : IDisposable
 {
-    private readonly string? _directory;
+    private string? _directory;
     private readonly List<FileStream> _handles = [];
     // SQLite's PENDING, RESERVED and SHARED byte range (os.h). Holding it
     // exclusively prevents a new transaction while a quiet database is copied.
@@ -26,21 +26,63 @@ internal sealed class StoreInspectionSnapshot : IDisposable
         Action<TimeSpan>? waitForLockRetry = null, string? stagingDirectory = null,
         Func<string, FileStream>? createStagedFile = null, Action<string>? prepareStagedDatabase = null,
         int busyTimeoutMilliseconds = StateDbConnectionFactory.DefaultBusyTimeoutMilliseconds,
-        string? tempPath = null)
+        string? tempPath = null, Func<string, FileStream>? openSidecar = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(busyTimeoutMilliseconds);
         _ownsDirectory = stagingDirectory is null;
-        try
+        var clock = timeProvider ?? TimeProvider.System;
+        var started = clock.GetTimestamp();
+        var budget = TimeSpan.FromMilliseconds(StateDbConnectionFactory.DefaultBusyTimeoutMilliseconds);
+        Exception? transientOpen = null;
+
+        bool WaitForRetry()
         {
-            if (TryOpenLiveWal(source, busyTimeoutMilliseconds, out var live))
+            var remaining = budget - clock.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero) return false;
+            var delay = TimeSpan.FromMilliseconds(Math.Min(50, remaining.TotalMilliseconds));
+            if (waitForLockRetry is null) Thread.Sleep(delay);
+            else waitForLockRetry(delay);
+            return true;
+        }
+
+        FileStream OpenSidecar(string path)
+        {
+            try
             {
-                Connection = live!;
+                return openSidecar?.Invoke(path) ??
+                    new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException ||
+                error is IOException && (error.HResult & 0xffff) is 5 or 32 or 33)
+            {
+                // Only a sidecar open can request a restart, even when copying
+                // or locking raises an IOException with the same Win32 code.
+                transientOpen = error;
+                throw;
+            }
+        }
+
+        while (true)
+        {
+            try
+            {
+                Connection = OpenAttempt();
                 return;
             }
+            catch (Exception error)
+            {
+                ReleaseSnapshotFiles();
+                _directory = null;
+                if (!ReferenceEquals(error, transientOpen) || !WaitForRetry()) throw;
+                transientOpen = null;
+            }
+        }
 
-            var clock = timeProvider ?? TimeProvider.System;
-            var started = clock.GetTimestamp();
-            var budget = TimeSpan.FromMilliseconds(StateDbConnectionFactory.DefaultBusyTimeoutMilliseconds);
+        SqliteConnection OpenAttempt()
+        {
+            if (TryOpenLiveWal(source, busyTimeoutMilliseconds, OpenSidecar, out var live))
+                return live!;
+
             FileStream sourceHandle;
             while (true)
             {
@@ -58,19 +100,14 @@ internal sealed class StoreInspectionSnapshot : IDisposable
                 {
                     ReleaseHandles();
                     // A writer may have activated WAL since the initial observation.
-                    if (TryOpenLiveWal(source, busyTimeoutMilliseconds, out live))
+                    if (TryOpenLiveWal(source, busyTimeoutMilliseconds, OpenSidecar, out live))
                     {
-                        Connection = live!;
-                        return;
+                        return live!;
                     }
                     // Another quiet inspection or SQLite transaction can hold this
                     // range without sidecars. Honor the SQLite busy budget rather
                     // than making one failed byte-lock attempt terminal.
-                    var remaining = budget - clock.GetElapsedTime(started);
-                    if (remaining <= TimeSpan.Zero) throw;
-                    var delay = TimeSpan.FromMilliseconds(Math.Min(50, remaining.TotalMilliseconds));
-                    if (waitForLockRetry is null) Thread.Sleep(delay);
-                    else waitForLockRetry(delay);
+                    if (!WaitForRetry()) throw;
                 }
             }
             string stagedDatabase;
@@ -105,7 +142,7 @@ internal sealed class StoreInspectionSnapshot : IDisposable
                 {
                     var path = source + suffix;
                     if (!StoreSetupRunner.TargetExists(path)) continue;
-                    var sidecar = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    var sidecar = OpenSidecar(path);
                     _handles.Add(sidecar);
                     stagedFiles.Add((sidecar, stagedDatabase + suffix));
                 }
@@ -119,14 +156,13 @@ internal sealed class StoreInspectionSnapshot : IDisposable
             finally { sourceHandle.Unlock(LockOffset, LockLength); }
             ReleaseHandles();
             prepareStagedDatabase?.Invoke(stagedDatabase);
-            Connection = Open(stagedDatabase, busyTimeoutMilliseconds);
-            ConnectionOpenedForDiagnostics?.Invoke(Connection, source);
-        }
-        catch
-        {
-            try { Connection?.Dispose(); }
-            finally { ReleaseSnapshotFiles(); }
-            throw;
+            var connection = Open(stagedDatabase, busyTimeoutMilliseconds);
+            try
+            {
+                ConnectionOpenedForDiagnostics?.Invoke(connection, source);
+                return connection;
+            }
+            catch { connection.Dispose(); throw; }
         }
     }
 
@@ -137,7 +173,8 @@ internal sealed class StoreInspectionSnapshot : IDisposable
         return command.ExecuteScalar()?.ToString() ?? string.Empty;
     }
 
-    private bool TryOpenLiveWal(string source, int busyTimeoutMilliseconds, out SqliteConnection? connection)
+    private bool TryOpenLiveWal(string source, int busyTimeoutMilliseconds,
+        Func<string, FileStream> openSidecar, out SqliteConnection? connection)
     {
         connection = null;
         if (!StoreSetupRunner.TargetExists(source + "-wal") || !StoreSetupRunner.TargetExists(source + "-shm"))
@@ -146,8 +183,9 @@ internal sealed class StoreInspectionSnapshot : IDisposable
         {
             // Pin existing sidecars without denying writer opens. If the last
             // connection removes them before they are pinned, use the quiet path.
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-                _handles.Add(new FileStream(source + suffix, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+            _handles.Add(new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+            _handles.Add(openSidecar(source + "-wal"));
+            _handles.Add(openSidecar(source + "-shm"));
         }
         catch (FileNotFoundException)
         {

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -181,6 +182,189 @@ public sealed class WorkspaceStoreSetupTests
         using var fresh = new StoreInspectionSnapshot(path);
         Assert.Equal(StoreSchemaRegistry.Backlog.CurrentVersion,
             StoreSchemaVersions.Read(fresh.Connection, StoreSchemaRegistry.Backlog.StoreName));
+    }
+
+    private static FileStream ReadSidecar(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+    private static SqliteConnection OpenLiveIntentWriter(string path)
+    {
+        var writer = OpenWriter(path);
+        using var command = writer.CreateCommand();
+        command.CommandText = "BEGIN IMMEDIATE";
+        command.ExecuteNonQuery();
+        Assert.True(File.Exists(path + "-wal"));
+        Assert.True(File.Exists(path + "-shm"));
+        return writer;
+    }
+
+    [Theory]
+    [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(5)]
+    [InlineData(null)]
+    public void LiveWalSidecarSharingViolation_RetriesOnceAndReadsSchema(int? code)
+    {
+        using var fixture = new Fixture();
+        WorkspaceStoreSetup.Run(fixture.Workspace);
+        var path = Path.Combine(fixture.Workspace.OrchestratorDirectory, SqliteOperatorIntentStore.DatabaseFileName);
+        using var writer = OpenLiveIntentWriter(path);
+        var clock = new InspectionClock();
+        var attempts = 0;
+        FileStream? firstWal = null;
+        FileStream OpenSidecar(string file)
+        {
+            if (file == path + "-shm" && ++attempts == 1)
+            {
+                if (code is null) throw new UnauthorizedAccessException();
+                throw new IOException("Sidecar busy", unchecked((int)0x80070000) | code.Value);
+            }
+            var stream = ReadSidecar(file);
+            firstWal ??= stream;
+            return stream;
+        }
+
+        using var snapshot = new StoreInspectionSnapshot(path, clock, delay =>
+        {
+            Assert.NotNull(firstWal);
+            Assert.False(firstWal.CanRead);
+            clock.Advance(delay);
+        }, openSidecar: OpenSidecar);
+        Assert.Equal(2, attempts);
+        Assert.Equal(TimeSpan.FromMilliseconds(50), clock.GetElapsedTime(0));
+        Assert.Equal("wal", snapshot.ReadJournalMode());
+        Assert.Equal(StoreSchemaRegistry.OperatorIntents.CurrentVersion,
+            StoreSchemaVersions.Read(snapshot.Connection, StoreSchemaRegistry.OperatorIntents.StoreName));
+    }
+
+    [Fact]
+    public void LiveWalSidecarSharingViolation_ExhaustsBusyBudgetAndRethrowsOriginal()
+    {
+        using var fixture = new Fixture();
+        WorkspaceStoreSetup.Run(fixture.Workspace);
+        var path = Path.Combine(fixture.Workspace.OrchestratorDirectory, SqliteOperatorIntentStore.DatabaseFileName);
+        using var writer = OpenLiveIntentWriter(path);
+        var clock = new InspectionClock();
+        var budget = TimeSpan.FromMilliseconds(StateDbConnectionFactory.DefaultBusyTimeoutMilliseconds);
+        var failure = new IOException("Sharing violation", unchecked((int)0x80070020));
+        var attempts = 0;
+        FileStream FailOpen(string file)
+        {
+            attempts++;
+            Assert.True(clock.GetElapsedTime(0) <= budget);
+            throw failure;
+        }
+
+        Assert.Same(failure, Assert.Throws<IOException>(() =>
+            new StoreInspectionSnapshot(path, clock, clock.Advance, openSidecar: FailOpen)));
+        Assert.True(attempts > 1);
+        Assert.Equal(budget, clock.GetElapsedTime(0));
+        using var fresh = new StoreInspectionSnapshot(path);
+        Assert.Equal("wal", fresh.ReadJournalMode());
+    }
+
+    [Fact]
+    public void QuietJournalSidecarViolation_RetriesThenExhaustsWithoutStagedDirectory()
+    {
+        using var fixture = new Fixture();
+        var path = fixture.Workspace.BacklogStorePath;
+        BacklogStore.Setup(path);
+        Execute(path, "PRAGMA journal_mode=DELETE;");
+        File.WriteAllBytes(path + "-journal", []);
+        var tempPath = Path.Combine(fixture.Workspace.RootDirectory, "temp");
+        var parent = OrchestratorTempRoot.GetPurposeDirectory("store-inspection", tempPath);
+        var clock = new InspectionClock();
+        var attempts = 0;
+        IOException? last = null;
+        FileStream FailOpen(string file)
+        {
+            Assert.Equal(path + "-journal", file);
+            attempts++;
+            last = new IOException("Sharing violation", unchecked((int)0x80070020));
+            throw last;
+        }
+        void Wait(TimeSpan delay)
+        {
+            Assert.Empty(Directory.EnumerateFileSystemEntries(parent));
+            using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            clock.Advance(delay);
+        }
+
+        var thrown = Assert.Throws<IOException>(() =>
+            new StoreInspectionSnapshot(path, clock, Wait, tempPath: tempPath, openSidecar: FailOpen));
+        Assert.Same(last, thrown);
+        Assert.True(attempts > 1);
+        Assert.Equal(TimeSpan.FromMilliseconds(StateDbConnectionFactory.DefaultBusyTimeoutMilliseconds),
+            clock.GetElapsedTime(0));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(parent));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SidecarOpenNonTransientFailures_AreNotRetried(bool missing)
+    {
+        using var fixture = new Fixture();
+        var path = fixture.Workspace.BacklogStorePath;
+        BacklogStore.Setup(path);
+        File.WriteAllBytes(path + "-wal", []);
+        File.WriteAllBytes(path + "-shm", []);
+        IOException failure = missing ? new FileNotFoundException() : new PathTooLongException();
+        var opens = 0;
+        var staged = false;
+        FileStream OpenSidecar(string file)
+        {
+            if (file == path + "-shm" && ++opens == 1) throw failure;
+            return ReadSidecar(file);
+        }
+        StoreInspectionSnapshot Inspect() => new(path,
+            waitForLockRetry: _ => throw new InvalidOperationException("Unexpected retry"),
+            prepareStagedDatabase: _ => staged = true, openSidecar: OpenSidecar);
+
+        if (missing)
+        {
+            using var snapshot = Inspect();
+            Assert.True(staged);
+            Assert.Equal(2, opens);
+        }
+        else
+        {
+            Assert.Same(failure, Assert.Throws<PathTooLongException>(() => Inspect()));
+            Assert.False(staged);
+            Assert.Equal(1, opens);
+        }
+    }
+
+    [Fact]
+    public async Task OperatorIntentStatus_AfterTransientSidecarViolation_ReportsAppliedAndReturnsZero()
+    {
+        using var fixture = new Fixture();
+        var workspace = fixture.Workspace;
+        WorkspaceStoreSetup.Run(workspace);
+        var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        await store.EnqueueAsync(new OperatorIntentRecord(id, id, OperatorIntentVerbs.Retry, id, null,
+            "{}", [], "operator", "test", "test-assurance", now));
+        Assert.NotNull(await store.ClaimNextAsync(id, "worker"));
+        await store.CompleteAsync(id, "worker", OperatorIntentStatus.Applied, "done", now);
+        var path = Path.Combine(workspace.OrchestratorDirectory, SqliteOperatorIntentStore.DatabaseFileName);
+        using var writer = OpenLiveIntentWriter(path);
+        var attempts = 0;
+        var reader = SqliteOperatorIntentStore.OpenExisting(workspace.OrchestratorDirectory, workspace.LogDirectory,
+            file =>
+            {
+                if (file == path + "-shm" && ++attempts == 1)
+                    throw new IOException("Sharing violation", unchecked((int)0x80070020));
+                return ReadSidecar(file);
+            });
+        Assert.Equal(2, attempts);
+        using var output = new StringWriter();
+        var exit = CliCriterionEvidenceIntents.PrintStatus(["operator-intent-status", id, "--wait=60"],
+            reader, output, new InspectionClock(), TimeSpan.FromSeconds(1),
+            _ => throw new InvalidOperationException("Applied intent required polling"));
+        Assert.Equal(0, exit);
+        Assert.Contains("status=Applied", output.ToString(), StringComparison.Ordinal);
     }
 
     private sealed class InspectionClock : TimeProvider
