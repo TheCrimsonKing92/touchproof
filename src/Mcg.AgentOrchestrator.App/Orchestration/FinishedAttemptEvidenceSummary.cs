@@ -44,7 +44,9 @@ internal static class FinishedAttemptEvidenceSummary
         [property: JsonRequired] Failure[] Failures,
         [property: JsonRequired] Dictionary<string, double> ExecutedSecondsByClass,
         [property: JsonRequired] double UnattributedSeconds,
-        [property: JsonRequired] bool DurationsComplete);
+        [property: JsonRequired] bool DurationsComplete,
+        string?[]? FatalTestIdentities = null,
+        string[]? SkippedOnlyClasses = null);
 
     private sealed record Failure(
         [property: JsonRequired] string? Name,
@@ -155,7 +157,9 @@ internal static class FinishedAttemptEvidenceSummary
                 Array.AsReadOnly(item.Value.Failures.Select(failure => new FinishedAttemptSummaryReader.FailingTest(
                     failure.Name, failure.FailureMessage, failure.TopStackFrame)).ToArray()),
                 new ReadOnlyDictionary<string, double>(item.Value.ExecutedSecondsByClass),
-                item.Value.UnattributedSeconds, item.Value.DurationsComplete), StringComparer.OrdinalIgnoreCase);
+                item.Value.UnattributedSeconds, item.Value.DurationsComplete,
+                item.Value.FatalTestIdentities is { } identities ? Array.AsReadOnly(identities) : null,
+                item.Value.SkippedOnlyClasses is { } skipped ? Array.AsReadOnly(skipped) : null), StringComparer.OrdinalIgnoreCase);
         return new(attemptId,
             new ReadOnlyDictionary<string, FinishedAttemptSummaryReader.TrxEntry>(entries));
     }
@@ -177,7 +181,8 @@ internal static class FinishedAttemptEvidenceSummary
                     (!IsTrx(item.Key) || summary.Trx.ContainsKey(item.Key))) &&
                 summary.Trx.All(item => IsTrx(item.Key) && summary.CoveredFiles.ContainsKey(item.Key) &&
                     item.Value is { Counters: { Count: > 0 }, Failures: not null, ExecutedSecondsByClass: not null } &&
-                    item.Value.Failures.All(failure => failure is not null))
+                    item.Value.Failures.All(failure => failure is not null) &&
+                    item.Value.SkippedOnlyClasses?.All(name => name is not null) != false)
                 ? summary
                 : null;
         }
@@ -238,14 +243,18 @@ internal static class FinishedAttemptEvidenceSummary
                     .FirstOrDefault();
                 return new Failure(result.Attribute("testName")?.Value, message, frame);
             }).ToArray();
-        var (durations, complete) = ImpactReplayTrxDurations.ReadDocument(document, []);
+        var fatal = AcceptanceTrxFailureReader.Read(document, path).Failures
+            .Where(failure => AcceptanceTrxOutcomeTaxonomy.IsFatal(failure.Outcome))
+            .Select(failure => failure.TestName).ToArray();
+        var (durations, complete) = ImpactReplayTrxDurations.ReadDocument(document, [], out var skippedOnlyClasses);
         var secondsByClass = durations.Where(result => result.ClassName is not null && result.Seconds is not null)
             .GroupBy(result => result.ClassName!, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Sum(result => result.Seconds!.Value), StringComparer.Ordinal);
         return new TrxEvidence(counters.Attributes().Where(attribute => !attribute.IsNamespaceDeclaration)
                 .ToDictionary(attribute => attribute.Name.ToString(), attribute => attribute.Value),
             failures, secondsByClass,
-            durations.Where(result => result.ClassName is null).Sum(result => result.Seconds ?? 0), complete);
+            durations.Where(result => result.ClassName is null).Sum(result => result.Seconds ?? 0), complete,
+            fatal, skippedOnlyClasses);
     }
 
     private static bool SameJson<T>(T left, T right) => JsonElement.DeepEquals(

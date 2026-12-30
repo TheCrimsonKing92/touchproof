@@ -42,7 +42,13 @@ internal static class ImpactReplayTrxEvidence
             }
             if (read.Status == AcceptanceTrxReadStatus.Missing && summary.FindMissingTrxEntry(path) is { } entry)
             {
-                // The summary records raw test names for Failed rows. Other fatal outcomes survive as counters.
+                if (entry.FatalTestIdentities is { } identitiesFromSummary)
+                {
+                    RecordEvidence(path, matching, identitiesFromSummary, identitiesFromSummary.Count > 0);
+                    continue;
+                }
+
+                // Legacy summaries retain raw Failed names and counters for other fatal outcomes.
                 var failed = entry.FailingTests.Count > 0 || AcceptanceTrxOutcomeTaxonomy.HasFatalCounter(name =>
                     int.TryParse(entry.Counters.GetValueOrDefault(name), NumberStyles.Integer,
                         CultureInfo.InvariantCulture, out var count) ? count : null);
