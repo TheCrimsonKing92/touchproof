@@ -8,9 +8,10 @@ using Support = ProcessTreeGuiSuppressionTestsHandleListSupport;
 // when this class ran in parallel, most recently in IsolatedProcessSpawningShardE. A Process.Start
 // without a handle list in the unlocked disk-capture window inherits both capture handles and keeps
 // them open until that child exits. The ConsoleIoProbe control reproduces this overlap.
-// The serial ProcessSpawning collection prevents other collections from running alongside this class.
-[Xunit.Collection(TestCollections.ProcessSpawning)]
-[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
+// The hold probes need the local host session for inheritable capture handles, so this class
+// stays on the host-bound lane in a collection that prevents other collections from running alongside it.
+[Xunit.Collection("ProcessSpawningHostBound")]
+[Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
 public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOutputHelper testOutput)
 {
     public static bool IsWindows => OperatingSystem.IsWindows();
