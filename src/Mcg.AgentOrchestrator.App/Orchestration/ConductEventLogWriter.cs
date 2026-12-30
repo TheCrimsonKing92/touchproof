@@ -14,7 +14,7 @@ internal sealed class ConductEventLogWriter
     internal const string PendingEventsDirectoryName = "pending-events";
     internal const long DefaultMaxBytes = 1_048_576;
     internal const int DefaultRotatedGenerationCount = 8;
-    private const int MaxTailLookupBytes = 65_536;
+    private static bool IsCompleteConductEvent(string json) => TryReadConductEvent(json, out _);
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly object RequiredEventDrainGate = new();
@@ -379,7 +379,7 @@ internal sealed class ConductEventLogWriter
         RotateIfNeeded();
         using (var stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
         {
-            RepairActiveLogTail(stream);
+            ActiveJsonlLogAppender.RepairTail(stream, IsCompleteConductEvent);
             var intent = new TrackedAppend(Path.GetFileName(pendingPath), stream.Length);
             var stagingPath = _trackedAppendPath + ".tmp";
             File.WriteAllText(stagingPath, JsonSerializer.Serialize(intent, JsonOptions));
@@ -459,16 +459,8 @@ internal sealed class ConductEventLogWriter
 
     private sealed record TrackedAppend(string PendingFileName, long Offset);
 
-    private void AppendActiveLogLine(string line)
-    {
-        // Keep repair and append on the same handle, which excludes direct appenders
-        // that do not use the conductor mutex.
-        using var stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-        RepairActiveLogTail(stream);
-        stream.Seek(0, SeekOrigin.End);
-        using var writer = new StreamWriter(stream, leaveOpen: true);
-        writer.Write(line);
-    }
+    private void AppendActiveLogLine(string line) =>
+        ActiveJsonlLogAppender.AppendLine(_path, line, IsCompleteConductEvent);
 
     private void RepairExistingActiveLogTail()
     {
@@ -477,49 +469,12 @@ internal sealed class ConductEventLogWriter
 
         using (var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
-            if (!HasUnterminatedTail(stream))
+            if (!ActiveJsonlLogAppender.HasUnterminatedTail(stream))
                 return;
         }
 
         using var streamToRepair = new FileStream(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
-        RepairActiveLogTail(streamToRepair);
-    }
-
-    private static void RepairActiveLogTail(FileStream stream)
-    {
-        if (!HasUnterminatedTail(stream))
-            return;
-
-        var length = stream.Length;
-        var suffix = new byte[(int)Math.Min(length, MaxTailLookupBytes)];
-        var offset = length - suffix.Length;
-        stream.Position = offset;
-        stream.ReadExactly(suffix);
-        var separator = suffix.AsSpan().LastIndexOf((byte)'\n');
-        if (separator < 0 && offset > 0)
-        {
-            // The boundary is outside the lookup window. Keep the bytes of a possible
-            // legacy oversized event, and give the next event its own line.
-            stream.WriteByte((byte)'\n');
-            return;
-        }
-
-        var tail = suffix.AsSpan(separator + 1);
-        if (tail.StartsWith(Encoding.UTF8.Preamble))
-            tail = tail[Encoding.UTF8.Preamble.Length..];
-        if (TryReadConductEvent(Encoding.UTF8.GetString(tail), out _))
-            stream.WriteByte((byte)'\n');
-        else
-            stream.SetLength(offset + separator + 1);
-    }
-
-    private static bool HasUnterminatedTail(FileStream stream)
-    {
-        if (stream.Length == 0)
-            return false;
-
-        stream.Position = stream.Length - 1;
-        return stream.ReadByte() != '\n';
+        ActiveJsonlLogAppender.RepairTail(streamToRepair, IsCompleteConductEvent);
     }
 
     private void WithRequiredEventGate(Action action) =>
