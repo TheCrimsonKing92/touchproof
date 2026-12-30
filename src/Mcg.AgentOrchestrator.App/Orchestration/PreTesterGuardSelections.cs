@@ -14,13 +14,15 @@ internal sealed class PreTesterGuardSelections
     private readonly IReadOnlyList<FindingEvidenceSelection> _coupledSelections;
     private readonly IReadOnlyList<FindingEvidenceSelection> _reverseDependencySelections;
     private readonly bool _hasShippingSourceChanges;
+    private readonly bool _hasLaunchBudgetTrigger;
     internal IReadOnlyList<FindingEvidenceSelection> Selections { get; }
     internal IReadOnlyList<string> NotRun => _changedFileGuards.NotRun;
 
     private PreTesterGuardSelections(DeveloperDeferredTestSelection changedFileGuards,
         IReadOnlyList<FindingEvidenceSelection> selections, IReadOnlyList<FindingEvidenceSelection> cliSelections,
         IReadOnlyList<FindingEvidenceSelection> coupledSelections,
-        IReadOnlyList<FindingEvidenceSelection> reverseDependencySelections, bool hasShippingSourceChanges)
+        IReadOnlyList<FindingEvidenceSelection> reverseDependencySelections, bool hasShippingSourceChanges,
+        bool hasLaunchBudgetTrigger)
     {
         _changedFileGuards = changedFileGuards;
         _guardSelections = selections;
@@ -29,6 +31,7 @@ internal sealed class PreTesterGuardSelections
         _coupledSelections = coupledSelections;
         _reverseDependencySelections = reverseDependencySelections;
         _hasShippingSourceChanges = hasShippingSourceChanges;
+        _hasLaunchBudgetTrigger = hasLaunchBudgetTrigger;
     }
 
     internal static PreTesterGuardSelections Create(PreTesterChangedFileGuardClasses cache,
@@ -89,6 +92,7 @@ internal sealed class PreTesterGuardSelections
         return new(changedFileGuards, alwaysRun.Concat(launchBudget.Selections).Concat(testSource)
             .Concat(changedFileGuards.Selections).ToArray(), cli.Selections,
             coupled.Selections.Concat(reverse.Selections).Distinct().ToArray(), reverse.Selections,
+            PreTesterReverseDependencySelections.ShippingSourcePaths(changedPaths).Length != 0,
             launchBudget.TriggerPath is not null);
     }
 
@@ -220,7 +224,7 @@ internal sealed class PreTesterGuardSelections
         }
         // Pre-change attempts keep their original request identity and per-class TRX obligation.
         return selected.DistinctBy(format).Where(selection => priorSelections is null ||
-            (_hasShippingSourceChanges && PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass)) ||
+            (_hasLaunchBudgetTrigger && PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass)) ||
             !(PreTesterAlwaysRunGuardTestClasses.ContainsClass(selection.TestClass) ||
               PreTesterTestSourceGuardClasses.ContainsClass(selection.TestClass) ||
               PreTesterChangedFileGuardClasses.ContainsClass(_changedFileGuards.Selections, selection.TestClass) ||

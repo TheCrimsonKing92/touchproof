@@ -13,10 +13,17 @@ internal static class PreTesterLaunchBudgetGuardClasses
         var shippingPaths = PreTesterReverseDependencySelections.ShippingSourcePaths(changedPaths);
         if (shippingPaths.Length == 0) return ([], null);
 
+        var changed = shippingPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var matched = Entries.Select(entry => entry.TestClass)
+            .Where(name => GuardClassCallPaths.LaunchBudget[name].Any(changed.Contains)).ToArray();
+        if (matched.Length == 0) return ([], null);
+
         var selections = DeveloperDeferredTestSelections.ResolveNames(
-            worktreePath, Entries.Select(entry => entry.TestClass).ToArray(),
+            worktreePath, matched,
             requireUniqueSourceFile: true).Selections;
-        return (selections, shippingPaths[0]);
+        var trigger = shippingPaths.FirstOrDefault(path => selections.Any(selection =>
+            GuardClassCallPaths.LaunchBudget[selection.TestClass].Contains(path, StringComparer.OrdinalIgnoreCase)));
+        return (selections, trigger);
     }
 
     internal static bool ContainsClass(string? testClass) =>
