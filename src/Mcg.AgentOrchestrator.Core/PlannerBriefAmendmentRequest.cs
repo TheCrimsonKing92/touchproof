@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Mcg.AgentOrchestrator.Core;
 
@@ -76,20 +77,103 @@ internal sealed record PlannerBriefAmendmentRequest(
                 }
             }
             var payload = new PlannerBriefAmendmentPayload(index, 0, proposed, kind);
-            var bareEntries = PlannerBriefAmendmentBriefEditor.ReadScopeEntryMatches(payload)?
-                .Where(match => match.Entry.IndexOfAny(['/', '\\']) < 0).ToArray() ?? [];
+            var entries = PlannerBriefAmendmentBriefEditor.ReadScopeEntryMatches(payload)?.ToArray() ?? [];
             var request = new PlannerBriefAmendmentRequest(index, defect, evidence, proposed, fallback, kind);
-            var parsed = bareEntries.Length == 0
-                ? request.ToDirective()
-                : request.ResolveScopeEntries(payload, bareEntries, trackedFileLookup, briefText);
-
             criterionIndex = index;
-            return parsed;
+            var bareEntries = entries.Where(match => match.Entry.IndexOfAny(['/', '\\']) < 0).ToArray();
+            if (bareEntries.Length > 0)
+                return request.ResolveScopeEntries(payload, bareEntries, trackedFileLookup, briefText);
+            if (kind == PlannerBriefAmendmentKind.ScopeGrant && briefText is not null && entries.Length > 0)
+                return request.TryConvertDeclaredOnlyScopeGrant(payload, entries, briefText) ?? request.ToDirective();
+            return request.ToDirective();
         }
         catch (JsonException)
         {
             return Malformed("payload is not valid JSON");
         }
+    }
+
+    private HumanInputDirectiveParseResult? TryConvertDeclaredOnlyScopeGrant(
+        PlannerBriefAmendmentPayload payload, PlannerBriefAmendmentBriefEditor.ScopeEntryMatch[] entries,
+        string briefText, IReadOnlyList<string>? resolutionLines = null)
+    {
+        if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(payload) is not { Length: > 0 } listed)
+            return null;
+        var declared = PlannerScopeGrantRecordCheck.ReadDeclaredPaths(briefText)
+            .ToHashSet(PlannerBriefAmendmentBriefEditor.ScopePathComparer);
+        if (!listed.All(declared.Contains))
+            return null;
+
+        var rewrite = ReadCriterionRewrite(ProposedTextBeyondScopeList(entries)) ?? ReadCriterionRewrite(FallbackText);
+        if (rewrite is null)
+            return null;
+
+        var replacement = this with { Kind = PlannerBriefAmendmentKind.CriterionReplacement, ProposedText = rewrite };
+        return replacement.ToDirective([.. resolutionLines ?? [],
+            "Converted from a scope grant because every listed path was already in Scope."]);
+    }
+
+    private const RegexOptions RewriteOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant |
+        RegexOptions.NonBacktracking | RegexOptions.Multiline | RegexOptions.IgnorePatternWhitespace;
+    private static readonly Regex Requirement = new("""
+            (?: ^ | [.!?;:]\s+ ) \s* (?: [-*]\s+ | \d+[.)]\s+ )?
+            (?:
+                (?:accept|assert|check|ensure|expect|preserve|reject|require|return|verify|pass|take|use|validate)\s+
+              | [^!?;\r\n]+?\s+ (?:must|shall|should)\s+
+            ) \S
+            """, RewriteOptions);
+    private static readonly Regex DescriptiveBehavior = new("""
+        \S\s+ (?:takes?|accepts?|asserts?|expects?|returns?|rejects?|requires?|
+            passes|fails|preserves?|receives?|uses?|checks?|verifies|reports?|includes?|supports?)\s+ \S
+        """, RewriteOptions);
+    private static readonly Regex Ownership = new(@"\b\w+\s+owns\b", RewriteOptions);
+    private static readonly Regex Rationale = new(@"\b(?:because|since|so[ \t]+that)\b[^.!?;\r\n]*", RewriteOptions);
+    // Match the grant reader's balanced, single-line entry notes, including nested parentheses.
+    private static readonly Regex ScopeTrailer = new("""
+        \A [\t\x20)]*
+        (?: \( (?> [^()\r\n]+ | (?<depth>\() | (?<-depth>\)) )* (?(depth)(?!)) \) [\t\x20]* )*
+        (?: to[\t\x20]+ (?:the[\t\x20]+)? scope\b )? [\t\x20.,;:!?–—-]*
+        """, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);
+
+    private static string? ReadCriterionRewrite(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+
+        // A description can simply explain the grant. Require criterion metadata for
+        // that form, while allowing standalone requirements and imperatives.
+        var body = Rationale.Replace(text, " ");
+        var owner = Ownership.Match(body);
+        if (owner.Success)
+            body = body[..owner.Index];
+        return Requirement.IsMatch(body) || (owner.Success && DescriptiveBehavior.IsMatch(body))
+            ? text.Trim() : null;
+    }
+
+    private string ProposedTextBeyondScopeList(PlannerBriefAmendmentBriefEditor.ScopeEntryMatch[] entries)
+    {
+        // Match offsets are relative to the original proposal. Remove list prefixes from the end
+        // so earlier offsets stay valid, including when several entries share one line.
+        var text = new System.Text.StringBuilder(ProposedText);
+        var lineStart = ProposedText.Length;
+        foreach (var entry in entries.Reverse())
+        {
+            if (entry.Index >= lineStart)
+                continue;
+            lineStart = ProposedText.LastIndexOfAny(['\r', '\n'], entry.Index) + 1;
+            var end = entry.Index + entry.Value.Length;
+            var lineEnd = ProposedText.IndexOfAny(['\r', '\n'], end);
+            if (lineEnd < 0)
+                lineEnd = ProposedText.Length;
+            var remainder = ProposedText[end..lineEnd];
+            var contentStart = end + ScopeTrailer.Match(remainder).Length;
+            // A grant note belongs to this entry even when the next line is a requirement.
+            if (contentStart < lineEnd && ReadCriterionRewrite(ProposedText[contentStart..lineEnd]) is null)
+                contentStart = lineEnd;
+            text.Remove(lineStart, contentStart - lineStart);
+        }
+        // A standalone list introduction precedes the first entry's line.
+        return text.ToString(lineStart, text.Length - lineStart).Trim();
     }
 
     private HumanInputDirectiveParseResult ResolveScopeEntries(
@@ -141,6 +225,13 @@ internal sealed record PlannerBriefAmendmentRequest(
                 : Malformed($"proposed_text lists unresolved Scope entries ({string.Join("; ", unresolved.Select(item => item.Detail))}); " + RestateScopePaths);
 
         var rewritten = this with { ProposedText = PlannerBriefAmendmentBriefEditor.RewriteScopeEntries(payload, resolved) };
+        if (Kind == PlannerBriefAmendmentKind.ScopeGrant && briefText is not null)
+        {
+            var resolvedPayload = payload with { ProposedText = rewritten.ProposedText };
+            var entries = PlannerBriefAmendmentBriefEditor.ReadScopeEntryMatches(resolvedPayload)!.ToArray();
+            return rewritten.TryConvertDeclaredOnlyScopeGrant(resolvedPayload, entries, briefText, resolutionLines)
+                ?? rewritten.ToDirective(resolutionLines);
+        }
         return rewritten.ToDirective(resolutionLines);
     }
 
