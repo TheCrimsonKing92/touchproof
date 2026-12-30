@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -279,8 +280,7 @@ internal sealed class SqliteWriteTelemetry
             "sqlite-write-telemetry",
             GoalId: null,
             detail);
-        Directory.CreateDirectory(Path.GetDirectoryName(_conductEventsPath) ?? ".");
-        File.AppendAllText(_conductEventsPath, JsonSerializer.Serialize(record, JsonOptions) + Environment.NewLine);
+        SharedJsonlFile.TryAppendLine(_conductEventsPath, JsonSerializer.Serialize(record, JsonOptions));
     }
 
     private static double RoundMilliseconds(TimeSpan value) =>

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -78,16 +79,9 @@ internal sealed class CrosswalkShadowDetect
 
         lock (_appendLock)
         {
-            try
-            {
-                var record = new ConductEventMirrorRecord(_utcNow(), eventKind, null, detail);
-                var directory = Path.Combine(projectHomeDirectory, "logs");
-                Directory.CreateDirectory(directory);
-                File.AppendAllText(Path.Combine(directory, "conduct-events.log"),
-                    JsonSerializer.Serialize(record, options) + Environment.NewLine);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            var record = new ConductEventMirrorRecord(_utcNow(), eventKind, null, detail);
+            SharedJsonlFile.TryAppendLine(Path.Combine(projectHomeDirectory, "logs", "conduct-events.log"),
+                JsonSerializer.Serialize(record, options));
         }
     }
 }

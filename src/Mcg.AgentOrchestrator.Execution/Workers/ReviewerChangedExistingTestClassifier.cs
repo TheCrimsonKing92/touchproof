@@ -67,14 +67,8 @@ internal static class ReviewerChangedExistingTestScope
 
     private static void AppendConductEvent(string promptRoot, ConductEventMirrorRecord record)
     {
-        try
-        {
-            var directory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(promptRoot))!, "logs");
-            Directory.CreateDirectory(directory);
-            File.AppendAllText(Path.Combine(directory, "conduct-events.log"),
-                JsonSerializer.Serialize(record, new JsonSerializerOptions(JsonSerializerDefaults.Web)) + Environment.NewLine);
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        var directory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(promptRoot))!, "logs");
+        SharedJsonlFile.TryAppendLine(Path.Combine(directory, "conduct-events.log"),
+            JsonSerializer.Serialize(record, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
 }

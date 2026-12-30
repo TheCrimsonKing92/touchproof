@@ -34,6 +34,29 @@ public static class SharedJsonlFile
     public static void AppendLine(string path, string line) =>
         AppendLine(path, line, retryObserver: null);
 
+    public static bool TryAppendLine(string path, string line)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            AppendLine(path, line);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     public static void AppendLines(string path, IEnumerable<string> lines) =>
         AppendLines(path, lines, retryObserver: null);
 

@@ -3,6 +3,55 @@ using Mcg.AgentOrchestrator.Core;
 public sealed class SharedJsonlFileTests
 {
     [Xunit.Fact]
+    public void TryAppendLine_MissingParentDirectory_CreatesDirectoryAndAppends()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var path = Path.Combine(root, "logs", "events.jsonl");
+
+            Assert.True(SharedJsonlFile.TryAppendLine(path, "first"));
+            Assert.Equal("first" + Environment.NewLine, File.ReadAllText(path));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Xunit.Fact]
+    public void TryAppendLine_TwoAppends_PreservesOrder()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var path = CreateJournalPath(root);
+
+            Assert.True(SharedJsonlFile.TryAppendLine(path, "first"));
+            Assert.True(SharedJsonlFile.TryAppendLine(path, "second"));
+            Assert.Equal(new[] { "first", "second" }, File.ReadAllLines(path));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Xunit.Fact]
+    public void TryAppendLine_DirectoryPath_ReturnsFalseWithoutThrowing()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            Assert.False(SharedJsonlFile.TryAppendLine(root, "first"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Xunit.Fact]
     public void ReadAllLines_AppenderIsOpen_ReturnsCompleteLines()
     {
         var root = CreateTempDirectory();
