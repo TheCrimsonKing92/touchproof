@@ -5,6 +5,214 @@ using Mcg.AgentOrchestrator.Core;
 public sealed class PlannerBriefAmendmentRequestTests
 {
     private const string Prefix = "PLANNER_BRIEF_AMENDMENT: ";
+    private const string GrantBrief = """
+        ## Acceptance Criteria
+        - Preserve existing coverage.
+        - Exercise both inputs.
+        - Verify the result.
+        - Assert two launches in every case.
+
+        ## Scope
+        - `tests/Example.Tests/AttributesChangeTests.cs`
+        - `src/Example/Relauncher.cs`
+        """;
+    private const string DeclaredGrant = "Add `tests/Example.Tests/AttributesChangeTests.cs` to Scope.";
+    private const string Rewrite = "The shared helper AssertAttributesChangeRelaunches takes an expectedDiffLaunches " +
+        "parameter and its three callers pass 2, 2 and 1. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+
+    private static HumanInputDirective ParseGrant(string proposed, string? fallback = null)
+    {
+        var payload = ValidPayload();
+        payload["criterion_index"] = 4;
+        payload["kind"] = "scope_grant";
+        payload["proposed_text"] = proposed;
+        if (fallback is null)
+            payload.Remove("fallback_text");
+        else
+            payload["fallback_text"] = fallback;
+
+        var result = AgentOutputDirectives.ParseHumanInputRequest(
+            Prefix + JsonSerializer.Serialize(payload), AgentRole.Planner, null, GrantBrief);
+        Xunit.Assert.False(result.IsMalformed, result.Diagnostic);
+        return Xunit.Assert.Single(result.Directives);
+    }
+
+    [Xunit.Fact]
+    public void Parse_declared_only_scope_grant_with_fallback_criterion_rewrite_becomes_criterion_replacement()
+    {
+        var directive = ParseGrant(DeclaredGrant, Rewrite);
+
+        Xunit.Assert.Equal(HumanWaitKind.PlannerBriefAmendment, directive.Kind);
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(4, directive.AmendmentCriterionIndex);
+        Xunit.Assert.Equal(Rewrite, directive.AmendmentProposedText);
+        Xunit.Assert.Contains("Converted from a scope grant", directive.Question);
+        Xunit.Assert.Contains("every listed path was already in Scope", directive.Question);
+    }
+
+    [Xunit.Fact]
+    public void Parse_declared_only_scope_grant_with_proposed_criterion_rewrite_becomes_criterion_replacement()
+    {
+        var directive = ParseGrant(DeclaredGrant + "\n" + Rewrite);
+
+        Xunit.Assert.Equal(HumanWaitKind.PlannerBriefAmendment, directive.Kind);
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(4, directive.AmendmentCriterionIndex);
+        Xunit.Assert.Equal(Rewrite, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Fact]
+    public void Parse_scope_grant_with_an_undeclared_path_and_a_fallback_rewrite_stays_a_scope_grant()
+    {
+        const string proposed = "Add `tests/Example.Tests/AttributesChangeTests.cs` and `src/New.cs` to Scope.";
+        var directive = ParseGrant(proposed, Rewrite);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, directive.AmendmentKind);
+        Xunit.Assert.Equal(proposed, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Fact]
+    public void Parse_declared_only_scope_grant_without_rewrite_stays_a_scope_grant_and_meets_the_refusal()
+    {
+        var directive = ParseGrant(DeclaredGrant);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, directive.AmendmentKind);
+        Xunit.Assert.Equal(DeclaredGrant, directive.AmendmentProposedText);
+        var refusal = PlannerScopeGrantRecordCheck.Classify(GrantBrief,
+            new PlannerBriefAmendmentPayload(4, 0, directive.AmendmentProposedText, directive.AmendmentKind));
+        Xunit.Assert.Contains("already declared in Scope", refusal?.Text);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("This file is needed because the helper uses a shared fixture.")]
+    [Xunit.InlineData("Developer owns; Acceptance executes.")]
+    [Xunit.InlineData("## Acceptance Criteria")]
+    [Xunit.InlineData("Needed for input/output coverage.")]
+    [Xunit.InlineData("`tests/Example.Tests/AttributesChangeTests.cs`")]
+    public void Parse_declared_grant_with_only_metadata_or_context_keeps_scope_grant(string context)
+    {
+        var directive = ParseGrant(DeclaredGrant, context);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, directive.AmendmentKind);
+        Xunit.Assert.Equal(DeclaredGrant, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Fact]
+    public void Parse_declared_grant_with_proposed_scope_explanation_uses_fallback_rewrite()
+    {
+        var directive = ParseGrant(DeclaredGrant + "\nThis file is needed because the helper uses a shared fixture.", Rewrite);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(Rewrite, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void Parse_declared_grant_recognizes_behavior_without_ownership_and_prefers_proposed_text(bool proposed)
+    {
+        const string behavior = "The shared helper must accept expectedDiffLaunches and assert that launch count.";
+        var directive = proposed
+            ? ParseGrant(DeclaredGrant + "\n" + behavior, Rewrite)
+            : ParseGrant(DeclaredGrant, behavior);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(behavior, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("Add to Scope:")]
+    [Xunit.InlineData("Add these files to Scope:")]
+    public void Parse_bulleted_grant_removes_the_heading_and_list(string heading)
+    {
+        var directive = ParseGrant(heading + "\n- `tests/Example.Tests/AttributesChangeTests.cs`\n" +
+            "- `src/Example/Relauncher.cs`\n\n" + Rewrite);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(Rewrite, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(". The helper in this file uses a shared fixture.")]
+    [Xunit.InlineData("; the helper uses a shared fixture.")]
+    [Xunit.InlineData(", as the helper uses a shared fixture.")]
+    public void Parse_scope_reason_preserves_the_grant_or_defers_to_the_fallback(string reason)
+    {
+        var proposal = DeclaredGrant.TrimEnd('.') + reason;
+        var grant = ParseGrant(proposal);
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, grant.AmendmentKind);
+        Xunit.Assert.Equal(proposal, grant.AmendmentProposedText);
+
+        var replacement = ParseGrant(proposal, Rewrite);
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, replacement.AmendmentKind);
+        Xunit.Assert.Equal(Rewrite, replacement.AmendmentProposedText);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("Add `tests/Example.Tests/AttributesChangeTests.cs` (shared helper) to Scope.")]
+    [Xunit.InlineData("Add to Scope:\n- `tests/Example.Tests/AttributesChangeTests.cs` (new)\n- `src/Example/Relauncher.cs` (new)")]
+    [Xunit.InlineData("Add `src/Example/Relauncher.cs` (helper (shared)) to the Scope.")]
+    public void Parse_declared_grant_removes_entry_notes_from_the_rewrite(string list)
+    {
+        var directive = ParseGrant(list + "\n" + Rewrite);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(Rewrite, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("- `tests/Example.Tests/AttributesChangeTests.cs` - shared helper")]
+    [Xunit.InlineData("Add `tests/Example.Tests/AttributesChangeTests.cs` to Scope because the helper is shared.")]
+    [Xunit.InlineData("Add `tests/Example.Tests/AttributesChangeTests.cs` to Scope for criterion 4.")]
+    public void Parse_declared_grant_discards_the_grant_line_reason_before_the_rewrite(string grant)
+    {
+        var directive = ParseGrant(grant + "\n" + Rewrite);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(Rewrite, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Fact]
+    public void Parse_declared_grant_preserves_a_rewrite_on_the_grant_line()
+    {
+        var directive = ParseGrant(DeclaredGrant + " " + Rewrite);
+
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(Rewrite, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Fact]
+    public void Parse_bare_grant_resolving_to_a_declared_path_converts_the_rewrite()
+    {
+        var payload = ValidPayload();
+        payload["criterion_index"] = 4;
+        payload["kind"] = "scope_grant";
+        payload["proposed_text"] = "Add `AttributesChangeTests.cs` to Scope.";
+        payload["fallback_text"] = Rewrite;
+        var result = AgentOutputDirectives.ParseHumanInputRequest(Prefix + JsonSerializer.Serialize(payload),
+            AgentRole.Planner, _ => ["tests/Example.Tests/AttributesChangeTests.cs"], GrantBrief);
+
+        var directive = Xunit.Assert.Single(result.Directives);
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, directive.AmendmentKind);
+        Xunit.Assert.Equal(Rewrite, directive.AmendmentProposedText);
+    }
+
+    [Xunit.Fact]
+    public void Parse_converted_grant_keeps_the_path_resolution_in_the_question()
+    {
+        var payload = ValidPayload();
+        payload["criterion_index"] = 4;
+        payload["kind"] = "scope_grant";
+        payload["proposed_text"] = "Add `Relauncher.cs` to Scope.";
+        payload["fallback_text"] = Rewrite;
+        var result = AgentOutputDirectives.ParseHumanInputRequest(Prefix + JsonSerializer.Serialize(payload),
+            AgentRole.Planner, _ => ["src/Example/Relauncher.cs"], GrantBrief);
+
+        var directive = Xunit.Assert.Single(result.Directives);
+        Xunit.Assert.Contains("Scope entry Relauncher.cs resolved to src/Example/Relauncher.cs", directive.Question);
+        Xunit.Assert.Contains("Converted from a scope grant", directive.Question);
+    }
+
     private const string QuotedDirectoryProposal = "Add `src/Existing.cs` and `{0}` to Scope.";
     private const string BareDirectoryProposal = "Add `src/Existing.cs` and {0} to Scope.";
     private const string Evidence = """
