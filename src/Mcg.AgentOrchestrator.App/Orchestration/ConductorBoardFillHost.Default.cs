@@ -80,7 +80,9 @@ internal sealed partial class ConductorBoardFillHost
         revise: CreateRevisionSeam(workspace),
         appendBacklogNote: appendBacklogNote ?? ((id, text) => new BacklogStore(workspace.BacklogStorePath)
             .AppendNoteAsync(id, text).GetAwaiter().GetResult()), changedFiles: changedFiles,
-        epicAttention: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), schedulingBacklog: schedulingBacklog)
+        epicAttention: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), schedulingBacklog: schedulingBacklog,
+        landedTestEvidence: (itemId, goals) => BoardFillLandedTestEvidenceReader.Read(itemId, goals,
+            workspace.ExecutionDirectory, workspace.IntegrationBranch))
         {
             BacklogSnapshotCache = snapshot
         };

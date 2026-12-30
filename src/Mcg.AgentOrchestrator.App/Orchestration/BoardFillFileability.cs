@@ -12,7 +12,7 @@ internal static class BoardFillFileability
     internal static BoardFillDraftAssessment Evaluate(BoardFillDraftRound round, string? markdown,
         BoardFillPremiseVerification verification, IReadOnlyList<AuthorBriefDraftCheck> preflight,
         BoardFillScopeProposal scope, BacklogItem? current, IReadOnlyList<Goal> goals,
-        Func<BacklogItem, BacklogReadiness> readiness)
+        Func<BacklogItem, BacklogReadiness> readiness, IReadOnlyList<BoardFillLandedTestEvidence>? landed = null)
     {
         var reasons = new List<string>();
         if (round.Outcome != "draft") reasons.Add("outcome:" + round.Outcome);
@@ -41,6 +41,27 @@ internal static class BoardFillFileability
             if (BoardFillReadyItemSelector.Select([current], goals, new HashSet<string>(), readiness) is null)
                 reasons.Add("backlog-ineligible");
         }
+        if (landed is { Count: > 0 } && ScopeTestPaths(markdown) is { Length: > 0 } paths)
+        {
+            var match = landed.OrderBy(entry => entry.GoalId, StringComparer.Ordinal)
+                .ThenBy(entry => entry.Commit, StringComparer.Ordinal)
+                .FirstOrDefault(entry => !string.IsNullOrWhiteSpace(entry.Commit) &&
+                    new HashSet<string>(entry.ChangedTests, StringComparer.Ordinal).IsSupersetOf(paths));
+            if (match is not null)
+                reasons.Add($"already-landed:goal {match.GoalId} commit {match.Commit} test {paths[0]}");
+        }
         return new(verification, preflight, scope, reasons.Count == 0, reasons);
+    }
+
+    internal static string[] ScopeTestPaths(string? markdown)
+    {
+        if (markdown is null) return [];
+        var lines = markdown.ReplaceLineEndings("\n").Split('\n');
+        if (BriefScopeSectionSelector.FindScopeRegion(lines) is not { } scope) return [];
+        // CitedPaths folds case within a call. Keep distinct case-sensitive git names across citations.
+        return lines[scope.Start..scope.End].SelectMany(line => line.Split([' ', '\t', '`', ','], StringSplitOptions.RemoveEmptyEntries))
+            .SelectMany(BoardFillNearDuplicate.CitedPaths)
+            .Where(path => path.StartsWith("tests/", StringComparison.Ordinal))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     }
 }
