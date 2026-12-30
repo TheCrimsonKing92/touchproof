@@ -7,6 +7,12 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal static class FocusedEvidenceProjectCompileItems
 {
     internal static IEnumerable<string> Evaluate(string projectPath, string projectDirectory)
+        => Evaluate(projectPath, projectDirectory, RepositoryProjectOwnership.DefaultListProjectFiles);
+
+    internal static IEnumerable<string> Evaluate(
+        string projectPath,
+        string projectDirectory,
+        Func<string, IEnumerable<string>> listProjectFiles)
     {
         var defaults = DirectorySources(projectDirectory);
         try
@@ -22,6 +28,7 @@ internal static class FocusedEvidenceProjectCompileItems
 
             var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDirectory));
             Dictionary<string, string>? sources = null;
+            var memo = RepositoryProjectOwnership.CreateProjectFileMemo();
             foreach (var item in root.Descendants().Where(element => element.Name.LocalName == "Compile"))
             {
                 if (item.Ancestors().Any(parent => parent.Name.LocalName == "Target")) continue;
@@ -40,7 +47,7 @@ internal static class FocusedEvidenceProjectCompileItems
                 foreach (var path in MatchSources(directory, remove, sources.Keys).ToArray())
                 {
                     // Umbrella selectors resolve here before routing to the nested owner.
-                    if (RepositoryProjectOwnership.FindNestedProjectFile(directory, directory, path) is null)
+                    if (RepositoryProjectOwnership.FindNestedProjectFile(directory, directory, path, memo, listProjectFiles) is null)
                         sources.Remove(path);
                 }
 

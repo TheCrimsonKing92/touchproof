@@ -140,8 +140,22 @@ internal sealed class TickTestImpactPlanMemo(
         string candidateSha, DeveloperDeferredTestSelection declaration, AcceptanceGateEngineSettings settings,
         PreTesterEvidenceEntry? prior, Func<FindingEvidenceSelection, string> format, Action<PreTesterEvidenceEntry, string> record,
         PreTesterReverseDependencyObservation.Tick? resolverTick, PreTesterReverseDependencyObservation.Boundary? resolverBoundary,
-        out string? holdReason)
+        out string? holdReason) =>
+        CreateGuardRequestOrPending(attempts, memo, integrationBranch, cache, worktreePath, changedPaths, mainRevision,
+            candidateSha, declaration, settings, prior, format, record, resolverTick, resolverBoundary, out holdReason, out _);
+
+    internal sealed record PlanningHoldContext(PlanningAttempt.AttemptKey Key, PlanningAttempt.Observation Observation,
+        string[] Inputs);
+
+    internal static (PreTesterGuardSelections Guards, DeveloperDeferredTestSelection Selection, bool Abandoned)?
+        CreateGuardRequestOrPending(PlanningAttempt? attempts, TickTestImpactPlanMemo? memo, string? integrationBranch,
+        PreTesterChangedFileGuardClasses cache, string worktreePath, IReadOnlyList<string> changedPaths, string mainRevision,
+        string candidateSha, DeveloperDeferredTestSelection declaration, AcceptanceGateEngineSettings settings,
+        PreTesterEvidenceEntry? prior, Func<FindingEvidenceSelection, string> format, Action<PreTesterEvidenceEntry, string> record,
+        PreTesterReverseDependencyObservation.Tick? resolverTick, PreTesterReverseDependencyObservation.Boundary? resolverBoundary,
+        out string? holdReason, out PlanningHoldContext? planningContext)
     {
+        planningContext = null;
         holdReason = null;
         if (attempts is null || integrationBranch is null)
             return Inline();
@@ -176,6 +190,7 @@ internal sealed class TickTestImpactPlanMemo(
         {
             var key = new PlanningAttempt.AttemptKey(candidate, summaryJson, pathsJson);
             var observation = attempts.Observe(key);
+            planningContext = new(key, observation, inputs);
             if (observation.Status != PlanningAttempt.State.Completed)
             {
                 var marker = observation.Status == PlanningAttempt.State.Pending

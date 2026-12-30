@@ -747,6 +747,9 @@ internal static string PlannerContractPlanFixture() =>
     ## External and edge contracts
     Missing, invalid, oversized, or unreadable artifacts fail explicitly before downstream dispatch; no external provider-private path or truncated summary substitutes for the complete plan.
 
+    ## New files
+    No files are created.
+
     ## Integration seams
     Validate after captured output is available, then record task verification, then build the next role context from that verified result before implementation begins.
 

@@ -307,7 +307,8 @@ public sealed class WorkerDispatchTestsModelSelectionEnvMutation : WorkerDispatc
         dispatchedAt,
         commandExists: RealClaudeLauncherExists,
         sandboxOptions: DisabledSandbox,
-        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli).Dispatches;
+        claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable).Dispatches;
 
     Assert.Single(results);
     var developer = goal.Tasks.Single();

@@ -461,7 +461,7 @@ public static partial class WorkerProfileDispatcher
         DateTimeOffset dispatchedAt,
         CitedPriorEvidenceResolver? citedPriorEvidenceResolver = null,
         WorkerSandboxOptions? sandboxOptions = null, string? integrationBranch = null,
-        Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null)
+        Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null, WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         var results = new List<WorkerProfileDispatchResult>();
         foreach (var task in goal.Tasks.Where(task => task.Status == WorkTaskStatus.Assigned).ToList())
@@ -476,7 +476,7 @@ public static partial class WorkerProfileDispatcher
                 dispatchedAt,
                 citedPriorEvidenceResolver: citedPriorEvidenceResolver,
                 sandboxOptions: sandboxOptions, shadowRecorder: DispatchShadowRecorder.Default, integrationBranch: integrationBranch,
-                deferredEvidenceResolver: deferredEvidenceResolver, backlogStorePath: backlogStorePath, preparationFindingsResolver: preparationFindingsResolver));
+                deferredEvidenceResolver: deferredEvidenceResolver, backlogStorePath: backlogStorePath, preparationFindingsResolver: preparationFindingsResolver, repositoryFacts: repositoryFacts));
         }
 
         return results;

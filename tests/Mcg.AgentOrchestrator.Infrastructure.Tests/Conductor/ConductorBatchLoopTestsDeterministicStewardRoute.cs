@@ -466,6 +466,9 @@ public sealed class ConductorBatchLoopTestsDeterministicStewardRoute : Conductor
         Developer implements source and regression cases; Acceptance executes managed tests; Operator provides the independent family review receipt before landing.
         ## External and edge contracts
         Preserve separate ownership obligations and required evidence. Incompatible requests require clarification rather than guessed merges or fabricated execution receipts.
+        ## New files
+        No files are created.
+
         ## Integration seams
         Route through existing conductor steward ticks and persisted adjudication intents, then authoritative retry feedback and the bounded repeat escalation lifecycle.
         ## Verification commands and classes

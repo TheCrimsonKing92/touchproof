@@ -379,7 +379,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         workingDirectory,
         DateTimeOffset.Parse("2026-06-28T12:01:00Z"),
         providerName: "OpenAI",
-        modelName: AgentCatalog.OpenAiSubscriptionModelAlias);
+        modelName: AgentCatalog.OpenAiSubscriptionModelAlias,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var prompt = File.ReadAllText(result.PromptPath);
     Assert.Contains(latestFeedback, prompt, StringComparison.Ordinal);
@@ -410,7 +411,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         workingDirectory,
         DateTimeOffset.Parse("2026-06-28T13:01:00Z"),
         providerName: "OpenAI",
-        modelName: AgentCatalog.OpenAiSubscriptionModelAlias);
+        modelName: AgentCatalog.OpenAiSubscriptionModelAlias,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
     kernel.ReportTaskProgress(goal.Id, developer.Id, WorkTaskStatus.Failed, "Synthetic first dispatch failed before retry.");
     kernel.RetryTask(goal.Id, developer.Id, "latest retry feedback for second prompt");
     var second = WorkerProfileDispatcher.PrepareTask(
@@ -422,7 +424,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         workingDirectory,
         DateTimeOffset.Parse("2026-06-28T13:01:00Z"),
         providerName: "OpenAI",
-        modelName: AgentCatalog.OpenAiSubscriptionModelAlias);
+        modelName: AgentCatalog.OpenAiSubscriptionModelAlias,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.NotEqual(first.PromptPath, second.PromptPath);
     Assert.True(File.Exists(first.PromptPath));
@@ -516,7 +519,8 @@ public sealed class WorkerDispatchTestsModelSelection : WorkerDispatchTestSuppor
         profile,
         promptRoot,
         workingDirectory,
-        dispatchedAt));
+        dispatchedAt,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable));
 
     Assert.Contains("codex-cli", ex.Message, StringComparison.Ordinal);
     Assert.Contains("{subscriptionModelName}", ex.Message, StringComparison.Ordinal);
@@ -1201,7 +1205,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
     CompleteResearcherAndPlannerArtifacts(kernel, goal);
     var profile = new WorkerProfile("codex-cli", "codex exec");
 
-    var results = WorkerProfileDispatcher.PrepareReadyTasks(kernel, goal, profile, promptRoot, workingDirectory, dispatchedAt);
+    var results = WorkerProfileDispatcher.PrepareReadyTasks(kernel, goal, profile, promptRoot, workingDirectory, dispatchedAt,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.Equal(1, results.Count);
     var result = results.Single();
@@ -1231,7 +1236,8 @@ public void WorkerProfileDispatcherRejectsVerifiedSubscriptionDispatch()
     var task = goal.Tasks.First(t => t.RequiredRole == AgentRole.Developer);
     var profile = new WorkerProfile("codex-cli", "codex exec --sandbox workspace-write --cd {workingDirectory}");
 
-    var result = WorkerProfileDispatcher.PrepareTask(kernel, goal, task, profile, promptRoot, workingDirectory, DateTimeOffset.UtcNow);
+    var result = WorkerProfileDispatcher.PrepareTask(kernel, goal, task, profile, promptRoot, workingDirectory, DateTimeOffset.UtcNow,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var prompt = File.ReadAllText(result.PromptPath);
     Assert.Contains($"Working directory, use absolute paths: {workingDirectory}", prompt, StringComparison.Ordinal);
@@ -2919,7 +2925,8 @@ public void WorkerProfileDispatcherRejectsDeveloperSubscriptionProfilesThatCanno
         FullStandardError: string.Empty));
     var profile = new WorkerProfile("codex", "codex exec --sandbox workspace-write --cd {workingDirectory} (Get-Content -Raw {promptPath})");
 
-    WorkerProfileDispatcher.PrepareTask(kernel, goal, currentTask, profile, Path.Combine(root, "prompts"), workingDirectory, DateTimeOffset.UtcNow);
+    WorkerProfileDispatcher.PrepareTask(kernel, goal, currentTask, profile, Path.Combine(root, "prompts"), workingDirectory, DateTimeOffset.UtcNow,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     var handoffPath = Path.Combine(workingDirectory, ".orchestrator-handoff.md");
     Assert.True(File.Exists(handoffPath));
@@ -3245,7 +3252,8 @@ public void WorkerProfileDispatcherRejectsDeveloperSubscriptionProfilesThatCanno
     kernel.ActivateGoal(goal.Id, [agent]);
     var profile = new WorkerProfile("codex", "codex exec --sandbox workspace-write --cd {workingDirectory} (Get-Content -Raw {promptPath})");
 
-    WorkerProfileDispatcher.PrepareTask(kernel, goal, onlyTask, profile, Path.Combine(root, "prompts"), workingDirectory, DateTimeOffset.UtcNow);
+    WorkerProfileDispatcher.PrepareTask(kernel, goal, onlyTask, profile, Path.Combine(root, "prompts"), workingDirectory, DateTimeOffset.UtcNow,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
 
     Assert.False(File.Exists(Path.Combine(workingDirectory, ".orchestrator-handoff.md")));
     Assert.True(File.Exists(Path.Combine(workingDirectory, ".orchestrator-context", goal.Id.Value, "manifest.md")));

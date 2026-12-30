@@ -698,6 +698,34 @@ internal sealed class SoloBaselineRepairStore
         ArgumentException.ThrowIfNullOrWhiteSpace(supersedingAttempt);
         using var db = Open();
         using var transaction = db.BeginTransaction(deferred: false);
+        if (!Retire(db, transaction, goal, finding, supersedingAttempt, stillEligible, focusedCheck, retirement))
+            return false;
+        transaction.Commit();
+        return true;
+    }
+
+    internal bool RetireUnmovedPassGroup(string goal,
+        IReadOnlyList<(SoloRepairFinding Finding, SoloRepairAttributionEvent.UnmovedPairPassed Evidence)> passes,
+        Func<IReadOnlyList<SoloRepairFinding>, bool> stillEligible, long nowTicks)
+    {
+        using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        if (passes.Count == 0 || !stillEligible(ReadFindings(db, transaction, goal))) return false;
+        foreach (var (finding, evidence) in passes)
+        {
+            var acceptance = new SoloRepairAttributionEvent.Accepted(evidence.Pair, evidence.Tick,
+                SoloRepairAttributionAcceptance.UnmovedPairRetirement, evidence.Request, evidence.Receipt);
+            if (!Retire(db, transaction, goal, finding, evidence.Request.Key, null, true, (acceptance, nowTicks)))
+                return false;
+        }
+        transaction.Commit();
+        return true;
+    }
+
+    private bool Retire(SqliteConnection db, SqliteTransaction transaction, string goal, SoloRepairFinding finding,
+        string supersedingAttempt, Func<IReadOnlyList<SoloRepairFinding>, bool>? stillEligible, bool focusedCheck,
+        (SoloRepairAttributionEvent.Accepted Event, long NowTicks)? retirement)
+    {
         var (key, stored) = ReadSelectionFinding(db, transaction, goal, finding);
         if (stored is null || !stored.HasSameSelection(finding) || stored.Candidate != finding.Candidate ||
             stored.Main != finding.Main || stored.Attempt != finding.Attempt ||
@@ -716,10 +744,7 @@ internal sealed class SoloBaselineRepairStore
                     (SoloRepairAttributionState.AttributionAccepted or SoloRepairAttributionState.Absent))
                 return false;
         }
-        var changed = WriteFindingRetirement(db, transaction, goal, key, supersedingAttempt, focusedCheck);
-        if (!changed) return false;
-        transaction.Commit();
-        return true;
+        return WriteFindingRetirement(db, transaction, goal, key, supersedingAttempt, focusedCheck);
     }
 
     private static bool WriteFindingRetirement(SqliteConnection db, SqliteTransaction transaction, string goal,

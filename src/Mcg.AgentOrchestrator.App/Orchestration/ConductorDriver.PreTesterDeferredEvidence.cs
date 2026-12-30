@@ -136,7 +136,6 @@ internal sealed partial class ConductorDriver
                     PreTesterDeferredEvidenceExitNote.FormatSkipped(testsField, empty, prior?.Outcome, primaryNotRun));
                 return false;
             }
-
             PreTesterSelectionInputs.AddNamedAndOpenFindingSelections(selected, goal, tester, worktreePath,
                 settings, (project, name) => _resolveFindingEvidenceSiblingClasses(goal, project, name));
             var resolverTick = PreTesterResolverObservation?.ActiveTick;
@@ -147,15 +146,16 @@ internal sealed partial class ConductorDriver
             PreTesterSelectionStepProbe?.Invoke("guard-request");
             var guardRequest = TickTestImpactPlanMemo.CreateGuardRequestOrPending(PreTesterPlanningAttempts,
                 _testImpactPlanMemo, PreTesterPlanningAttempts is null ? _cohortWorkspace?.IntegrationBranch : _integrationBranch,
-                _preTesterChangedFileGuards, worktreePath,
-                _getLandingFileScopes(goal),
+                _preTesterChangedFileGuards, worktreePath, _getLandingFileScopes(goal),
                 PreTesterMainRevision?.Invoke(worktreePath) ?? PreTesterGuardSelections.ReadMainRevision(worktreePath, _cohortWorkspace),
-                candidateSha!, new(selected, primaryNotRun),
-                settings, prior, FormatFindingEvidenceSelection, (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line),
-                resolverTick, resolverBoundary, out var planningHold);
+                candidateSha!, new(selected, primaryNotRun), settings, prior, FormatFindingEvidenceSelection,
+                (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line), resolverTick, resolverBoundary,
+                out var planningHold, out var planningContext);
             if (guardRequest is not { } ready)
             {
-                result = MakeResult(goal.Id.Value, goalPrefix, policy, new ConductorAdvanceOutcome.Held(fromState, planningHold!));
+                var wake = PreTesterPlanningHoldWakeProbe.Capture(goal.Id, candidateSha!, planningContext,
+                    PreTesterPlanningAttempts!, worktreePath, _integrationBranch, _utcNow());
+                result = MakeResult(goal.Id.Value, goalPrefix, policy, new ConductorAdvanceOutcome.Held(fromState, planningHold!) { WakeCondition = wake });
                 return true;
             }
             var (guards, augmented, abandoned) = ready;

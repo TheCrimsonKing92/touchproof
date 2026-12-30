@@ -1466,7 +1466,8 @@ public sealed class PlannerSamplingDispatchTests : WorkerDispatchTestSupport
     private static string ReadPlannerFixture() => ResearcherContractFixture() + Environment.NewLine + File.ReadAllText(Path.Combine(
         InfrastructureTestSupport.FindRepositoryRoot(),
         "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Fixtures", "PlannerOutputContract",
-        "658501ce-f6708f44-20260805012800.out.txt"));
+        "658501ce-f6708f44-20260805012800.out.txt"))
+            .Replace("## Integration seams", "## New files\n- `docs/negative-controls/658501ce.md` (new file)\n\n## Integration seams", StringComparison.Ordinal);
 
     private static string ToCodexJsonl(
         string workerOutput,

@@ -43,7 +43,8 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
             else
             {
                 var age = current.ObservedAt - entry.ObservedAt;
-                if (age < TimeSpan.Zero || (entry.Outcome.WakeCondition is null && age >= RefreshInterval))
+                if (age < TimeSpan.Zero || (entry.Outcome.WakeCondition is null or
+                    ConductorHoldWakeCondition.PreTesterPlanningAttemptChanged && age >= RefreshInterval))
                     events |= ConductorHeldVisitEvent.DeadlineReached;
                 if (current.Inputs != entry.Inputs) events |= ConductorHeldVisitEvent.InputsChanged;
                 if (events == ConductorHeldVisitEvent.TickBoundary && entry.Outcome.WakeCondition is { } condition &&
@@ -106,6 +107,8 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
             {
                 ConductorHoldWakeCondition.LaunchDeadlineCaptureCompleted capture when capture.GoalId == id =>
                     probe?.DeadlineCapture?.IsPendingWithinBound(id, capture.RequestKey) == true,
+                ConductorHoldWakeCondition.PreTesterPlanningAttemptChanged planning when planning.GoalId == id =>
+                    PreTesterPlanningHoldWakeProbe.IsStillWaiting(planning, utcNow()),
                 ConductorHoldWakeCondition.WorkerProcessExited worker when worker.GoalId == id &&
                     probe is not null =>
                     RefreshAndCheckWorker(kernel, id, policyName, recorded, worker, probe),

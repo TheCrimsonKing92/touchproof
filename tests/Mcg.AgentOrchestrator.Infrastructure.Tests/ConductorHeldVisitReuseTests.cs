@@ -1,4 +1,6 @@
 using System.Text.Json;
+using PlanningAttempt = Mcg.AgentOrchestrator.App.Orchestration.PreTesterTestImpactPlanAttemptCoordinator;
+using PlanningWake = Mcg.AgentOrchestrator.Core.Conductor.ConductorHoldWakeCondition.PreTesterPlanningAttemptChanged;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -623,6 +625,257 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
         "prioritize-held-goal", "prioritize-held-goal-key", OperatorIntentVerbs.GoalPriority, goalId.Value, null,
         JsonSerializer.Serialize(new GoalPriorityOperatorIntentPayload("high", "Move this goal up.")),
         [], "operator", "cli", "local-process", now);
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("failed")]
+    [InlineData("candidate")]
+    [InlineData("main")]
+    [InlineData("missing")]
+    [InlineData("malformed")]
+    [InlineData("locked")]
+    [InlineData("replacement")]
+    [InlineData("deadline")]
+    public void PendingPlanningHoldReusesUntilAttemptOrDependencyChanges(string change)
+    {
+        using var fixture = new PlanningFixture();
+        fixture.AssertPlanningHold("PRE_TESTER_PLANNING_PENDING");
+        fixture.AssertReused();
+        var (path, id) = Assert.Single(fixture.Launches);
+        switch (change)
+        {
+            case "completed":
+                Assert.Equal(0, PlanningAttempt.RunAttempt(path, id, key => PlanningAttempt.Compute(key)));
+                break;
+            case "failed":
+                fixture.FailAttempt();
+                break;
+            case "candidate":
+                fixture.AdvanceHead(fixture.Tree);
+                break;
+            case "main":
+                fixture.AdvanceHead(fixture.Root);
+                break;
+            case "missing":
+                File.Delete(path);
+                break;
+            case "malformed":
+                File.WriteAllText(path, "{");
+                break;
+            case "locked":
+                using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    fixture.AssertWalk();
+                return;
+            case "replacement":
+                File.WriteAllText(path, File.ReadAllText(path).Replace(id.ToString(), Guid.NewGuid().ToString()));
+                break;
+            case "deadline":
+                fixture.Now = fixture.Deadline.AddTicks(-1);
+                fixture.AssertReused();
+                fixture.Now = fixture.Deadline;
+                break;
+        }
+        fixture.AssertWalk();
+    }
+
+    [Theory]
+    [InlineData("candidate")]
+    [InlineData("dirty")]
+    [InlineData("deadline")]
+    [InlineData("cap")]
+    [InlineData("retry")]
+    [InlineData("probe-error")]
+    public void FailedPlanningHoldWakesAtRetryOrDeadlineOrOnChangedInputs(string change)
+    {
+        using var fixture = new PlanningFixture();
+        fixture.AssertPlanningHold("PRE_TESTER_PLANNING_PENDING");
+        fixture.FailAttempt();
+        fixture.AssertPlanningHold("PRE_TESTER_PLANNING_FAILED");
+        fixture.AssertReused();
+        switch (change)
+        {
+            case "candidate":
+                fixture.AdvanceHead(fixture.Tree);
+                break;
+            case "dirty":
+                File.AppendAllText(Path.Combine(fixture.Tree, PlanningFixture.Source), "// edited");
+                break;
+            case "deadline":
+                fixture.Now = fixture.Deadline.AddTicks(-1);
+                fixture.AssertReused();
+                fixture.Now = fixture.Deadline;
+                break;
+            case "cap":
+                fixture.Record(fixture.Wake with { Deadline = fixture.Now.AddMinutes(2) });
+                fixture.Now = fixture.Now.AddSeconds(60);
+                break;
+            case "retry":
+                var retry = fixture.Now.AddSeconds(15);
+                fixture.Record(fixture.Wake with { RetryEligibleAt = retry });
+                fixture.Now = retry.AddTicks(-1);
+                fixture.AssertReused();
+                fixture.Now = retry;
+                break;
+            case "probe-error":
+                fixture.Record(fixture.Wake with { AttemptDirectory = "\0" });
+                break;
+        }
+        fixture.AssertWalk();
+    }
+
+    [Fact]
+    public void PendingPlanningHoldSkipsNextBatchWalk()
+    {
+        using var fixture = new PlanningFixture();
+        fixture.VerifyBatchReuse();
+    }
+
+    private sealed class PlanningFixture : IDisposable
+    {
+        internal const string Source = "src/Mcg.AgentOrchestrator.Infrastructure/Widget.cs";
+        private const string Guard = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WidgetGuardTests.cs";
+        private const string Project = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
+        private readonly AgentOrchestratorKernel _kernel = new();
+        private readonly Goal _goal;
+        private readonly ConductorDriver _driver;
+        private readonly ConductorHeldVisitMemo _memo;
+        private readonly ConductorAutonomyPolicy _policy = ConductorAutonomyPolicy.Conservative;
+        private ConductorAdvanceOutcome.Held _held = null!;
+        private int _requests;
+        internal string Root { get; } = SharedTestSupport.CreateTempDirectory();
+        internal string Tree { get; }
+        internal List<(string Path, Guid Id)> Launches { get; } = [];
+        internal DateTimeOffset Now { get; set; }
+        internal PlanningWake Wake => Assert.IsType<PlanningWake>(_held.WakeCondition);
+        internal DateTimeOffset Deadline => Wake.Deadline;
+
+        internal PlanningFixture()
+        {
+            MainBranchGitRepositoryTemplate.CopyTo(Root, includeSkillCatalog: false);
+            Write(Root, ".gitignore", ".orchestrator/\n");
+            Write(Root, Source, "public sealed class Widget { }");
+            Write(Root, Project, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            Write(Root, "config/acceptance-manifest.json",
+                $$"""{"checks":[{"name":"infrastructure tests","type":"dotnet-test","project":"{{Project}}"}]}""");
+            Git(Root, "add", ".");
+            Git(Root, "commit", "-m", "Add planning inputs");
+            var id = GoalId.New();
+            Tree = GoalWorktrees.Ensure(Root, id, trunkBranch: "main");
+            Write(Tree, Source, "public sealed class Widget { public int Value => 1; }");
+            Write(Tree, Guard, "using Xunit; public sealed class WidgetGuardTests { [Fact] public void ChecksWidget() { } }");
+            Git(Tree, "add", Source, Guard);
+            Git(Tree, "commit", "-m", "Change planning inputs");
+            var candidate = Assert.IsType<TickTestImpactPlanMemo.Candidate>(TickTestImpactPlanMemo.Candidate.Read(Tree, "main"));
+            var developer = new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer);
+            var tester = new TaskSpec(TaskId.New(), "Test", AgentRole.Tester);
+            _goal = _kernel.CreateGoal(id, "Verify pre-Tester planning", [developer, tester]);
+            _kernel.ActivateGoal(id, AgentCatalog.Default().Agents);
+            ConductorDriverTests.DispatchTask(_kernel, _goal, developer, baseCommit: candidate.MergeBase);
+            var report = """
+                WORKER_RESULT:
+                files: tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WidgetGuardTests.cs
+                commands: none
+                tests: deferred - WidgetGuardTests
+                commit: none
+                blockers: none
+                assigned_scope_complete: true
+                model_fit: test/model - adequate - fixture
+                skills: none
+                confidence: high
+                END_WORKER_RESULT
+                """;
+            _kernel.RecordTaskVerification(id, developer.Id, new TaskVerificationRecord(
+                "test.exe", Tree, 0, report, "", DateTimeOffset.UnixEpoch,
+                WorkerResultPresent: true, HasCommittedChanges: true));
+            _driver = ConductorDriverTests.MakeDriver(
+                getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+                getPreReviewEvidenceContext: _ => ConductorDriverTests.NoPreReviewContext(candidate.Head),
+                getLandingFileScopes: _ => GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(Tree, "main"),
+                getFindingEvidenceEngineSettings: _ => AcceptanceGateEngineSettings.Load(Tree),
+                runFocusedEvidence: (_, _) => throw new InvalidOperationException("Unexpected evidence run"),
+                dispatchAndStart: _ => DispatchStartOutcome.Started(), executionDirectory: Root);
+            _driver.PreTesterMainRevision = _ => candidate.MergeBase;
+            _driver.PreTesterSelectionStepProbe = step => { if (step == "guard-request") _requests++; };
+            _driver.PreTesterPlanningAttempts = new(Path.Combine(Root, "planning"), Root, (path, launchId) =>
+            {
+                Launches.Add((path, launchId));
+                return new(42, DateTimeOffset.UnixEpoch, "planning-child");
+            }, _ => SpawnTrackedProcessStatus.LiveMatch);
+            _driver.OverrideDeveloperCompletionStructuralPreflightForTests(
+                _ => new DeveloperCompletionStructuralFindings(false, "clean"), TimeSpan.FromSeconds(5));
+            _memo = new(() => Now);
+        }
+
+        internal void VerifyBatchReuse()
+        {
+            Now = DateTimeOffset.UtcNow;
+            var loop = new ConductorBatchLoop(utcNow: () => Now);
+            AssertFullHold(ConductorLoopStepFixture.OneTick(loop, _kernel, _driver));
+            Assert.True(_requests > 0);
+            var before = _requests;
+            var next = ConductorLoopStepFixture.OneTick(loop, _kernel, _driver);
+            Assert.Contains(":held-reused", WalkPhase(next), StringComparison.Ordinal);
+            Assert.Equal(before, _requests);
+            Assert.Single(Launches);
+        }
+
+        internal void AssertPlanningHold(string marker)
+        {
+            _held = Assert.IsType<ConductorAdvanceOutcome.Held>(AssertWalk());
+            Assert.StartsWith(marker + ":", _held.Reason, StringComparison.Ordinal);
+            Now = Deadline.AddSeconds(-60);
+            _memo.Refresh(_kernel, _goal.Id, _policy.Name, _held);
+        }
+
+        internal void Record(PlanningWake wake)
+        {
+            _held = _held with { WakeCondition = wake };
+            _memo.Refresh(_kernel, _goal.Id, _policy.Name, _held);
+        }
+
+        internal void AssertReused()
+        {
+            var before = _requests;
+            Assert.True(_memo.TryReuse(_kernel, _goal.Id, _policy.Name, false, null, out var reused));
+            Assert.Same(_held, reused);
+            Assert.Equal(before, _requests);
+            Assert.Single(Launches);
+        }
+
+        internal ConductorAdvanceOutcome AssertWalk()
+        {
+            var before = _requests;
+            Assert.False(_memo.TryReuse(_kernel, _goal.Id, _policy.Name, false, null, out _));
+            using var tick = _driver.BeginTestImpactPlanTick();
+            var outcome = _driver.AdvanceOnce(_goal, _policy).Outcome;
+            Assert.True(_requests > before);
+            return outcome;
+        }
+
+        internal void FailAttempt()
+        {
+            var (path, id) = Assert.Single(Launches);
+            Assert.Equal(1, PlanningAttempt.RunAttempt(path, id, _ => throw new InvalidOperationException("planning failed")));
+        }
+
+        internal void AdvanceHead(string directory) => Git(directory, "commit", "--allow-empty", "-m", "Move revision");
+
+        private static void Git(string directory, params string[] args)
+        {
+            var result = InfrastructureTestSupport.RunGitProbe(directory, args);
+            Assert.True(result.ProcessStarted && !result.TimedOut && !result.DrainTimedOut && !result.DrainFailed &&
+                result.ExitCode == 0, result.StandardError);
+        }
+
+        private static void Write(string directory, string path, string content)
+        {
+            var file = Path.Combine(directory, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, content);
+        }
+
+        public void Dispose() => SharedTestSupport.RemoveTempDirectory(Root);
+    }
 
     private sealed class Fixture
     {

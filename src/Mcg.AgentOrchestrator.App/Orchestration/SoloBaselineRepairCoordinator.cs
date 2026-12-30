@@ -211,8 +211,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             return;
         }
 
-        var finding = _store.ReadFindings(pair.Goal).Concat(_store.ReadFindings(pair.Goal, introduced: true))
-            .FirstOrDefault(item => SoloBaselineRepairStore.AttributionFindingKey(item) == pair.FindingKey);
+        var active = _store.ReadFindings(pair.Goal).Concat(_store.ReadFindings(pair.Goal, introduced: true)).ToArray();
+        var finding = active.FirstOrDefault(item => SoloBaselineRepairStore.AttributionFindingKey(item) == pair.FindingKey);
         SoloRepairAttributionRequest? request = null;
         if (finding?.Request is not null && wait.RequestKey is not null)
         {
@@ -236,14 +236,15 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (request is { MovedPair: false } && result.Reconciled is { Outcome: "passed" } receipt)
         {
             var scope = ReadRecheckScope(goal, pair.Candidate, pair.Main);
-            if (SoloRepairRecheckScopeReader.IsPendingReason(scope.Reason))
+            if (SoloRepairRecheckScopeReader.IsPendingReason(scope.Reason) ||
+                active.Any(other => IsSameAttemptSibling(finding!, other)))
             {
                 _observedAttributions[pair] = result;
                 _dueChecks.Add(goal);
                 return;
             }
             var eligibility = new SoloRepairFindingRecheckEligibility(scope);
-            result = TryRetireUnmovedPass(goal, finding!, pair, pass, request, receipt, eligibility, readCurrentRevisions)
+            result = TryRetireUnmovedPasses(goal, [(finding!, new(pair, pass, request, receipt))], eligibility, readCurrentRevisions)
                 ? SoloBaselineRepairTransitions.ReadAttribution(_store, pair)
                 : SoloBaselineRepairTransitions.Apply(_store,
                     new SoloRepairAttributionEvent.UnmovedPairPassed(pair, pass, request, receipt), time);
@@ -684,6 +685,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         // retains its own hold, but only a pending check can still supply a result this pass.
         var inherited = new List<(SoloRepairFinding Original, SoloRepairFinding Finding)>();
         var pendingAttribution = new List<(SoloRepairFinding Finding, SoloRepairAttributionPair Pair)>();
+        var departed = new HashSet<SoloRepairFinding>();
+        var unmoved = new Dictionary<SoloRepairFinding, SoloRepairAttributionEvent.UnmovedPairPassed>();
         foreach (var original in findings)
         {
             var recheckingAttribution = recheckPairs.Count > 0 && recheckPairs.Contains(RecheckSource(goal, original));
@@ -700,13 +703,17 @@ internal sealed class SoloBaselineRepairCoordinator(
                 {
                     Observe(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
                         SoloRepairAttributionAcceptance.ExactReplacement));
+                    departed.Add(original);
                     continue;
                 }
                 if (!recheckingAttribution && pass is { } owningTick && owningTick != Guid.Empty &&
                     testAbsence.Decide(finding.Identity, finding.Project) == SoloRepairTestIdentityPresence.Absent &&
                     observeRevisions(goal) == current &&
                     _store.Retire(goal.Id.Value, original, $"test-absent:{finding.Identity}@{candidate}/{main}"))
+                {
+                    departed.Add(original);
                     continue;
+                }
 
                 var movedPair = recheckingAttribution || finding.Candidate != candidate || finding.Main != main;
                 if (finding.HasConflictingProofs && !movedPair)
@@ -759,13 +766,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                     {
                         if (scope.Value is { } pendingScope && SoloRepairRecheckScopeReader.IsPendingReason(pendingScope.Reason))
                             return HoldForPendingScope(goal, prefix, policy, current, pendingScope.Reason);
-                        if (TryRetireUnmovedPass(goal, original, pair, attributionTick, request, result,
-                            eligibility.Value, observeRevisions))
-                            continue;
-                        var escalation = Observe(
-                            new SoloRepairAttributionEvent.UnmovedPairPassed(pair, attributionTick, request, result));
-                        if (!Escalated(escalation))
-                            unrecordedAttributionDisposition ??= $"AttributionEscalated (FocusedPassedOnUnmovedPair), attribution {requestKey}: {result.Detail}";
+                        unmoved[original] = new(pair, attributionTick, request, result);
                         continue;
                     }
 
@@ -825,6 +826,24 @@ internal sealed class SoloBaselineRepairCoordinator(
             inherited.Add((original, finding));
         }
 
+        foreach (var attempt in findings.Where(row => !departed.Contains(row)).GroupBy(AttemptKey))
+        {
+            var passes = attempt.Where(unmoved.ContainsKey)
+                .Select(row => (Finding: row, Evidence: unmoved[row])).ToArray();
+            if (passes.Length == 0 || pendingAttribution.Any(row => AttemptKey(row.Finding) == attempt.Key))
+                continue;
+
+            if (passes.Length == attempt.Count() &&
+                TryRetireUnmovedPasses(goal, passes, eligibility.Value, observeRevisions))
+                continue;
+
+            foreach (var (_, evidence) in passes)
+            {
+                if (!Escalated(ObserveAttribution(evidence)))
+                    unrecordedAttributionDisposition ??= $"AttributionEscalated (FocusedPassedOnUnmovedPair), attribution {evidence.Request.Key}: {evidence.Receipt.Detail}";
+            }
+        }
+
         foreach (var (original, finding) in inherited)
         {
             var groups = _store.ReadTestGroups(finding, out var groupKeys, out var reservationKey);
@@ -843,10 +862,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
             SoloRepairCheckRunner.PublishTiming(workspace, _store, validationKey, goal.Id.Value, validation?.Timing);
             var refreshBaseline = main != finding.Baseline;
-            bool SameAttempt(SoloRepairFinding sibling) =>
-                sibling.Check == finding.Check && sibling.Project == finding.Project &&
-                sibling.Candidate == finding.Candidate && sibling.Main == finding.Main &&
-                sibling.Attempt == finding.Attempt && sibling.Identity != finding.Identity;
+            bool SameAttempt(SoloRepairFinding sibling) => IsSameAttemptSibling(finding, sibling);
 
             var coFailures = inherited.Select(row => row.Finding).Where(SameAttempt)
                 .Where(row => row.Reason is null).Select(row => row.Identity);
@@ -1072,17 +1088,24 @@ internal sealed class SoloBaselineRepairCoordinator(
             ?? Hold(SoloHoldReasons.RepairPending, "Waiting for readiness to run normal acceptance.");
     }
 
-    private bool TryRetireUnmovedPass(Goal goal, SoloRepairFinding finding, SoloRepairAttributionPair pair,
-        Guid tick, SoloRepairAttributionRequest request, SoloRepairCheckReceipt receipt,
+    private static (string Check, string? Project, string Candidate, string Main, string Attempt) AttemptKey(
+        SoloRepairFinding finding) => (finding.Check, finding.Project, finding.Candidate, finding.Main, finding.Attempt);
+
+    private static bool IsSameAttemptSibling(SoloRepairFinding finding, SoloRepairFinding sibling) =>
+        AttemptKey(finding) == AttemptKey(sibling) && sibling.Identity != finding.Identity;
+
+    private bool TryRetireUnmovedPasses(Goal goal,
+        IReadOnlyList<(SoloRepairFinding Finding, SoloRepairAttributionEvent.UnmovedPairPassed Evidence)> passes,
         SoloRepairFindingRecheckEligibility? eligibility, Func<Goal, GateReadyCandidateRevisionPair?> observeRevisions)
     {
+        var pair = passes[0].Evidence.Pair;
         var current = new GateReadyCandidateRevisionPair(pair.Candidate, pair.Main);
-        return !request.MovedPair && !finding.HasConflictingProofs &&
-            eligibility?.IsAffected(finding) == false && observeRevisions(goal) == current &&
-            _store.Retire(pair.Goal, finding, request.Key, active =>
-                !SoloRepairFindingRetirementPolicy.IsExactReplacement(finding, active, current), focusedCheck: true,
-                retirement: (new(pair, tick, SoloRepairAttributionAcceptance.UnmovedPairRetirement, request, receipt),
-                    (clock ?? TimeProvider.System).GetUtcNow().UtcTicks));
+        return passes.All(row => !row.Evidence.Request.MovedPair && !row.Finding.HasConflictingProofs &&
+                eligibility?.IsAffected(row.Finding) == false) &&
+            observeRevisions(goal) == current &&
+            _store.RetireUnmovedPassGroup(pair.Goal, passes, active => passes.All(row =>
+                !SoloRepairFindingRetirementPolicy.IsExactReplacement(row.Finding, active, current)),
+                (clock ?? TimeProvider.System).GetUtcNow().UtcTicks);
     }
 
     private static SoloRepairAttributionPair AttributionPair(Goal goal, SoloRepairFinding finding, string candidate, string main) =>
