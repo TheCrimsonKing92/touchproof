@@ -41,7 +41,7 @@ internal static class SoloBaselineRepairTransitions
 
     internal static SoloRepairAttributionTransitionOutcome Apply(
         SoloBaselineRepairStore store, SoloRepairAttributionEvent observation, TimeProvider clock,
-        bool usePairWait = false)
+        bool usePairWait = false, bool deferUnmovedPass = false)
     {
         var pair = observation.Pair;
         if (string.IsNullOrWhiteSpace(pair.Goal) || string.IsNullOrWhiteSpace(pair.FindingKey) ||
@@ -51,13 +51,14 @@ internal static class SoloBaselineRepairTransitions
         using var db = store.Open();
         using var transaction = db.BeginTransaction(deferred: false);
         var outcome = ApplyAttribution(store, transaction, observation, clock.GetUtcNow().UtcTicks,
-            usePairWait);
+            usePairWait, deferUnmovedPass);
         transaction.Commit();
         return outcome;
     }
 
-    private static SoloRepairAttributionTransitionOutcome ApplyAttribution(SoloBaselineRepairStore store,
-        SqliteTransaction transaction, SoloRepairAttributionEvent observation, long now, bool usePairWait)
+    internal static SoloRepairAttributionTransitionOutcome ApplyAttribution(SoloBaselineRepairStore store,
+        SqliteTransaction transaction, SoloRepairAttributionEvent observation, long now, bool usePairWait,
+        bool deferUnmovedPass = false)
     {
         var pair = observation.Pair;
         var tick = observation.Tick.ToString("D");
@@ -138,7 +139,9 @@ internal static class SoloBaselineRepairTransitions
             state = SoloRepairAttributionState.AttributionAccepted;
             disposition = reconciled is null ? detail : $"Reconciled focused attribution: {reconciled.Outcome}.";
         }
-        else if (observation is SoloRepairAttributionEvent.UnmovedPairPassed || reconciled?.Outcome == "passed")
+        // The coordinator must check the current revisions and scope before settling a recovered pass.
+        else if (observation is SoloRepairAttributionEvent.UnmovedPairPassed ||
+            reconciled?.Outcome == "passed" && !deferUnmovedPass)
         {
             state = SoloRepairAttributionState.AttributionEscalated;
             disposition = $"AttributionEscalated (FocusedPassedOnUnmovedPair), attribution {request!.Key}: {reconciled?.Detail ?? detail}";
@@ -183,6 +186,8 @@ internal static class SoloBaselineRepairTransitions
     private static bool Qualifies(SoloRepairAttributionEvent.Accepted accepted) => accepted.Reason switch
     {
         SoloRepairAttributionAcceptance.Classified => accepted.Receipt is { Outcome: "inherited" or "introduced", Proof: not null },
+        SoloRepairAttributionAcceptance.UnmovedPairRetirement => accepted.Request is { MovedPair: false } &&
+            accepted.Receipt is { Outcome: "passed", Proof: not null, Artifacts.Count: > 0 },
         SoloRepairAttributionAcceptance.MovedPairPass => accepted.Request is { MovedPair: true } &&
             accepted.Receipt is { Outcome: "passed", Proof: not null },
         SoloRepairAttributionAcceptance.ExactReplacement => true,

@@ -141,7 +141,11 @@ public sealed class SoloRepairCheckTimingTests
             (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory), request));
         Assert.NotNull(store.ReadCheckExecution(key)?.Timing);
 
-        var coordinator = SoloRepairWorkflowTests.UnmovedPairCoordinator(fixture, workspace, verifier, context);
+        const string testSource = "tests/Sample.Tests/SoloTests.cs";
+        var coordinator = SoloRepairWorkflowTests.UnmovedPairCoordinator(fixture, workspace, verifier, context,
+            readRecheckScope: (_, _, _) => new(true, [testSource], ReverseDependencyTestSelection.Resolved(["SoloTests"]),
+                new Dictionary<string, IReadOnlyList<string>> { ["Sample.Tests.SoloTests"] = [testSource] })
+                { Reason = "resolved" });
         var policy = ConductorAutonomyPolicy.Permissive with { MaxCriterionRetries = 0 };
         var prefix = goal.Id.Value[..8];
         Assert.Throws<IOException>(() => coordinator.TryAdvance(goal, prefix, policy, pass: Guid.NewGuid()));

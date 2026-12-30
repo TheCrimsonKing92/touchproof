@@ -2320,7 +2320,11 @@ public sealed class SoloRepairWorkflowTests
             store.Retain(goal.Id.Value, [finding with { Identity = "", Request = null }]);
             Assert.Empty(Assert.Single(store.ReadFindings(goal.Id.Value)).Identity);
         }
-        var coordinator = UnmovedPairCoordinator(fixture, workspace, verifier, context);
+        const string testSource = "tests/Sample.Tests/SoloTests.cs";
+        var coordinator = UnmovedPairCoordinator(fixture, workspace, verifier, context,
+            readRecheckScope: (_, _, _) => new(true, [testSource], ReverseDependencyTestSelection.Resolved(["SoloTests"]),
+                new Dictionary<string, IReadOnlyList<string>> { ["Sample.Tests.SoloTests"] = [testSource] })
+                { Reason = "resolved" });
 
         var result = Assert.IsType<ConductorAdvanceResult>(
             coordinator.TryAdvance(goal, goal.Id.Value[..8], Policy, pass: Guid.NewGuid()));
@@ -2406,13 +2410,15 @@ public sealed class SoloRepairWorkflowTests
 
     internal static SoloBaselineRepairCoordinator UnmovedPairCoordinator(SoloAttributedFailureRouteFixture fixture,
         OrchestratorWorkspace workspace, ControlledVerifier verifier, SoloAcceptanceConsumptionContext context,
-        Func<string, CancellationToken, DotnetBuildEnvironmentLease>? acquireStableSlot = null) =>
+        Func<string, CancellationToken, DotnetBuildEnvironmentLease>? acquireStableSlot = null,
+        Func<Goal, string, string, SoloRepairRecheckScope>? readRecheckScope = null) =>
         new(workspace, fixture.Kernel, verifier,
             _ => new(context.CandidateSha, context.MainSha), _ => context,
             () => throw new InvalidOperationException("Unmoved pair control unexpectedly routed an introduced failure."),
             _ => new(true, false, false, false, false, false),
             (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
             acquireStableSlot ?? ((_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory)),
+            readRecheckScope: readRecheckScope,
             repairIntake: new CliSoloBaselineRepairIntake(workspace));
 
     [Fact]

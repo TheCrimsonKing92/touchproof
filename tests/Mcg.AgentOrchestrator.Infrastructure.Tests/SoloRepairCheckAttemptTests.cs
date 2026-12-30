@@ -1219,7 +1219,12 @@ public sealed class SoloRepairCheckAttemptTests
         var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier,
             _ => new(finding.Candidate, finding.Main), _ => fixture.Context,
             () => throw new RouteObservedException(), _ => new(true, false, false, false, false, false),
-            (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks, (_, _) => Lease(workspace));
+            (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks, (_, _) => Lease(workspace),
+            readRecheckScope: (_, _, _) => new(true, ["tests/Sample.Tests/SoloTests.cs"],
+                ReverseDependencyTestSelection.Resolved(["SoloTests"]), new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["Sample.Tests.SoloTests"] = ["tests/Sample.Tests/SoloTests.cs"]
+                }) { Reason = "resolved" });
         return (coordinator, verifier);
     }
 
