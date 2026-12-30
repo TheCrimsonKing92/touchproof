@@ -28,10 +28,12 @@ public sealed class GoalRefinementGoalEventsTests
         var goal = kernel.CreateGoal("Research and plan a focused implementation with tests.");
         kernel.RecordGoalPolicyDecision(goal.Id, "Historical stored-only decision must not be backfilled.");
         var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, kernel: kernel);
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(kernel);
+        File.Delete(writer.EventFilePath(goal.Id));
         kernel.SetEventWriter(writer);
         GoalRefinementWorkCoordinator.RecordPending(kernel, goal.Id);
         var baseline = kernel.ExportGoalSnapshot(goal.Id);
-        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         await repository.TransactWithOutboxAsync(
             (persistedKernel, _) =>
             {

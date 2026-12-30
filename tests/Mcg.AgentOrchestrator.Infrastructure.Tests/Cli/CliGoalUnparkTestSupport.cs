@@ -18,6 +18,7 @@ public abstract class CliGoalUnparkTestSupport : CliTaskQueryTestSupport
         var request = kernel.RequestHumanInput(goal.Id, task.Id, "Preserve this human input.");
         kernel.ParkGoal(goal.Id, "Seed parked state");
         await repository.SaveAsync(kernel);
+        File.Delete(EventPath(workspace, goal.Id));
         return new UnparkSeed(workspace, repository, goal.Id, task.Id, request.Id);
     }
 
@@ -32,6 +33,7 @@ public abstract class CliGoalUnparkTestSupport : CliTaskQueryTestSupport
         kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
         var request = kernel.RequestHumanInput(goal.Id, task.Id, "Preserve this open human input.");
         await repository.SaveAsync(kernel);
+        File.Delete(EventPath(workspace, goal.Id));
         await repository.TransactGoalStateAsync(goal.Id, (state, _) => Task.FromResult(
             (true, (GoalStateSnapshot?)(state! with { Goal = state.Goal with { Status = GoalStatus.Parked } }), true)));
         return new UnparkSeed(workspace, repository, goal.Id, task.Id, request.Id);

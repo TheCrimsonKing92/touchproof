@@ -33,14 +33,7 @@ internal static class ReservationBlockedStartRecovery
         if (result.State is not { } stored)
             return false;
 
-        var addedEvents = result.Recovered
-            ? GoalEventsTimelineMirror.AddedEntries(kernel.GetGoal(goalId).Timeline, stored.Goal.Timeline)
-            : [];
         kernel.ReplaceGoalStateWithSnapshot(stored.Goal, stored.HumanInputRequests);
-        if (result.Recovered)
-            GoalEventsTimelineMirror.AppendMissing(
-                new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, kernel: kernel, integrationBranch: workspace.IntegrationBranch),
-                goalId, addedEvents, DecisionStage);
         return result.Recovered;
 
         bool Apply(AgentOrchestratorKernel current)

@@ -55,6 +55,11 @@ public sealed record GoalSnapshot(
     GoalRepositoryDeclaration? Repositories = null)
 {
     [JsonIgnore] internal long? TickRowVersion { get; init; }
+    // An empty batch still identifies a live rollback point. Stored snapshots omit it.
+    [JsonIgnore] internal IReadOnlyList<ProgressEvent>? CapturedPendingTimeline { get; init; }
+    [JsonIgnore] internal Action? AcknowledgeTimeline { get; init; }
+    [JsonIgnore] internal Action<Action>? RegisterCommittedProjection { get; init; }
+    [JsonIgnore] internal Action<string, Exception>? TimelineDeliveryFailed { get; init; }
     [JsonIgnore] internal DeferredGoalTimeline? DeferredTimeline { get; init; }
 }
 

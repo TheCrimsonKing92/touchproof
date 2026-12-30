@@ -295,11 +295,8 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOu
     private static string[] HoldProbeCommand()
     {
         var apphost = ProcessTreeGuiSuppressionTestsProcessErrorMode.ProbeExecutable();
-        var directory = Path.GetDirectoryName(apphost)!;
-        if (!File.Exists(Path.Combine(directory, ".mcg-mtp-closure.json"))) return [apphost];
-
-        // A Low-labelled closure apphost can lose access to the parent's named events.
-        // Use the installed host for the same probe assembly and runtime as the test.
+        // The executor can stage the probe outside the closure and use an unregistered runtime.
+        // Launch its assembly with the test host's runtime in both layouts.
         var runtime = RuntimeEnvironment.GetRuntimeDirectory();
         var host = Path.GetFullPath(Path.Combine(runtime, "..", "..", "..", "dotnet.exe"));
         return [host, Path.ChangeExtension(apphost, ".dll")];

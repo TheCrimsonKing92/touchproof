@@ -53,6 +53,8 @@
     <Compile Include="..\IsolatedProcessSpawningShardECollection.cs" Link="IsolatedProcessSpawningShardECollection.cs" />
     <Compile Include="..\ConductorBatchLoopTests.cs" Link="ConductorBatchLoopTests.cs" />
     <Compile Include="..\ConductorBatchLoopTestsShared.cs" Link="ConductorBatchLoopTestsShared.cs" />
+    <Compile Include="..\GoalTaskHistoryTestFixture.cs" Link="GoalTaskHistoryTestFixture.cs" />
+    <Compile Include="..\GoalTimelineUnitWriteTestSupport.cs" Link="GoalTimelineUnitWriteTestSupport.cs" />
     <Compile Include="..\GoalWorktreeCleanupHooksBuilder.cs" Link="GoalWorktreeCleanupHooksBuilder.cs" />
     <Compile Include="..\LandingExecutorGitFixture.cs" Link="LandingExecutorGitFixture.cs" />
     <Compile Include="..\RetainedFindingEvidenceResults.cs" Link="RetainedFindingEvidenceResults.cs" />

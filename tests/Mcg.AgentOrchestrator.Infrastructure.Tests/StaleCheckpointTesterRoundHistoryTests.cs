@@ -164,8 +164,6 @@ public sealed class StaleCheckpointTesterRoundHistoryTests(WorkerBuildScopeDispa
             var workspace = OrchestratorWorkspace.ForDirectory(fixture.Main);
             repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
             writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-            foreach (var entry in Goal.Timeline)
-                writer.AppendTimelineEvent(entry);
             Kernel.SetEventWriter(writer);
             repository.SaveAsync(Kernel).GetAwaiter().GetResult();
             baselines = Kernel.ExportSnapshot().Goals.ToDictionary(snapshot => snapshot.Id, StringComparer.Ordinal);
@@ -348,9 +346,9 @@ public sealed class StaleCheckpointTesterRoundHistoryTests(WorkerBuildScopeDispa
                 foreach (var verification in tester.VerificationHistory)
                     Assert.Equal(TaskOutcomeRules.VerificationTerminalContractIncomplete.Token, verification.CompletionVerdictRule);
             }
-            Assert.Equal(expected, Log.Count(line => line.Entry.TaskId == fixture.SuccessorId.Value &&
+            Assert.Equal(stored ? expected : 0, Log.Count(line => line.Entry.TaskId == fixture.SuccessorId.Value &&
                 line.Entry.Kind == nameof(ProgressKind.TaskVerificationRecorded)));
-            Assert.Equal(expected, Log.Count(line => line.Entry.TaskId == fixture.SuccessorId.Value &&
+            Assert.Equal(stored ? expected : 0, Log.Count(line => line.Entry.TaskId == fixture.SuccessorId.Value &&
                 line.Entry.Kind == nameof(ProgressKind.TaskRetried) && IsRepair(line.Entry.Message)));
             if (expected == 1)
                 Assert.Contains(Goal.Timeline, entry => entry.TaskId == fixture.SuccessorId &&

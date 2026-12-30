@@ -139,6 +139,7 @@ public abstract class CliGoalEffectOutboxTestSupport : CliGoalLifecycleOutboxTes
             Path.Combine(seed.Root, "worker.out"), Path.Combine(seed.Root, "worker.err"),
             Path.Combine(seed.Root, "worker.exit"), at, null, null));
         await seed.Repository.SaveAsync(kernel);
+        File.Delete(seed.EventPath);
     }
 
     private protected static GoalOperationJournalSummary Journal(Seed seed) =>

@@ -246,26 +246,18 @@ public sealed class Goal
         Repositories = declaration;
     }
 
-    internal void RecordDeliveredForReview(GoalDeliveredForReview delivery, Action<ProgressEvent> writeEvent)
+    internal void RecordDeliveredForReview(GoalDeliveredForReview delivery, Action<ProgressEvent> observe)
     {
         if (Status != GoalStatus.Verified)
             throw new InvalidOperationException("Only a verified goal can be delivered for review.");
-        var previousDelivery = DeliveredForReview;
-        var previousHold = CurrentHold;
         var reason = DeliveredForReviewHold.Text(delivery);
         var progress = new ProgressEvent(Id, null, ProgressKind.GoalPolicyDecision, reason, delivery.DeliveredAt);
+        observe(progress);
+        Append(progress);
         DeliveredForReview = delivery;
         CurrentHold = new GoalHoldState(GoalHoldState.BuildIdentity("Verified", reason), "Verified", reason, delivery.DeliveredAt);
-        Append(progress);
-        try { writeEvent(progress); }
-        catch
-        {
-            DeliveredForReview = previousDelivery;
-            CurrentHold = previousHold;
-            RemoveStagedProgress(progress);
-            throw;
-        }
     }
+
     public GoalLandingBlocker? LandingBlocker { get; private set; }
 
     public bool ObserveLandingBlocker(GoalLandingBlocker observed)
@@ -1486,12 +1478,55 @@ public sealed class Goal
                 snapshot.StalledAt);
     }
 
-    internal void Append(ProgressEvent progressEvent) =>
+    private readonly object _timelineLock = new();
+    private ImmutableList<ProgressEvent> _pendingTimeline = [];
+
+    internal IReadOnlyList<ProgressEvent> PendingTimeline
+    {
+        get { lock (_timelineLock) return _pendingTimeline; }
+    }
+
+    internal void AcknowledgeTimeline(IReadOnlyList<ProgressEvent> pending)
+    {
+        lock (_timelineLock)
+            _pendingTimeline = _pendingTimeline.RemoveRange(pending, ReferenceEqualityComparer.Instance);
+    }
+
+    internal void Append(ProgressEvent progressEvent)
+    {
+        lock (_timelineLock)
+        {
+            RestoreTimelineEntry(progressEvent);
+            _pendingTimeline = _pendingTimeline.Add(progressEvent);
+        }
+    }
+
+    internal void RestoreTimelineEntry(ProgressEvent progressEvent) =>
         ImmutableInterlocked.Update(ref _timeline, timeline => timeline.Add(progressEvent));
 
-    internal void RemoveStagedProgress(ProgressEvent progressEvent) =>
-        ImmutableInterlocked.Update(ref _timeline, timeline =>
-            timeline.Remove(progressEvent, ReferenceEqualityComparer.Instance));
+    internal void RemoveStagedProgress(ProgressEvent progressEvent)
+    {
+        lock (_timelineLock)
+        {
+            _pendingTimeline = _pendingTimeline.Remove(progressEvent, ReferenceEqualityComparer.Instance);
+            ImmutableInterlocked.Update(ref _timeline, timeline =>
+                timeline.Remove(progressEvent, ReferenceEqualityComparer.Instance));
+        }
+    }
+
+    internal void CarryPendingFrom(Goal previous)
+    {
+        if (previous.PendingTimeline.Count == 0) return;
+        var persisted = Timeline.GroupBy(TimelineEventKey).ToDictionary(group => group.Key, group => group.Count());
+        foreach (var entry in previous.PendingTimeline)
+        {
+            var key = TimelineEventKey(entry);
+            if (persisted.GetValueOrDefault(key) > 0)
+                persisted[key]--;
+            else
+                Append(entry);
+        }
+    }
 
     internal GoalBriefVersion ReviseBrief(
         string newBrief, string? reason, DateTimeOffset recordedAt, bool allowUnchanged = false)
@@ -1616,13 +1651,20 @@ public sealed class Goal
                 TerminatedAt: MetadataTerminatedAt);
         }
 
+        ImmutableList<ProgressEvent> pending;
+        ImmutableList<ProgressEvent> captured;
+        lock (_timelineLock)
+        {
+            pending = _pendingTimeline;
+            captured = _timeline;
+        }
         var briefVersions = DispatchSnapshotShaping.BriefLookup(_briefVersions);
         return new GoalSnapshot(
             Id.Value,
             Objective,
             Status,
             _tasks.Select(task => task.ToSnapshot(briefVersions, includeDeferredRows)).ToList(),
-            (includeDeferredRows ? Timeline : Volatile.Read(ref _timeline)).Select(SnapshotProgressEvent).ToList(),
+            (includeDeferredRows && _storedTimeline is not null ? Timeline : captured).Select(SnapshotProgressEvent).ToList(),
             _dependsOn.Count > 0 ? _dependsOn.Select(id => id.Value).ToList() : null,
             SourceBacklogItemId,
             _refinedSpecVersions.Count == 0 && RefinedSpec is { } spec ? ToRefinedSpecSnapshot(spec) : null,
@@ -1684,17 +1726,19 @@ public sealed class Goal
             DeliveredForReview: DeliveredForReview, Repositories: Repositories)
         {
             TickRowVersion = includeDeferredRows ? null : _tickRowVersion,
+            CapturedPendingTimeline = pending,
+            AcknowledgeTimeline = pending.Count == 0 ? null : () => AcknowledgeTimeline(pending),
             DeferredTimeline = includeDeferredRows ? null : _deferredTimeline
         };
     }
 
-    private static ProgressEventSnapshot SnapshotProgressEvent(ProgressEvent evt) => new(
+    internal static ProgressEventSnapshot SnapshotProgressEvent(ProgressEvent evt) => new(
         evt.GoalId.Value, evt.TaskId?.Value, evt.Kind, evt.Message, evt.OccurredAt, evt.RequeueSkipped,
         evt.OperatorGates, evt.OperatorIntentApplied, evt.HumanInputSuperseded, evt.TickOutcome, evt.Failure,
         evt.OperatorIntentCreatedAt, evt.PreTesterEvidence, evt.FindingEvidenceRequest,
         evt.PreReviewMappingSuppression, evt.TaskRetryCause, evt.ProviderUnavailableHold);
 
-    private static ProgressEvent RestoreProgressEvent(ProgressEventSnapshot evt) => new(
+    internal static ProgressEvent RestoreProgressEvent(ProgressEventSnapshot evt) => new(
         new GoalId(evt.GoalId), evt.TaskId is null ? null : new TaskId(evt.TaskId),
         evt.Kind, evt.Message, evt.OccurredAt, evt.RequeueSkipped, evt.OperatorGates,
         evt.OperatorIntentApplied, evt.HumanInputSuperseded, evt.TickOutcome, evt.Failure,
@@ -1736,6 +1780,8 @@ public sealed class Goal
         goal.RestoreClarificationRoundCount(snapshot.ClarificationRoundCount);
 
         goal._tickRowVersion = snapshot.TickRowVersion;
+        if (snapshot.CapturedPendingTimeline is { } capturedPending)
+            goal._pendingTimeline = capturedPending.ToImmutableList();
         goal._deferredTimeline = snapshot.DeferredTimeline;
         if (snapshot.DeferredTimeline is { } deferred)
         {
@@ -1751,7 +1797,7 @@ public sealed class Goal
                      ? snapshot.Timeline.OrderBy(item => item.OccurredAt)
                      : snapshot.Timeline.AsEnumerable())
         {
-            goal.Append(RestoreProgressEvent(evt));
+            goal.RestoreTimelineEntry(RestoreProgressEvent(evt));
         }
 
         foreach (var depId in snapshot.DependsOn ?? [])

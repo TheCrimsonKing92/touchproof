@@ -64,7 +64,14 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
                 Directory.CreateDirectory(blockedPath);
             else
                 File.WriteAllText(blockedPath, "A file cannot be an events directory.");
-            kernel.SetEventWriter(writer);
+            kernel.SetEventWriter(new Mcg.AgentOrchestrator.Infrastructure.Tests.LegacyWriter
+            {
+                OnTimelineEntry = entry =>
+                {
+                    if (entry.Kind == ProgressKind.HumanInputReceived)
+                        GoalEventsJournal.Deliver(eventsDirectory, entry, wait.Id.Value);
+                }
+            });
 
             var result = LandingExecutor.Execute(kernel, goal, workspace);
 

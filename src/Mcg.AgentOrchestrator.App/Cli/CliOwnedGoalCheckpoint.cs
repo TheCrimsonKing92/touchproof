@@ -26,7 +26,8 @@ internal sealed class CliOwnedGoalCheckpoint
     }
 
     internal void Persist(AgentOrchestratorKernel checkpoint,
-        Action<GoalSnapshotSaveResult, GoalStateSnapshot>? onRejected = null)
+        Action<GoalSnapshotSaveResult, GoalStateSnapshot>? onRejected = null,
+        Action<string, Exception>? deliveryFailed = null)
     {
         var snapshot = checkpoint.ExportSnapshot();
         var changed = new List<GoalStateSnapshot>();
@@ -36,6 +37,8 @@ internal sealed class CliOwnedGoalCheckpoint
             if (!_baselines.TryGetValue(goal.Id, out var baseline))
                 throw new InvalidOperationException($"Checkpoint has no owned baseline for goal {goal.Id}; no state was saved.");
             if (Same(baseline, current)) continue;
+            if (deliveryFailed is not null)
+                current = current with { Goal = goal with { TimelineDeliveryFailed = deliveryFailed } };
             if (_target is not null && goal.Id != _target)
                 throw new InvalidOperationException($"Checkpoint changed non-target goal {goal.Id}; no state was saved.");
             changed.Add(current);
@@ -112,7 +115,8 @@ internal sealed class CliOwnedGoalCheckpoint
                 CollaborationItemType.Decision, result.GoalId, "Startup sweep checkpoint conflict",
                 header + reason + pointer + guidance,
                 $"startup-checkpoint-conflict:{result.GoalId}").GetAwaiter().GetResult();
-        });
+        }, deliveryFailed: (goalId, error) =>
+            Console.Error.WriteLine($"SWEEP_WARNING kind=goal-events-append-failed goal={goalId[..8]} error={error.Message}"));
 
     private static string WriteConflictEvidence(
         string orchestratorDirectory, GoalSnapshotSaveResult result, GoalStateSnapshot submitted)

@@ -151,11 +151,14 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(
                 if (scenario == "late-legacy" && callbacks == 2) wait = CreateLegacyWait();
                 if (scenario == "submission-failure" && callbacks == 1)
                 {
-                    var blockedPath = Path.Combine(workspace.OrchestratorDirectory, "blocked-answer-events");
-                    if (!File.Exists(blockedPath)) File.WriteAllText(blockedPath, "Not an event directory");
-                    kernel.SetEventWriter(new GoalLifecycleEventWriter(blockedPath));
+                    // Named Planner waits require an Operator answer even when the TRX passes.
+                    var identity = new PlannerEvidenceIdentity(secondGoal.Id.Value, secondGoal.Tasks.Single().Id.Value,
+                        secondGoal.AuthoritativeBrief.Version, 0, "train-receipt");
+                    kernel.ReplaceGoalStateWithSnapshot(kernel.ExportGoalSnapshot(secondGoal.Id),
+                        [wait!.ToSnapshot() with { PlannerIdentity = identity }]);
+                    secondGoal = kernel.GetGoal(secondGoal.Id);
+                    wait = kernel.GetPendingHumanInput(secondGoal.Id).Single();
                 }
-                else if (scenario == "submission-failure") kernel.SetEventWriter(null);
                 return null;
             };
             var statuses = new[] { firstGoal.Status, secondGoal.Status, thirdGoal.Status };

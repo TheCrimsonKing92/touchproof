@@ -259,6 +259,7 @@ public sealed class CliGoalCancelLifecycleOutboxTests : CliGoalParkTestSupport
             foreach (var snapshot in kernel.ExportSnapshot().Goals.ToArray())
                 kernel.ReplaceGoalWithSnapshot(snapshot with { Status = GoalStatus.Active });
             await repository.SaveAsync(kernel);
+            File.Delete(seed.EventPath);
             return seed;
         }
 

@@ -748,7 +748,6 @@ internal sealed partial class ConductorBatchLoop
                 pass.ChangedGoalLines,
                 ShouldAlwaysEmitDisposition(result.Outcome))))
             {
-                // Changed held advances are already included by the before/after comparison.
                 if (!result.IsHeld)
                     pass.ChangedGoalIds.Add(goal.Id);
                 Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {label} [{policy.Name}] → {ConductorOutcomeText.Format(result.Outcome)}");
@@ -1192,6 +1191,7 @@ internal sealed partial class ConductorBatchLoop
                     cpuMs: CpuDeltaMs(intentBoundaryCpuStart, ReadProcessCpu())));
             var (wakeSweepElapsed, wakeTerminalizedGoalIds) = ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines, _stepLedger);
             var wakeSweepDetail = FormatWakeSweepTiming(wakeSweepElapsed);
+            var timelineBaseline = GoalKernelChange.CapturePendingTimeline(kernel);
             var preSweepBaseline = GoalKernelChange.CaptureAll(kernel);
             TerminalGoalJournalMetadataCache.BeginMeasurement();
             _janitorialPhases.BeginSweep();
@@ -1405,7 +1405,6 @@ internal sealed partial class ConductorBatchLoop
             var changedGoalIds = RunJanitorialPhase("api-hold-identity-migration", nextTick,
                 () => HoldIdentityMigration.Apply(kernel))?.ToHashSet() ?? [];
             changedGoalIds.UnionWith(hostedChangedGoalIds.Concat(intentBoundary.ChangedGoalIds.Except(intentBoundary.DurableGoalIds)));
-
             var parkedExcludedCount = scopedGoals.Count(g => g.Status == GoalStatus.Parked);
             var terminalExcludedCount = scopedGoals.Count(ConductorWorkingSet.IsPreWalkExcludedTerminalGoal);
             var preWalkCandidates = scopedGoals
@@ -1453,9 +1452,11 @@ internal sealed partial class ConductorBatchLoop
                     !admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()))
                     RunJanitorialPhase("main-full-verification-idle", nextTick, () => idleVerification.Service(0,
                         () => CanAdmitIdleMainVerification(driver, policy.AcceptanceWidth, nextTick)));
-                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 || changedGoalIds.Count > 0 ||
-                    failedRelaunchRetry is { RetryScheduled: true })
+                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 ||
+                    changedGoalIds.Count > 0 || failedRelaunchRetry is { RetryScheduled: true })
                 {
+                    GoalKernelChange.AddTickTimeline(kernel, changedGoalIds, timelineBaseline,
+                        checkpointHeldGoals.Keys, sweepTerminalizedGoalIds, intentBoundary.DurableGoalIds);
                     totalTicks++;
                     var intentTickLines = new List<string>();
                     BypassSeniority.BeginTick(eligible, totalTicks, preWalkIntentLines);
@@ -1788,15 +1789,8 @@ internal sealed partial class ConductorBatchLoop
             EmitDueRoutineRollups(tickLines);
             AppendTickCpuLedger(totalTicks, changedGoalLines.Count > 0);
             CaptureLandingTickChanges(changedGoalIds, pendingSelfRelaunch is not null);
-            // Durably checkpoint this tick's progress (dispatches started, reconcile results, escalations).
-            // Without this the loop's mutations live only in memory until the whole command returns, so a
-            // long-running watch loop never persists and a killed loop loses every dispatch on rollback —
-            // the goal then re-dispatches the same stage forever and can never advance.
-            // When persistGoalTick is supplied, persist only the goals whose disposition changed this tick
-            // in one bulk checkpoint. The per-goal loop above is justified because it runs each goal's
-            // state machine; the durable write is intentionally batched. A contention-bound escalation is
-            // persisted separately so the same BUSY/LOCKED condition remains a per-goal degradation instead
-            // of being promoted back into a loop-fatal end-of-tick write.
+            GoalKernelChange.AddTickTimeline(kernel, changedGoalIds, timelineBaseline,
+                checkpointHeldGoals.Keys.Concat(dispatchRecordWriteSkippedGoals), sweepTerminalizedGoalIds, intentBoundary.DurableGoalIds);
             if (checkpointGoalTick is not null)
             {
                 void CheckpointDecisions(IReadOnlyCollection<GoalId> goalIds, string kind)

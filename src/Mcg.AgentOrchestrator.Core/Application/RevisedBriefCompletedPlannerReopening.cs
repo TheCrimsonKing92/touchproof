@@ -29,7 +29,6 @@ internal static class RevisedBriefCompletedPlannerReopening
                 $"Planner must re-plan: dispatch brief v{dispatch.BriefVersion} was superseded by current brief v{briefVersion}.",
                 clock.UtcNow);
             goal.Append(progress);
-            eventWriter.AppendTimelineEvent(progress);
         }
     }
 }

@@ -255,7 +255,7 @@ public sealed class TaskStatusTransitionEventTests
         internal Fixture()
         {
             Directory.CreateDirectory(Root);
-            Writer = new GoalLifecycleEventWriter(Root);
+            Writer = new GoalLifecycleEventWriter(OrchestratorWorkspace.ForDirectory(Root).GoalLifecycleEventsDirectory);
             Kernel.SetEventWriter(Writer);
             Goal = Kernel.CreateGoal("Measure task transitions.",
                 [new TaskSpec(TaskId.New(), "Implement measurement.", AgentRole.Developer)]);
@@ -270,12 +270,17 @@ public sealed class TaskStatusTransitionEventTests
             Path.Combine(Root, "stdout"), Path.Combine(Root, "stderr"), Path.Combine(Root, "exit"),
             DateTimeOffset.UtcNow, null, null);
 
-        internal JsonElement[] ReadEvents() => File.ReadAllLines(Path.Combine(Root, $"{Goal.Id.Value}.jsonl"))
-            .Select(line =>
-            {
-                using var document = JsonDocument.Parse(line);
-                return document.RootElement.Clone();
-            }).ToArray();
+        internal JsonElement[] ReadEvents()
+        {
+            var database = OrchestratorWorkspace.ForDirectory(Root).SqliteStatePath;
+            CreateMigratedStateRepository(database).SaveAsync(Kernel).GetAwaiter().GetResult();
+            return File.ReadAllLines(Writer.EventFilePath(Goal.Id))
+                .Select(line =>
+                {
+                    using var document = JsonDocument.Parse(line);
+                    return document.RootElement.Clone();
+                }).ToArray();
+        }
 
         public void Dispose() => Directory.Delete(Root, recursive: true);
     }

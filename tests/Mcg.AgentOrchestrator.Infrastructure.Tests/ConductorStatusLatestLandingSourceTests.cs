@@ -178,6 +178,8 @@ public sealed class ConductorStatusLatestLandingSourceTests
             await SeedGoals();
             Repository.RecordPromotionFacts([FactFor(GoalB, 30)]);
             Repository.RecordPromotionFacts([FactFor(GoalD, 20)]);
+            File.Delete(Path.Combine(Workspace.GoalLifecycleEventsDirectory, GoalA + ".jsonl"));
+            File.Delete(Path.Combine(Workspace.GoalLifecycleEventsDirectory, GoalC + ".jsonl"));
         }
 
         internal string WriteLanding(string goal, DateTimeOffset at)
