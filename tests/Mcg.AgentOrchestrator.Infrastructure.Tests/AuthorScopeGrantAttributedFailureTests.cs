@@ -48,6 +48,87 @@ public sealed class AuthorScopeGrantAttributedFailureTests
             fixture.WorkerRequest($"May I edit `{target}` to fix setup? {detail}"), fixture.Goal, _ => fixture.Checkout));
 
     [Fact]
+    public void InProcessReadsMatchGitRoute()
+    {
+        using var fixture = new Fixture();
+        Branch(fixture);
+        Write(fixture, Fixture.Source, "class Changed {}");
+        Git(fixture, "commit", "-am", "Change source");
+        var primary = ObserveLines(fixture, false, Reverse, Fixture.Source);
+        var fallback = ObserveLines(fixture, true, Reverse, Fixture.Source);
+        Assert.Equal(new int?[] { 1, 1 }, primary.Lines);
+        Assert.Equal(fallback.Lines, primary.Lines);
+        Assert.DoesNotContain("merge-base", primary.Commands);
+        Assert.DoesNotContain("diff", primary.Commands);
+        Assert.Single(primary.Commands, command => command == "cat-file");
+        Assert.Contains("grep", primary.Commands);
+    }
+
+    [Fact]
+    public void UnavailableInProcessReadsFallBackToGit()
+    {
+        using var fixture = new Fixture();
+        Branch(fixture);
+        Write(fixture, Fixture.Second, "class Consumer { PreTesterCoupledClassSelections input; }");
+        Git(fixture, "commit", "-am", "Reference selection");
+        var primary = ObserveLines(fixture, false, Reverse, Fixture.Second, Selection);
+        var fallback = ObserveLines(fixture, true, Reverse, Fixture.Second, Selection);
+        Assert.Equal(new int?[] { 1, 1, 1 }, fallback.Lines);
+        Assert.Equal(primary.Lines, fallback.Lines);
+        Assert.Single(fallback.Commands, command => command == "merge-base");
+        Assert.Equal(3, fallback.Commands.Count(command => command == "diff"));
+        Assert.Equal(4, fallback.Commands.Count(command => command == "cat-file"));
+        Assert.Single(primary.Commands, command => command == "cat-file");
+        Assert.Equal(2, primary.Commands.Count(command => command == "diff"));
+    }
+
+    [Fact]
+    public void BlobReadsShareOneBatchSession()
+    {
+        using var fixture = new Fixture();
+        Branch(fixture);
+        Write(fixture, Refile, "// PreTesterReverseDependencySelectionTests");
+        Write(fixture, Status, "// PreTesterReverseDependencySelectionTests");
+        Git(fixture, "add", "tests");
+        Git(fixture, "commit", "-m", "Add two more grep matches");
+        var primary = ObserveLines(fixture, false, Reverse);
+        var fallback = ObserveLines(fixture, true, Reverse);
+        Assert.Equal(1, Assert.Single(primary.Lines));
+        Assert.Equal(fallback.Lines, primary.Lines);
+        Assert.Equal(3, fallback.Commands.Count(command => command == "cat-file"));
+        Assert.Single(primary.Commands, command => command == "cat-file");
+    }
+
+    private static (int?[] Lines, List<string> Commands) ObserveLines(Fixture fixture, bool unavailable, params string[] paths)
+    {
+        var revision = Git(fixture, "rev-parse", "HEAD");
+        Route(fixture, sha: revision);
+        var grounds = Assert.IsType<AttributedFailureScopeGrounds.Grounds>(
+            AttributedFailureScopeGrounds.Read(fixture.Goal, revision, ""));
+        var commands = new List<string>();
+        var test = HostCapacitySlotTimingWriter.CurrentTestName();
+        var previous = Volatile.Read(ref GitCli.LaunchObserver);
+        Action<string> observer = command =>
+        {
+            previous?.Invoke(command);
+            if (HostCapacitySlotTimingWriter.CurrentTestName() == test) commands.Add(command);
+        };
+        var original = AttributedFailureScopeGitReads.ForceUnavailable.Value;
+        Assert.Same(previous, Interlocked.CompareExchange(ref GitCli.LaunchObserver, observer, previous));
+        try
+        {
+            AttributedFailureScopeGitReads.ForceUnavailable.Value = unavailable;
+            var evidence = new AttributedFailureScopeGrounds.Evidence(fixture.Checkout, revision, grounds);
+            return (paths.Select(evidence.Line).ToArray(), commands);
+        }
+        finally
+        {
+            AttributedFailureScopeGitReads.ForceUnavailable.Value = original;
+            Interlocked.CompareExchange(ref GitCli.LaunchObserver, previous, observer);
+        }
+    }
+
+    [Fact]
     public void DeclaringTest()
     {
         using var fixture = new Fixture();

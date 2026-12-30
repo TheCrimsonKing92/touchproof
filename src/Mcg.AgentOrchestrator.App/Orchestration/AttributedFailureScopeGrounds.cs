@@ -49,12 +49,26 @@ internal static class AttributedFailureScopeGrounds
         return new(receipt, tests, classes.Order(StringComparer.Ordinal).ToArray());
     }
 
-    internal sealed class Evidence(string root, string revision, Grounds grounds)
+    internal sealed class Evidence
     {
-        internal Grounds Grounds => grounds;
-        private readonly Lazy<Dictionary<string, List<ClassDeclarationSyntax>>> _tests = new(() => FindTests(root, revision, grounds));
-        private readonly Lazy<string> _base = new(() =>
-            ReadGit(root, "merge-base", $"refs/heads/{TrunkBranchName.Default}", revision).Trim());
+        private readonly string root;
+        private readonly string revision;
+        private readonly AttributedFailureScopeGitReads _reads;
+        private readonly Lazy<Dictionary<string, List<ClassDeclarationSyntax>>> _tests;
+        private readonly Lazy<string> _base;
+        internal Grounds Grounds { get; }
+
+        internal Evidence(string root, string revision, Grounds grounds)
+        {
+            this.root = root;
+            this.revision = revision;
+            Grounds = grounds;
+            _reads = new(root);
+            _tests = new(FindTests);
+            _base = new(() => _reads.MergeBase(revision) ??
+                ReadGit(root, "merge-base", $"refs/heads/{TrunkBranchName.Default}", revision).Trim());
+        }
+
         private HashSet<string>? _changed;
         private HashSet<string>? _changedNames;
 
@@ -65,7 +79,8 @@ internal static class AttributedFailureScopeGrounds
                 if (path.StartsWith("tests/", StringComparison.Ordinal))
                     return _tests.Value.TryGetValue(path, out var matches) ? LineOf(matches[0]) : null;
                 if (!path.StartsWith("src/", StringComparison.Ordinal)) return null;
-                _changed ??= ReadGit(root, "diff", "--no-renames", "--name-only", "-z", _base.Value, revision, "--", "src/")
+                _changed ??= _reads.ChangedSourcePaths(_base.Value, revision) ??
+                    ReadGit(root, "diff", "--no-renames", "--name-only", "-z", _base.Value, revision, "--", "src/")
                     .Split('\0', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
                 if (_changed.Contains(path)) return 1;
                 if (!path.EndsWith(".cs", StringComparison.Ordinal)) return null;
@@ -73,7 +88,7 @@ internal static class AttributedFailureScopeGrounds
                 var references = _tests.Value.Values.SelectMany(classes => classes)
                     .SelectMany(type => type.DescendantNodes().OfType<SimpleNameSyntax>())
                     .Select(name => name.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
-                var types = Parse(root, revision, path).DescendantNodes().OfType<BaseTypeDeclarationSyntax>()
+                var types = Parse(revision, path).DescendantNodes().OfType<BaseTypeDeclarationSyntax>()
                     .Where(type => references.Contains(type.Identifier.ValueText)).ToArray();
                 if (types.Length == 0) return null;
                 _changedNames ??= ChangedReferences();
@@ -85,22 +100,28 @@ internal static class AttributedFailureScopeGrounds
                 // Unavailable Git evidence leaves ordinary citation handling in control.
                 return null;
             }
+            finally
+            {
+                _reads.EndRead();
+            }
         }
 
         private static int LineOf(SyntaxNode node) => node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
 
-        private static CompilationUnitSyntax Parse(string root, string revision, string path) =>
-            SyntaxFactory.ParseCompilationUnit(ReadGit(root, "cat-file", "blob", $"{revision}:{path}"));
+        private CompilationUnitSyntax Parse(string commit, string path) =>
+            SyntaxFactory.ParseCompilationUnit(_reads.ReadBlob(commit, path) ??
+                ReadGit(root, "cat-file", "blob", $"{commit}:{path}"));
 
-        private static Dictionary<string, List<ClassDeclarationSyntax>> FindTests(string root, string revision, Grounds grounds)
+        private Dictionary<string, List<ClassDeclarationSyntax>> FindTests()
         {
+            var grounds = Grounds;
             var args = grounds.Classes.SelectMany(name => new[] { "-e", name.Split('.').Last() }).ToArray();
             var files = ReadGit(root, ["grep", "-l", "-z", "-F", "-w", .. args, revision, "--", "tests/**/*.cs", "tests/*.cs"]);
             var declarations = new List<(string Path, string FullName, ClassDeclarationSyntax Type)>();
             foreach (var file in files.Split('\0', StringSplitOptions.RemoveEmptyEntries))
             {
                 var path = file[(revision.Length + 1)..];
-                foreach (var type in Parse(root, revision, path).DescendantNodes().OfType<ClassDeclarationSyntax>())
+                foreach (var type in Parse(revision, path).DescendantNodes().OfType<ClassDeclarationSyntax>())
                 {
                     var names = type.AncestorsAndSelf().Reverse().Select(node => node switch
                     {
@@ -150,7 +171,7 @@ internal static class AttributedFailureScopeGrounds
                             ? int.Parse(count.Value, System.Globalization.CultureInfo.InvariantCulture) : 1));
                     }
                     if (lines.Count == 0) continue;
-                    foreach (var name in Parse(root, commit, path).DescendantNodes().OfType<SimpleNameSyntax>())
+                    foreach (var name in Parse(commit, path).DescendantNodes().OfType<SimpleNameSyntax>())
                         if (lines.Contains(LineOf(name))) names.Add(name.Identifier.ValueText);
                 }
             }
