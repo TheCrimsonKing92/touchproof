@@ -10,10 +10,6 @@ internal static class AuthorBriefDraftChecks
 {
     private static readonly string[] Sections = ["Measured premise", "What to build", "Acceptance criteria", "Scope"];
     private static readonly Regex Headings = new(@"^##[ \t]+([^\r\n]+)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
-    private static readonly Regex Owner = new(
-        @"\b[A-Za-z]+(?: [A-Za-z]+)? owns;\s*[A-Za-z]+(?: [A-Za-z]+)? executes\.\s*(?:TEST-VERIFIABLE|REAL-WORLD-DEPENDENT)\.?\s*$",
-        RegexOptions.CultureInvariant);
-
     internal static IReadOnlyList<AuthorBriefDraftCheck> Run(string markdown, string mainHead,
         IAuthorBriefDraftRepository repository, Toolchain? stack = null,
         IReadOnlyList<string>? dependencyGoals = null, bool measureTagged = false, bool costGoal = false)
@@ -22,7 +18,7 @@ internal static class AuthorBriefDraftChecks
         var missing = Sections.Where(section => !headings.Any(heading =>
             heading.Groups[1].Value.Trim().Equals(section, StringComparison.OrdinalIgnoreCase))).ToArray();
         var criteria = DeclaredTestRemovalSet.FromObjective(markdown).Ordinary;
-        var ownerFailures = criteria.Where(criterion => !Owner.IsMatch(criterion)).ToArray();
+        var ownerFailures = criteria.Where(criterion => !BriefOwnerSentence.HasVerificationTag(criterion)).ToArray();
         var citationFailures = new List<string>();
         IReadOnlyList<AuthorBriefDraftProvidedPremise> providedPremises = [];
         var premiseBulletCount = BoardFillVerifierContract.BulletCount(BoardFillVerifierContract.Premise(markdown));
