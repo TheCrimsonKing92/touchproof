@@ -8,6 +8,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed partial class ConductorBoardFillHost
 {
     private readonly ConductorBoardFillDraftStore _store;
+    private readonly Func<string, IReadOnlyList<Goal>, IReadOnlyList<BoardFillLandedTestEvidence>?>? _landedTestEvidence;
     private readonly Func<string, CancellationToken, AuthorBriefDraftOutcome> _draft;
     private readonly Func<IReadOnlyList<BacklogItem>> _backlog;
     private readonly Func<IReadOnlyList<BoardFillDraftRound>, DateTimeOffset, IReadOnlyList<string>, IReadOnlyList<BacklogItem>>? _schedulingBacklog;
@@ -58,9 +59,11 @@ internal sealed partial class ConductorBoardFillHost
         Action<string, string>? appendBacklogNote = null,
         Func<string, string, IReadOnlyList<string>?>? changedFiles = null,
         ICollaborationItemStore? epicAttention = null,
-        Func<IReadOnlyList<BoardFillDraftRound>, DateTimeOffset, IReadOnlyList<string>, IReadOnlyList<BacklogItem>>? schedulingBacklog = null)
+        Func<IReadOnlyList<BoardFillDraftRound>, DateTimeOffset, IReadOnlyList<string>, IReadOnlyList<BacklogItem>>? schedulingBacklog = null,
+        Func<string, IReadOnlyList<Goal>, IReadOnlyList<BoardFillLandedTestEvidence>?>? landedTestEvidence = null)
     {
         _store = store;
+        _landedTestEvidence = landedTestEvidence;
         Rounds = new(store);
         _draft = draft;
         _backlog = backlog;

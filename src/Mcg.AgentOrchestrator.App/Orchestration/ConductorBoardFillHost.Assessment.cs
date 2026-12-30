@@ -84,6 +84,14 @@ internal sealed partial class ConductorBoardFillHost
         var goals = kernel.Goals.ToArray();
         var current = items.FirstOrDefault(item => item.Id == round.BacklogItemId);
         var readiness = _readiness(kernel, items);
+        IReadOnlyList<BoardFillLandedTestEvidence>? landed = null;
+        if (current is not null && _landedTestEvidence is not null &&
+            (BoardFillFileability.ScopeTestPaths(markdown).Length > 0 ||
+             BoardFillFileability.ScopeTestPaths(firstPass?.Markdown).Length > 0))
+        {
+            try { landed = _landedTestEvidence(current.Id, goals); }
+            catch (Exception) { } // Unavailable integration history must not prevent storing the assessment.
+        }
         var assessment = Evaluate(round, markdown, verification, BoardFillPreflightChecks.Run(markdown ?? ""));
         // Kernel/backlog state belongs to the tick thread. Evaluate both immutable passes
         // against this same harvest snapshot, preserving every first-pass failing reason.
@@ -107,6 +115,6 @@ internal sealed partial class ConductorBoardFillHost
         BoardFillDraftAssessment Evaluate(BoardFillDraftRound passRound, string? passMarkdown,
             BoardFillPremiseVerification passVerification, IReadOnlyList<AuthorBriefDraftCheck> preflight) =>
             BoardFillFileability.Evaluate(passRound, passMarkdown, passVerification, preflight,
-                BoardFillScopeDepends.Propose(passMarkdown ?? "", goals, round.BacklogItemId), current, goals, readiness);
+                BoardFillScopeDepends.Propose(passMarkdown ?? "", goals, round.BacklogItemId), current, goals, readiness, landed);
     }
 }
