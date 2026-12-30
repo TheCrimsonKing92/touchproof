@@ -4,6 +4,38 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class BoardFillNearDuplicateTests
 {
+    private static Goal[] CompletedGoals()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        kernel.CreateGoal("# Repair board routing\nsrc/Board.cs:42");
+        kernel.CreateGoal("# Repair board routing\nsrc/Board.cs:42");
+        var snapshot = kernel.ExportSnapshot();
+        var goals = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = snapshot.Goals.Select(goal => goal with
+                { SourceBacklogItemId = "item", Status = GoalStatus.Completed }).ToArray()
+        }).Goals.OrderByDescending(goal => goal.Id.Value, StringComparer.Ordinal).ToArray();
+        return goals;
+    }
+
+    [Fact]
+    public void LinkedCompletedGoal_Chooses_lowest_linked_id_at_half_coverage()
+    {
+        var goals = CompletedGoals();
+        const string draft = "# Repair board draft selection\n`src/Board.cs`";
+        Assert.Equal(new BoardFillNearDuplicateReference("goal", goals[1].Id.Value, "Repair board routing"),
+            BoardFillNearDuplicate.LinkedCompletedGoal(draft, "item", goals));
+        Assert.Null(BoardFillNearDuplicate.LinkedCompletedGoal(draft, "other", goals));
+    }
+
+    [Theory]
+    [InlineData("# Board telemetry export\nsrc/Board.cs")]
+    [InlineData("# Repair board routing\nsrc/Other.cs")]
+    public void LinkedCompletedGoal_Requires_both_signals(string draft)
+    {
+        Assert.Null(BoardFillNearDuplicate.LinkedCompletedGoal(draft, "item", CompletedGoals()));
+    }
+
     private static readonly DateTimeOffset Now = BoardFillReadyItems.Now;
     private static readonly IReadOnlySet<string> None = new HashSet<string>();
     private static BacklogItem Item(char id = 'a') => BoardFillReadyItems.Item(id) with

@@ -19,6 +19,35 @@ public sealed class BoardFillAlreadyLandedTests
     }
 
     [Fact]
+    public void Only_completed_linked_match_refuses_the_draft_once()
+    {
+        using var h = new Fixture();
+        var kernel = new AgentOrchestratorKernel();
+        var id = kernel.CreateGoal("# Measured premise\nsrc/Feature/File.cs").Id.Value;
+        var snapshot = kernel.ExportSnapshot();
+        var round = h.Finished();
+        BoardFillDraftAssessment Assess(GoalStatus status, params BoardFillLandedTestEvidence[] evidence)
+        {
+            var goals = AgentOrchestratorKernel.FromSnapshot(snapshot with
+            {
+                Goals = snapshot.Goals.Select(goal => goal with
+                    { SourceBacklogItemId = h.Item.Id, Status = status }).ToArray()
+            }).Goals;
+            return BoardFillFileability.Evaluate(round, Draft, Fixture.Verified,
+                BoardFillPreflightChecks.Run(Draft), Fixture.NoDepends, h.Item, goals.ToArray(), Fixture.Ready, evidence);
+        }
+
+        var completed = Assess(GoalStatus.Completed);
+        Assert.False(completed.Fileable);
+        Assert.Equal($"already-landed:goal {id} near-duplicate", Assert.Single(completed.FailingReasons));
+        var cancelled = Assess(GoalStatus.Cancelled);
+        Assert.True(cancelled.Fileable);
+        Assert.Empty(cancelled.FailingReasons);
+        var covered = Assess(GoalStatus.Completed, Match with { GoalId = id[..8] });
+        Assert.Equal(Reason.Replace("abcd1234", id[..8]), Assert.Single(covered.FailingReasons));
+    }
+
+    [Fact]
     public void One_goal_covering_scope_blocks_with_the_first_goal_commit_and_test()
     {
         Assert.True(Evaluate(Draft, []).Fileable);
