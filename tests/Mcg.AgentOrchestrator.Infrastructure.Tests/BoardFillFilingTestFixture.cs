@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each fixture owns its draft, store and event log; all mutation seams are fakes.
 internal sealed class BoardFillFilingTestFixture : IDisposable
@@ -16,6 +18,8 @@ internal sealed class BoardFillFilingTestFixture : IDisposable
     internal IntakeFake Intake { get; } = new();
     internal Func<IReadOnlyList<Mcg.AgentOrchestrator.Infrastructure.BacklogItem>, IReadOnlySet<string>> EpicMembership { get; set; } =
         items => items.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+    internal Func<BacklogItem, BacklogReadiness> Readiness { get; set; } = BoardFillAssessmentTestFixture.Ready;
+    internal int ReadinessCalls { get; private set; }
     internal ConductorBoardFillHost Host { get; }
     internal BoardFillFilingTestFixture()
     {
@@ -23,7 +27,24 @@ internal sealed class BoardFillFilingTestFixture : IDisposable
             () => [Drafts.Item], (_, _) => BoardFillAssessmentTestFixture.Ready, () => Policy,
             new(Drafts.EventPath, utcNow: () => Drafts.Clock.UtcNow), items => EpicMembership(items), () => Drafts.Clock.UtcNow,
             filing: new(Intake, () => { BeforeBoard?.Invoke(); return Board; }, () => { BeforeHead?.Invoke(); return Head; },
-                (from, to) => ChangedPaths(from, to)));
+                (from, to) => ChangedPaths(from, to), _ => item =>
+                {
+                    ReadinessCalls++;
+                    return Readiness(item);
+                }));
+    }
+
+    internal void AddPrerequisite(string landingState)
+    {
+        var prerequisite = BoardFillReadyItems.Item('b');
+        var owner = new AgentOrchestratorKernel().CreateGoal("Prerequisite owner");
+        Drafts.Item = Drafts.Item with
+        {
+            Dependencies = [new(Drafts.Item.Id, prerequisite.Id, BacklogDependencyTargetKind.Backlog, Drafts.Clock.UtcNow)]
+        };
+        Readiness = item => BacklogDependencyReadiness.Evaluate(item, _ => null,
+            id => id == prerequisite.Id ? prerequisite : null,
+            id => new(id == prerequisite.Id ? owner : null), _ => landingState);
     }
 
     internal BoardFillDraftRound Assessed(bool fileable = true, BoardFillScopeProposal? scope = null,

@@ -40,6 +40,9 @@ internal sealed partial class ConductorBoardFillHost
                 return Refuse("not-fileable:draft-missing", true);
             if (!created)
             {
+                phase = "dependency-readiness";
+                if (_filingSeams.Readiness is { } readiness && !readiness(items)(item).Eligible)
+                    return Refuse("not-fileable:dependency-changed", true);
                 phase = "main-head";
                 var head = _filingSeams.MainHead();
                 if (string.IsNullOrWhiteSpace(head)) return Refuse("main-head-unavailable");
