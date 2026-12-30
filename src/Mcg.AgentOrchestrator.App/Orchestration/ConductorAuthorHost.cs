@@ -134,6 +134,8 @@ internal sealed partial class ConductorAuthorHost
                     var comparison = candidate?.CriterionRewrite is { } rewrite
                         ? $"\n\nCurrent criterion:\n{rewrite.Current}\nProposed criterion:\n{rewrite.Proposed}"
                         : "";
+                    if (candidate?.IsReviewerFinding == true)
+                        comparison += "\nThis Reviewer finding requires a file edit. Use scope-add: if eligible or ask-owner with the reason.";
                     var promptItem = candidate is null ? item : item with
                     {
                         ForkKind = candidate.ForkKind,
@@ -244,7 +246,7 @@ internal sealed partial class ConductorAuthorHost
         {
             if (!candidate.Eligible)
                 return AmendmentRepair(kernel, item, candidate).Decline is null;
-            return result is not null && GrantEscalationReason(item, result, candidate) is not null;
+            return (candidate.IsReviewerFinding || result is not null) && GrantEscalationReason(item, result, candidate) is not null;
         }
         if (grantRequested)
             return true;
@@ -270,7 +272,7 @@ internal sealed partial class ConductorAuthorHost
                 throw new InvalidOperationException($"Cannot process Author item {identity} while an owner question holds its goal.");
             var candidate = ScopeGrantCandidate(kernel, goal, item, _workingDirectory,
                 includeWorkerRequests: ChecksWorkerGrant(result));
-            if (candidate is not null && (result is not null || !candidate.Eligible))
+            if (candidate is not null && (candidate.IsReviewerFinding || result is not null || !candidate.Eligible))
             {
                 SubmitScopeGrant(kernel, goal, item, result, candidate, changed);
                 return;
@@ -315,9 +317,16 @@ internal sealed partial class ConductorAuthorHost
             return null;
 
         var request = kernel.HumanInputRequests.FirstOrDefault(request => request.Id.Value == item.TargetId);
-        return includeWorkerRequests || request?.Kind == HumanWaitKind.PlannerBriefAmendment
-            ? AuthorScopeGrantEligibility.ForRequest(request, goal, checkout)
-            : null;
+        var reviewerFinding = ReviewFindingScopeGrantRoute.IsReviewerRequest(request);
+        if (!includeWorkerRequests && !reviewerFinding && request?.Kind != HumanWaitKind.PlannerBriefAmendment)
+            return null;
+
+        var candidate = AuthorScopeGrantEligibility.ForRequest(request, goal, checkout);
+        if (!reviewerFinding) return candidate;
+
+        // Never turn an unparseable scope request into an ordinary prose clarification.
+        candidate ??= new(AuthorScopeGrantEligibility.WorkerFork, "", [], "no eligible Reviewer file request");
+        return candidate with { IsReviewerFinding = true };
     }
 
     private static bool ChecksWorkerGrant(ConductorAuthorResult? result) =>
@@ -374,8 +383,14 @@ internal sealed partial class ConductorAuthorHost
                 }
                 question += $"\n{repair.History ?? "Scope eligibility"}:\n{candidate.Describe()}";
             }
-            Escalate(kernel, goal, item, question,
-                $"{result?.Recommendation ?? result?.Text}\n{candidate.Describe()}", reason, changed);
+            var explanation = result?.Recommendation ?? result?.Text;
+            if (candidate.IsReviewerFinding)
+            {
+                question = item.Question;
+                if (string.IsNullOrWhiteSpace(explanation))
+                    explanation = "Author supplied no reason.";
+            }
+            Escalate(kernel, goal, item, question, $"{explanation}\n{candidate.Describe()}", reason, changed);
             _claims.Complete(item.Identity, "owner-question");
             return;
         }

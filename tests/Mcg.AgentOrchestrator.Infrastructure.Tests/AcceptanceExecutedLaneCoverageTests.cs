@@ -107,6 +107,7 @@ public sealed class AcceptanceExecutedLaneCoverageTests
             lanes, typeof(AcceptanceImpactEscapedFailureReplayTests).FullName!)).Name, StringComparison.Ordinal);
         foreach (var balancedTest in new[]
                  {
+                     typeof(ReviewFindingScopeGrantRouteTests).FullName!,
                      typeof(AuthorBriefDraftPinnedTestScopeTests).FullName!,
                      typeof(ProjectIdleStopMonitorTests).FullName!, typeof(ProjectFleetRollingRestartTests).FullName!,
                      typeof(RemoteExecutorDiagnosticToolsTests).FullName!, "ConductorExecutorDiagnosticToolsEventTests"

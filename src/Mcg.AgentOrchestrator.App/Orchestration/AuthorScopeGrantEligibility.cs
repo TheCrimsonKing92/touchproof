@@ -97,6 +97,7 @@ internal static class AuthorScopeGrantEligibility
     internal sealed record Candidate(string ForkKind, string Purpose, IReadOnlyList<Result> Paths, string? RejectionReason)
     {
         internal (string Current, string Proposed)? CriterionRewrite { get; init; }
+        internal bool IsReviewerFinding { get; init; }
         internal bool AcceptsAmendment => ForkKind is AmendmentFork or CriterionRewriteFork;
 
         internal bool Eligible => RejectionReason is null && Paths.Count > 0 && Paths.All(path => path.Eligible);
@@ -422,6 +423,15 @@ internal static class AuthorScopeGrantEligibility
         return false;
     }
 
+    internal static bool NeedsReviewerGrant(string brief, string path)
+    {
+        var scope = ExplicitScope(brief);
+        return scope.Length > 0 && !IsCovered(scope, PlannerBriefAmendmentBriefEditor.NormalizeScopePath(path));
+    }
+
+    private static bool IsCovered(string[] scope, string path) =>
+        scope.Any(item => PathComparer.Equals(item, path) || CoversDirectory(item, path));
+
     private static string[] ExtractWorkerFileRequestPaths(MatchCollection requests, string brief)
     {
         var scope = ExplicitScope(brief);
@@ -429,7 +439,7 @@ internal static class AuthorScopeGrantEligibility
             .Select(capture => WorkerFilePath(capture.Value.TrimEnd('.')))
             .OfType<string>()
             .Select(PlannerBriefAmendmentBriefEditor.NormalizeScopePath)
-            .Where(path => !scope.Any(item => PathComparer.Equals(item, path) || CoversDirectory(item, path)))
+            .Where(path => !IsCovered(scope, path))
             .Distinct(PathComparer).ToArray();
     }
 

@@ -156,21 +156,18 @@ internal sealed partial class ConductorDriver
         if (triggeringTask.RequiredRole == AgentRole.Reviewer)
             pendingNotes.AddRange(BuildSuppressedAutoReviewRetryFindingNotes(triggeringTask, trigger.SuppressedFindings));
 
-        ReviewRetryRoute? reviewerRoute = null;
-        if (triggeringTask.RequiredRole is AgentRole.Reviewer or AgentRole.Tester)
+        if (triggeringTask.RequiredRole == AgentRole.Reviewer && goal.RefinedSpec is { AcceptanceCriteria.Count: > 0 } &&
+            !WorkerResultBlockers.TryFindCriteriaVerdicts(triggeringTask.LastVerification, out _, out var criteriaDiagnostic))
         {
-            if (triggeringTask.RequiredRole == AgentRole.Reviewer && goal.RefinedSpec is { AcceptanceCriteria.Count: > 0 } &&
-                !WorkerResultBlockers.TryFindCriteriaVerdicts(
-                    triggeringTask.LastVerification,
-                    out _,
-                    out var criteriaDiagnostic))
-            {
-                pendingNotes.Add(new FailedGoalPendingNote(
-                    triggeringTask.Id,
-                    $"CRITERIA_ATTESTATION missing: {TrimForConductorMessage(criteriaDiagnostic)}"));
-            }
+            pendingNotes.Add(new FailedGoalPendingNote(triggeringTask.Id,
+                $"CRITERIA_ATTESTATION missing: {TrimForConductorMessage(criteriaDiagnostic)}"));
+        }
 
-            reviewerRoute = ReviewFindingRetryRouteResolver.Resolve(goal, triggeringTask, trigger.Finding);
+        if (ReviewFindingScopeGrantRoute.TryObserve(_findingStagnationKernel ?? _conductorTickKernel,
+                goal, trigger, out observation, out var reviewerRoute, out var grantedFindings))
+        {
+            observation = observation with { PendingNotes = pendingNotes.ToImmutableArray() };
+            return true;
         }
 
         var receipt = ReviewRetryCapReceipt.Create(goal, policy.ReviewAutoRetryStopRound, policy.ReviewAutoRetryLifetimeMultiplier);
@@ -248,16 +245,15 @@ internal sealed partial class ConductorDriver
         string message;
         try
         {
-            message = AutoReviewRetryConvergenceBriefBuilder.BuildConvergenceBrief(
-                goal,
-                targetTask,
-                triggeringTask,
-                trigger.Finding,
-                triggerLabel,
-                route.TargetRole,
-                round,
-                outputArtifact,
-                landingFileScopes);
+            // Structured briefs filter by original owner, which excludes granted spec defects.
+            message = grantedFindings.Count > 0
+                ? AutoReviewRetryConvergenceBriefBuilder.BuildConvergenceBrief(
+                    round, triggeringTask.RequiredRole, triggeringTask.Id, triggerLabel, route.TargetRole,
+                    outputArtifact, grantedFindings.Select(finding =>
+                        $"{finding.StableId} ({finding.Location?.File}): {finding.Description}"), landingFileScopes)
+                : AutoReviewRetryConvergenceBriefBuilder.BuildConvergenceBrief(
+                    goal, targetTask, triggeringTask, trigger.Finding, triggerLabel,
+                    route.TargetRole, round, outputArtifact, landingFileScopes);
         }
         catch (ReviewFindingConvergenceException ex) when (
             triggeringTask.RequiredRole == AgentRole.Reviewer &&
