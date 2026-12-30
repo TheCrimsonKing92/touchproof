@@ -243,7 +243,7 @@ public sealed class CliGoalReplacementExecutionTests
                 CliCommandHelp.ValidateGoalCreationOptions(args);
                 if (CliKeyedGoalCreationSubmission.IsCommand(args))
                     return CliKeyedGoalCreationSubmission.Submit(args, stateRepository, workspace, agents, ref currentGoal,
-                        operatorIntentSubmissionSource, allowTerminalSourceClaimTakeover);
+                        operatorIntentSubmissionSource, allowTerminalSourceClaimTakeover, boardFillItem);
             }
             """);
         bool MatchesKeyedPrefix(BlockSyntax candidate) =>

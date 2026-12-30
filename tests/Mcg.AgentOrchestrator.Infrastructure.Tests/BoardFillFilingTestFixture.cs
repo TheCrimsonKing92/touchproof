@@ -23,6 +23,7 @@ internal sealed class BoardFillFilingTestFixture : IDisposable
     internal ConductorBoardFillHost Host { get; }
     internal BoardFillFilingTestFixture()
     {
+        Intake.CheckCommit = expected => ConductorBoardFillHost.CheckBoardFillCommit(expected, [Drafts.Item], _ => Readiness);
         Host = new(Drafts.Store, (_, _) => throw new InvalidOperationException("No drafting expected."),
             () => [Drafts.Item], (_, _) => BoardFillAssessmentTestFixture.Ready, () => Policy,
             new(Drafts.EventPath, utcNow: () => Drafts.Clock.UtcNow), items => EpicMembership(items), () => Drafts.Clock.UtcNow,
@@ -66,6 +67,9 @@ internal sealed class BoardFillFilingTestFixture : IDisposable
 
     internal sealed class IntakeFake : IBoardFillGoalIntake
     {
+        internal Action? BeforeCommit { get; set; }
+        internal Func<BoardFillItemPrecondition, string?>? CheckCommit { get; set; }
+        internal Dictionary<string, (string State, string Code)> Receipts { get; } = new();
         internal List<BoardFillIntakeRequest> Requests { get; } = [];
         internal List<(string Goal, string Dependency)> Dependencies { get; } = [];
         internal Dictionary<string, string> Goals { get; } = new();
@@ -76,6 +80,15 @@ internal sealed class BoardFillFilingTestFixture : IDisposable
         {
             Requests.Add(request);
             if (Filing is not null) return Filing(request);
+            if (BeforeCommit is not null && !Goals.ContainsKey(request.RequestKey))
+            {
+                BeforeCommit();
+                if (CheckCommit!(request.CommitPrecondition!) is { } reason)
+                {
+                    Receipts[request.RequestKey] = (GoalIntakeRequestStates.Failed, BoardFillCommitFailure.Code(reason));
+                    return new("failed", null, "", reason, 1, reason);
+                }
+            }
             var replay = Goals.TryGetValue(request.RequestKey, out var goal);
             goal ??= "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             Goals[request.RequestKey] = goal;

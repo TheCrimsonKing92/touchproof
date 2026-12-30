@@ -145,17 +145,23 @@ internal sealed partial class ConductorBoardFillHost
         Func<string, string, IReadOnlyList<string>?> changedFiles)
     {
         var intake = new BoardFillCliGoalIntake(workspace);
-        var readiness = CreateReadiness(workspace, forFiling: true);
         return new(intake, intake.ReadBoard, () =>
         {
             var result = GitCli.Run(workspace.ExecutionDirectory, "rev-parse", "--verify", $"{workspace.IntegrationBranch}^{{commit}}");
             return result.Succeeded ? result.Output.Trim() : null;
-        }, changedFiles, items =>
+        }, changedFiles, FilingReadiness(workspace));
+    }
+
+    internal static Func<IReadOnlyList<BacklogItem>, Func<BacklogItem, BacklogReadiness>> FilingReadiness(
+        OrchestratorWorkspace workspace)
+    {
+        var readiness = CreateReadiness(workspace, forFiling: true);
+        return items =>
         {
             var kernel = SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
                 .LoadAsync().GetAwaiter().GetResult();
             return readiness(kernel, items);
-        });
+        };
     }
 
     private static Func<string, string, IReadOnlyList<string>?> CreateChangedFilesSeam(OrchestratorWorkspace workspace)

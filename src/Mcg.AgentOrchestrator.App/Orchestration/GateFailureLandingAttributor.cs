@@ -164,12 +164,8 @@ internal sealed class GateFailureLandingAttributor
 
     private static string ClassName(string identity)
     {
-        var arguments = identity.IndexOf('(');
-        var name = arguments < 0 ? identity : identity[..arguments];
-        var methodDot = name.LastIndexOf('.');
-        if (methodDot < 0) return name;
-        var prefix = name[..methodDot];
-        return prefix[(prefix.LastIndexOf('.') + 1)..];
+        var parsed = TestIdentity.Parse(identity);
+        return string.Join("+", parsed.NestedClassChain.Prepend(parsed.OuterClass));
     }
 
     private static string NormalizePath(string path) => RepositoryPath.Normalize(path);

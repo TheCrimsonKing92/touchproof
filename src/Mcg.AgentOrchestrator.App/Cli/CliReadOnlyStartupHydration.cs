@@ -73,7 +73,7 @@ internal static class CliKeyedGoalCreationSubmission
         IReadOnlyList<AgentDefinition> agents,
         ref Goal? currentGoal,
         CliPersistentStateRunner.OperatorIntentSubmissionSource submissionSource,
-        bool allowTerminalSourceClaimTakeover)
+        bool allowTerminalSourceClaimTakeover, BoardFillItemPrecondition? boardFillItem = null)
     {
         ValidateCreationOnly(args);
         var request = GoalIntakeRequestMapper.Map(args, workspace, agents)!;
@@ -90,7 +90,7 @@ internal static class CliKeyedGoalCreationSubmission
 
         var payload = new GoalCreationOperatorIntentPayload(request.RequestKey, request.Fingerprint, request.Mode,
             request.Objective, request.RequestedEpicId, arguments, briefFileValueIndex,
-            agents.ToArray(), allowTerminalSourceClaimTakeover);
+            agents.ToArray(), allowTerminalSourceClaimTakeover, boardFillItem);
         var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(args, submissionSource);
         var intent = new OperatorIntentRecord(Guid.NewGuid().ToString("N"), request.RequestKey,
             OperatorIntentVerbs.GoalCreate, OperatorIntentScopes.Workspace, null,

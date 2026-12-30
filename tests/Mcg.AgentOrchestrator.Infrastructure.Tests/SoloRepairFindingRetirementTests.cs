@@ -148,32 +148,154 @@ public sealed class SoloRepairFindingRetirementTests
         Assert.Equal(key, Assert.Single(reopened.ReadRetiredFindings(scenario.Goal.Id.Value)).SupersedingAttempt);
     }
 
-    [Fact]
-    public void UnmovedPairFocusedPassHoldsAndKeepsFindingActiveEvenWhenScopeExcludesIt()
+    [Theory]
+    [InlineData("recorded")]
+    [InlineData("staged")]
+    [InlineData("recovered")]
+    public void UnmovedPairFocusedPassRetiresWhenScopeExcludesFinding(string delivery)
     {
-        using var scenario = new Scenario();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        using var scenario = new Scenario(clock);
         scenario.Scope = UntouchedScope;
         var finding = scenario.Finding(scenario.Candidate, "current");
         Assert.False(new SoloRepairFindingRecheckEligibility(scenario.Scope).IsAffected(finding));
         scenario.Retain(finding);
         scenario.Advance(pass: Guid.NewGuid());
         var request = Assert.Single(scenario.Launches);
-        scenario.CompletePassingChecks();
+        scenario.CompletePassingChecks(delivery);
 
-        var result = Assert.IsType<ConductorAdvanceResult>(scenario.Advance(pass: Guid.NewGuid()));
-        AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
-        Assert.Contains("FocusedPassedOnUnmovedPair", Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome).Reason);
+        var pass = Guid.NewGuid();
+        scenario.ObserveDue(pass);
+        var result = scenario.Advance(pass: pass);
+        Assert.NotEqual(SoloHoldReasons.RepairEvidenceRequired, (result?.Outcome as ConductorAdvanceOutcome.Held)?.Decision?.DiscriminatingEvidence);
 
         var reopened = new SoloBaselineRepairStore(scenario.StorePath);
         Assert.Equal("passed", reopened.ReadVerifiedCheck(request.Key, request.ProofIdentity)?.Outcome);
         var pair = new SoloRepairAttributionPair(scenario.Goal.Id.Value, SoloBaselineRepairStore.AttributionFindingKey(finding),
             scenario.Candidate, scenario.Main);
-        Assert.Equal(SoloRepairAttributionState.AttributionEscalated, SoloBaselineRepairTransitions.ReadAttribution(reopened, pair).State);
-        Assert.True(scenario.AdmissionDeclined());
+        Assert.NotEqual(SoloRepairAttributionState.AttributionEscalated, SoloBaselineRepairTransitions.ReadAttribution(reopened, pair).State);
+        clock.Advance(TimeSpan.FromHours(2));
+        scenario.ObserveDue(Guid.NewGuid());
+        Assert.Equal(SoloRepairAttributionState.AttributionAccepted, SoloBaselineRepairTransitions.ReadAttribution(reopened, pair).State);
+        Assert.Empty(SoloBaselineRepairTransitions.OpenAttributions(reopened));
+        Assert.False(scenario.AdmissionDeclined());
         scenario.Advance(pass: Guid.NewGuid());
-        Assert.Equal(finding.Key, Assert.Single(reopened.ReadFindings(scenario.Goal.Id.Value)).Key);
-        Assert.Empty(reopened.ReadRetiredFindings(scenario.Goal.Id.Value));
+        var (active, focusedRetired) = reopened.ReadRepairCandidates(scenario.Goal.Id.Value);
+        Assert.Empty(active);
+        var retirement = Assert.Single(focusedRetired);
+        Assert.Equal(finding.Key, retirement.Finding.Key);
+        Assert.Equal(request.Key, retirement.SupersedingAttempt);
         Assert.Single(scenario.Launches);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void UnmovedPassWaitsForScopeBeforeDisposition(bool observeDue, bool affected)
+    {
+        using var scenario = new Scenario
+        {
+            Scope = SoloRepairRecheckScope.Unknown with { Reason = SoloRepairRecheckScopeReader.BaseDiffPendingReason }
+        };
+        var finding = scenario.Finding(scenario.Candidate, "current");
+        scenario.Retain(finding);
+        scenario.Advance(pass: Guid.NewGuid());
+        var request = Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        var goal = scenario.Goal.Id.Value;
+        var pair = finding.AutomaticAttributionPair(goal);
+        var pass = Guid.NewGuid();
+        if (observeDue) scenario.ObserveDue(pass);
+        var pending = Assert.IsType<ConductorAdvanceResult>(scenario.Advance(pass: pass));
+        Assert.Equal(SoloHoldReasons.RepairPending,
+            Assert.IsType<ConductorAdvanceOutcome.Held>(pending.Outcome).Decision?.DiscriminatingEvidence);
+        Assert.Equal(SoloRepairAttributionState.AttributionWaiting,
+            SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, pair).State);
+        Assert.Empty(scenario.Store.ReadRetiredFindings(goal));
+
+        scenario.Scope = affected ? UntouchedScope with { ChangedPaths = [TestPath] } : UntouchedScope;
+        pass = Guid.NewGuid();
+        if (observeDue) scenario.ObserveDue(pass);
+        var result = scenario.Advance(pass: pass);
+        Assert.Single(scenario.Launches);
+        var state = SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, pair).State;
+        if (affected)
+        {
+            Assert.Equal(SoloRepairAttributionState.AttributionEscalated, state);
+            AssertHold(Assert.IsType<ConductorAdvanceResult>(result), SoloHoldReasons.RepairEvidenceRequired, "operator");
+            Assert.Empty(scenario.Store.ReadRetiredFindings(goal));
+            return;
+        }
+
+        Assert.Equal(SoloRepairAttributionState.AttributionAccepted, state);
+        Assert.Equal(request.Key, Assert.Single(scenario.Store.ReadRepairCandidates(goal).FocusedRetired).SupersedingAttempt);
+    }
+
+    [Fact]
+    public void UnmovedPairInlinePassRetiresBeforeEscalation()
+    {
+        using var scenario = new Scenario(inlinePass: true) { Scope = UntouchedScope };
+        var finding = scenario.Finding(scenario.Candidate, "current");
+        scenario.Retain(finding);
+        var goal = scenario.Goal.Id.Value;
+        var key = scenario.Store.ResolveAttributionRequest(goal, finding, scenario.Candidate, scenario.Main).Key;
+
+        var result = scenario.Advance(pass: Guid.NewGuid());
+        Assert.NotEqual(SoloHoldReasons.RepairEvidenceRequired, (result?.Outcome as ConductorAdvanceOutcome.Held)?.Decision?.DiscriminatingEvidence);
+
+        var (active, focusedRetired) = scenario.Store.ReadRepairCandidates(goal);
+        Assert.Empty(active);
+        var retirement = Assert.Single(focusedRetired);
+        Assert.Equal(finding.Key, retirement.Finding.Key);
+        Assert.Equal(key, retirement.SupersedingAttempt);
+        Assert.Equal("passed", scenario.Store.ReadCheck(key)?.Outcome);
+        Assert.NotEqual(SoloRepairAttributionState.AttributionEscalated,
+            SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, finding.AutomaticAttributionPair(goal)).State);
+    }
+
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("unknown")]
+    [InlineData("drift")]
+    [InlineData("conflict")]
+    public void UnmovedPairPassRequiresEvidenceWhenRetirementIsUnsafe(string reason)
+    {
+        using var scenario = new Scenario();
+        scenario.Scope = reason switch
+        {
+            "changed" => UntouchedScope with { ChangedPaths = [TestPath] },
+            "unknown" => SoloRepairRecheckScope.Unknown,
+            _ => UntouchedScope
+        };
+        var finding = scenario.Finding(scenario.Candidate, "current");
+        scenario.Retain(finding);
+        scenario.Advance(pass: Guid.NewGuid());
+        Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        var goal = scenario.Goal.Id.Value;
+        var reads = 0;
+        var result = Assert.IsType<ConductorAdvanceResult>(scenario.Advance(() =>
+        {
+            if (++reads == 2)
+            {
+                if (reason == "drift") return new(scenario.Main, scenario.Main);
+                if (reason == "conflict")
+                {
+                    scenario.Store.Retain(goal, [finding with { Reason = null, Inherited = true }, finding with { Reason = null }]);
+                    Assert.True(scenario.Store.HasConflictingProofs(goal, finding));
+                }
+            }
+            return scenario.Pair;
+        }, pass: Guid.NewGuid()));
+
+        AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
+        Assert.Contains("FocusedPassedOnUnmovedPair", Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome).Reason);
+        Assert.Equal(SoloRepairAttributionState.AttributionEscalated,
+            SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, finding.AutomaticAttributionPair(goal)).State);
+        Assert.Equal(finding.Key, Assert.Single(scenario.Store.ReadFindings(goal)).Key);
+        Assert.Empty(scenario.Store.ReadRetiredFindings(goal));
     }
 
     [Fact]
@@ -375,7 +497,7 @@ public sealed class SoloRepairFindingRetirementTests
         private Func<GateReadyCandidateRevisionPair?>? _readPair;
         private int _journalSeconds;
 
-        public Scenario(TimeProvider? clock = null, Action<string>? recordEscalation = null)
+        public Scenario(TimeProvider? clock = null, Action<string>? recordEscalation = null, bool inlinePass = false)
         {
             _workspace = Workspace(_fixture);
             Store = new SoloBaselineRepairStore(StorePath);
@@ -388,14 +510,21 @@ public sealed class SoloRepairFindingRetirementTests
                     Launches.Add(attempt.Request);
                     return new SpawnProcessIdentity(1, DateTimeOffset.UnixEpoch, "test-child");
                 }, _ => SpawnTrackedProcessStatus.LiveMatch);
-            _coordinator = new(_workspace, _fixture.Kernel, _fixture.CreateVerifier(_fixture.Repo),
+            IGoalAcceptanceVerifier verifier = inlinePass
+                ? new ControlledVerifier(_fixture.Root)
+                {
+                    Finding = Finding(Candidate, "current"), AttributionCandidatePass = true, AttributionBaselinePass = true
+                }
+                : _fixture.CreateVerifier(_fixture.Repo);
+            _coordinator = new(_workspace, _fixture.Kernel, verifier,
                 _ => _readPair is null ? Pair : _readPair(), _ => null, () => throw new InvalidOperationException("Unexpected routing."),
                 _ => GoalLifecycleFacts.None, (_, _, _, key) =>
                 {
                     recordEscalation?.Invoke(key);
                     return LandingEscalationWriteResult.CompletedWithoutExternalSinks;
                 },
-                (_, _) => throw new InvalidOperationException("Unexpected inline execution."), checkAttempts: attempts,
+                (_, _) => inlinePass ? AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(_workspace.OrchestratorDirectory)
+                    : throw new InvalidOperationException("Unexpected inline execution."), checkAttempts: inlinePass ? null : attempts,
                 readRecheckScope: (_, _, _) =>
                 {
                     ScopeReads++;
@@ -444,7 +573,9 @@ public sealed class SoloRepairFindingRetirementTests
             _fixture.Context = new(_fixture.Git("rev-parse", "HEAD"), main, _fixture.Git("rev-parse", "HEAD^{tree}"), main);
         }
 
-        public void CompletePassingChecks()
+        public void ObserveDue(Guid pass) => _coordinator.ObserveDue(pass);
+
+        public void CompletePassingChecks(string delivery = "recorded")
         {
             foreach (var request in Launches)
             {
@@ -459,7 +590,15 @@ public sealed class SoloRepairFindingRetirementTests
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(new SoloRepairVerifierResult(request.ProofIdentity, receipt, ProjectBound: true));
                 File.WriteAllBytes(path, bytes);
                 Assert.True(Store.TryClaimCheck(request.Key));
-                Store.CompleteCheck(request.Key, receipt with { Proof = new(path, SoloBaselineRepairStore.Digest(bytes)) });
+                var proven = receipt with { Proof = new(path, SoloBaselineRepairStore.Digest(bytes)) };
+                if (delivery == "recovered") continue;
+                if (delivery == "staged")
+                {
+                    Assert.Equal(SoloRepairCheckState.ExecutionStaged, SoloBaselineRepairTransitions.Apply(Store,
+                        new SoloRepairCheckEvent.Stage(request.Key, proven), TimeProvider.System).State);
+                    continue;
+                }
+                Store.CompleteCheck(request.Key, proven);
             }
         }
 

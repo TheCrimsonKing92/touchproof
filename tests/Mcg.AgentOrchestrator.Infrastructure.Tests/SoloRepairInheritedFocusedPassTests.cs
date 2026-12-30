@@ -164,12 +164,16 @@ public sealed class SoloRepairInheritedFocusedPassTests
         var workspace = Workspace(fixture);
         var (goal, finding, context) = await RecordUnmovedPairFailure(fixture);
         var verifier = new AbsentBaselineVerifier(fixture.Root, finding);
+        const string testSource = "tests/Sample.Tests/SoloTests.cs";
         var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier,
             _ => new(context.CandidateSha, context.MainSha), _ => context,
             () => throw new InvalidOperationException("Baseline absence unexpectedly routed an introduced failure."),
             _ => new(true, false, false, false, false, false),
             (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
-            (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory));
+            (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+            readRecheckScope: (_, _, _) => new(true, [testSource], ReverseDependencyTestSelection.Resolved(["SoloTests"]),
+                new Dictionary<string, IReadOnlyList<string>> { ["Sample.Tests.SoloTests"] = [testSource] })
+                { Reason = "resolved" });
         var policy = ConductorAutonomyPolicy.Permissive with { MaxCriterionRetries = 0 };
 
         var result = Assert.IsType<ConductorAdvanceResult>(

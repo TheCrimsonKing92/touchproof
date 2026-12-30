@@ -692,7 +692,8 @@ internal sealed class SoloBaselineRepairStore
     }
 
     internal bool Retire(string goal, SoloRepairFinding finding, string supersedingAttempt,
-        Func<IReadOnlyList<SoloRepairFinding>, bool>? stillEligible = null, bool focusedCheck = false)
+        Func<IReadOnlyList<SoloRepairFinding>, bool>? stillEligible = null, bool focusedCheck = false,
+        (SoloRepairAttributionEvent.Accepted Event, long NowTicks)? retirement = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(supersedingAttempt);
         using var db = Open();
@@ -704,9 +705,21 @@ internal sealed class SoloBaselineRepairStore
                 stored.HasConflictingProofs && !finding.HasConflictingProofs) ||
             stillEligible?.Invoke(ReadFindings(db, transaction, goal)) == false) return false;
 
+        if (retirement is { } acceptance)
+        {
+            var pair = new SoloRepairAttributionPair(goal, AttributionFindingKey(stored), stored.Candidate, stored.Main);
+            if (!focusedCheck || stored.HasConflictingProofs || acceptance.Event.Pair != pair ||
+                acceptance.Event.Reason != SoloRepairAttributionAcceptance.UnmovedPairRetirement ||
+                acceptance.Event.Request?.Key != supersedingAttempt ||
+                SoloBaselineRepairTransitions.ApplyAttribution(this, transaction, acceptance.Event,
+                    acceptance.NowTicks, usePairWait: false).State is not
+                    (SoloRepairAttributionState.AttributionAccepted or SoloRepairAttributionState.Absent))
+                return false;
+        }
         var changed = WriteFindingRetirement(db, transaction, goal, key, supersedingAttempt, focusedCheck);
+        if (!changed) return false;
         transaction.Commit();
-        return changed;
+        return true;
     }
 
     private static bool WriteFindingRetirement(SqliteConnection db, SqliteTransaction transaction, string goal,

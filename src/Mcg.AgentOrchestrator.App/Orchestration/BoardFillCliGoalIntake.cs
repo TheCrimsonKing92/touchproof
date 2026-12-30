@@ -19,13 +19,16 @@ internal sealed class BoardFillCliGoalIntake(
     public bool HasPendingCreation(string requestKey) =>
         new GoalIntakeRequestStore(workspace.SqliteStatePath).Get(requestKey)?.State == GoalIntakeRequestStates.StillCommitting;
 
+    public string? CommitRefusal(string requestKey) =>
+        BoardFillCommitFailure.Refusal(new GoalIntakeRequestStore(workspace.SqliteStatePath).Get(requestKey));
+
     public BoardFillIntakeResult File(BoardFillIntakeRequest request, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var store = new GoalIntakeRequestStore(workspace.SqliteStatePath);
         var before = store.Get(request.RequestKey);
         Exception? failure = null;
-        try { Execute(request.Arguments, allowTerminalSourceClaimTakeover: true); }
+        try { Execute(request.Arguments, allowTerminalSourceClaimTakeover: true, boardFillItem: request.CommitPrecondition); }
         catch (Exception exception) { failure = exception; }
         var receipt = store.Get(request.RequestKey);
         // Use the intake's own durable receipt, never Console.SetOut (which is process-wide).
@@ -46,6 +49,8 @@ internal sealed class BoardFillCliGoalIntake(
                 receipt!.GoalId, stdout, failure?.ToString() ?? "", 0, failure is null ? "ok" : "delivery-incomplete");
         if (failure is null && receipt?.State == GoalIntakeRequestStates.StillCommitting)
             return new("pending", null, stdout, "", 0, "intake-pending");
+        if (BoardFillCommitFailure.Refusal(receipt) is { } reason)
+            return new("failed", null, stdout, failure?.ToString() ?? reason, 1, reason);
         return new("failed", null, stdout, failure?.ToString() ?? receipt?.FailureDetail ?? "No completed goal intake receipt.",
             1, "intake-failed");
     }
@@ -128,13 +133,14 @@ internal sealed class BoardFillCliGoalIntake(
     private IReadOnlyCollection<Goal> ReadGoals() => SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
         .LoadAsync().GetAwaiter().GetResult().Goals;
 
-    private void Execute(IReadOnlyList<string> args, bool allowTerminalSourceClaimTakeover = false)
+    private void Execute(IReadOnlyList<string> args, bool allowTerminalSourceClaimTakeover = false,
+        BoardFillItemPrecondition? boardFillItem = null)
     {
         IReadOnlyList<AgentDefinition> agents = AgentCatalogStore.Load(workspace.AgentCatalogPath).Agents;
         var profiles = WorkerProfileStore.Load(workspace.WorkerProfilePath);
         Goal? currentGoal = null;
         _ = CliPersistentStateRunner.ExecuteCommand(args, new SqliteOrchestratorStateRepository(workspace.SqliteStatePath),
             workspace, ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref currentGoal,
-            allowTerminalSourceClaimTakeover: allowTerminalSourceClaimTakeover);
+            allowTerminalSourceClaimTakeover: allowTerminalSourceClaimTakeover, boardFillItem: boardFillItem);
     }
 }
