@@ -38,7 +38,8 @@ internal sealed record AcceptanceSelectedExecutionPlan(
         IReadOnlyList<AssemblyScanningGuardTestClasses.SelectionReason>? assemblyScanReasons = null,
         IReadOnlyList<ImpactReplayChangedSupportFileSummary>? supportSelections = null,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? supportProjectClasses = null,
-        AcceptanceSelectedLaneCostInputs? costInputs = null)
+        AcceptanceSelectedLaneCostInputs? costInputs = null,
+        IReadOnlyList<AcceptanceTestLane>? buildSystemSkippedLanes = null)
     {
         var obligations = new HashSet<string>(StringComparer.Ordinal);
         var methodFormResolutions = new List<AcceptanceSelectedExecutionMethodFormResolution>();
@@ -131,22 +132,29 @@ internal sealed record AcceptanceSelectedExecutionPlan(
         var selectableProjects = (selectableProjectChecks?.Invoke() ?? projectInventories ?? []).Where(check =>
             new AcceptanceWholeProjectCheck(check.CheckName, check.Project).SupportsSelectedExecution).ToArray();
         var selectableClasses = classes.Concat(selectableProjects.SelectMany(check => check.Classes)).ToArray();
+        var gated = new AcceptanceBuildSystemGatedClasses(buildSystemSkippedLanes);
         foreach (var selector in selection.TestClassNames.Concat(guardClasses).Distinct(StringComparer.Ordinal))
         {
             var matches = Resolve(selector, selectableClasses);
-            if (matches.Length == 0 || matches.Any(item => !InLane(item) &&
-                !selectableProjects.Any(check => check.Classes.Any(candidate => candidate.FullName == item.FullName))))
+            if (matches.Length == 0)
                 return Full(ReverseDependencySelectionOutcome.Abandoned, "UnmappedTestClass: " + selector);
-            names.UnionWith(matches.Select(item => item.FullName));
-            if (guardClasses.Contains(selector, StringComparer.Ordinal))
-                guards.UnionWith(matches.Select(item => item.FullName));
+            foreach (var item in matches)
+            {
+                if (!InLane(item) && !selectableProjects.Any(check => check.Classes.Any(candidate => candidate.FullName == item.FullName)))
+                {
+                    if (gated.TryExclude(item.FullName)) continue;
+                    return Full(ReverseDependencySelectionOutcome.Abandoned, "UnmappedTestClass: " + selector);
+                }
+                names.Add(item.FullName);
+                if (guardClasses.Contains(selector, StringComparer.Ordinal)) guards.Add(item.FullName);
+            }
         }
         names.UnionWith(obligations);
         IReadOnlyList<string> SupportClasses(string project) => supportProjectClasses?.FirstOrDefault(item =>
             AcceptancePolicyShardPlanner.ProjectMatches(project, item.Key)).Value ?? [];
         var infrastructureMatches = SupportClasses(AcceptancePolicyShardPlanner.InfrastructureTestsProject);
         var unmappedInfrastructure = retainInfrastructure ? null : infrastructureMatches.FirstOrDefault(name =>
-            !laneClasses.Contains(name) || !membership.Values.Any(includes => includes(name)));
+            !laneClasses.Contains(name) || (!membership.Values.Any(includes => includes(name)) && !gated.TryExclude(name)));
         if (unmappedInfrastructure is not null)
             return Full(ReverseDependencySelectionOutcome.Abandoned, "UnmappedTestClass: " + unmappedInfrastructure);
         var infrastructureNames = names.Concat(infrastructureMatches).ToHashSet(StringComparer.Ordinal);
@@ -201,6 +209,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             costInputs?.Pool is { } pool
             ? RepackSelectedPools(execution, lanes, records, descriptors!, pool, costInputs.ModelInputs)
             : ([], []);
+        records.AddRange(gated.Records());
         return new(ReverseDependencySelectionOutcome.Resolved, supportReason, execution, records, floorLanes,
             guards.Order(StringComparer.Ordinal).ToArray(), obligations.Order(StringComparer.Ordinal).ToArray())
         {

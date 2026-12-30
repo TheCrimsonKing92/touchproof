@@ -75,7 +75,7 @@ internal static class GitRefFileResolver
         GitPathQuery.RefusingEnvironmentVariables.Any(name => environment(name) is not null) ||
         environment("GIT_REPLACE_REF_BASE") is not null || environment("GIT_NO_REPLACE_OBJECTS") is not null;
 
-    // Peel only a proved loose commit. Packed objects, tags, replacements and ambiguous
+    // Peel verified loose or packed objects. Tags, replacements and ambiguous
     // shorthand stay with Git; no object or ref value is cached across invocations.
     private static bool TryResolveCommitExpression(string directory, string revision,
         Func<string, string?> environment, out string objectId, GitConfigProofRelaxation configRelaxation = default)
@@ -104,19 +104,19 @@ internal static class GitRefFileResolver
         }
         // A tree is already peeled. Git accepts <tree-id>^{tree}, which is common when
         // validating stored train receipts. Never reinterpret a tree as a commit.
-        if (tree && TryReadLooseObject(commonDirectory, commit, "tree", out _))
+        if (tree && TryReadPeelObject(commonDirectory, commit, "tree", out _))
         {
             objectId = commit;
             return true;
         }
-        if (!TryReadLooseObject(commonDirectory, commit, "commit", out var contents)) return false;
+        if (!TryReadPeelObject(commonDirectory, commit, "commit", out var contents)) return false;
         // A valid commit begins with its tree. Do not interpret any other revision syntax.
         var lineEnd = Array.IndexOf(contents, (byte)'\n');
         if (lineEnd != 5 + idLength || !contents.AsSpan(0, 5).SequenceEqual("tree "u8)) return false;
         var treeId = Encoding.ASCII.GetString(contents, 5, idLength);
         if (!ValidId(treeId, idLength) || !HasOrdinaryCommitHeaders(contents.AsSpan(lineEnd + 1), idLength)) return false;
         if (!tree) { objectId = commit; return true; }
-        if (!TryReadLooseObject(commonDirectory, treeId, "tree", out _)) return false;
+        if (!TryReadPeelObject(commonDirectory, treeId, "tree", out _)) return false;
         objectId = treeId;
         return true;
     }
@@ -135,8 +135,24 @@ internal static class GitRefFileResolver
         return headers.StartsWith("committer "u8) && headers.IndexOf("\n\n"u8) >= 0;
     }
 
-    private static bool TryReadLooseObject(string commonDirectory, string id, string type, out byte[] contents) =>
-        TryReadLooseObjectInStore(Path.Combine(commonDirectory, "objects"), id, type, 1_048_576, out contents);
+    private static bool TryReadPeelObject(string commonDirectory, string id, string type, out byte[] contents)
+    {
+        var objects = Path.Combine(commonDirectory, "objects");
+        if (id.Length != 40 || File.Exists(Path.Combine(objects, id[..2], id[2..])))
+            return TryReadLooseObjectInStore(objects, id, type, 1_048_576, out contents);
+
+        try
+        {
+            contents = new GitObjectStoreReader(commonDirectory).Read(id, type);
+            return true;
+        }
+        catch (InvalidDataException)
+        {
+            // A packed commit fails the initial tree probe. Let the caller try it as a commit.
+            contents = [];
+            return false;
+        }
+    }
 
     internal static bool TryReadLooseObjectInStore(string objectsDirectory, string id, string type, int maximumBytes, out byte[] contents)
     {

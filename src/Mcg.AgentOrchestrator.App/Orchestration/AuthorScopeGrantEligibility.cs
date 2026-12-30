@@ -91,6 +91,7 @@ internal static class AuthorScopeGrantEligibility
     {
         internal bool Eligible => Reasons.Count == 0;
         internal bool CitationSupplied { get; init; }
+        internal AttributedFailureScopeGrounds.Grounds? Grounding { get; init; }
     }
 
     internal sealed record Candidate(string ForkKind, string Purpose, IReadOnlyList<Result> Paths, string? RejectionReason)
@@ -160,10 +161,14 @@ internal static class AuthorScopeGrantEligibility
             var omittedSymbols = rewrite is { } change
                 ? RequestSymbols(change.Current).Where(symbol => !NamesSymbol(change.Proposed, symbol)).ToArray()
                 : Array.Empty<string>();
-            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, symbols, omittedSymbols);
+            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, symbols, omittedSymbols,
+                amendment ? null : goal);
             if (checkedPaths.Length == 0)
                 return new(AmendmentFork, "", [], "not-scope-only");
-            var mixed = !amendment && checkedPaths.Select(path => path.CanonicalPath).Distinct(PathComparer).Skip(1).Any();
+            if (checkedPaths.FirstOrDefault(path => path.Grounding != null)?.Grounding is { } grounding)
+                purpose += grounding.PurposeSuffix;
+            var mixed = !amendment && checkedPaths.Any(path => path.Grounding is null) &&
+                checkedPaths.Select(path => path.CanonicalPath).Distinct(PathComparer).Skip(1).Any();
             return new(forkKind, purpose, checkedPaths, mixed ? "mixed-file-request" : null)
                 { CriterionRewrite = rewrite };
         }
@@ -267,7 +272,8 @@ internal static class AuthorScopeGrantEligibility
         EvaluatePaths(checkout, brief, [path], question)[0];
 
     private static Result[] EvaluatePaths(string checkout, string brief, string[] paths, string question,
-        (string Path, bool Bare)[]? rewritePaths = null, string[]? supplySymbols = null, string[]? omittedSymbols = null)
+        (string Path, bool Bare)[]? rewritePaths = null, string[]? supplySymbols = null, string[]? omittedSymbols = null,
+        Goal? workerGoal = null)
     {
         try
         {
@@ -301,8 +307,10 @@ internal static class AuthorScopeGrantEligibility
                     .Select(token => PlannerBriefAmendmentBriefEditor.NormalizeScopePath(token.Path))
                     .Distinct(PathComparer).ToArray();
             }
+            var grounds = workerGoal is null ? null : AttributedFailureScopeGrounds.Read(workerGoal, revision, question);
+            var evidence = grounds is null ? null : new AttributedFailureScopeGrounds.Evidence(root, revision, grounds);
             return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path,
-                supplySymbols, omittedSymbols)).ToArray();
+                supplySymbols, omittedSymbols, evidence)).ToArray();
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
@@ -313,7 +321,7 @@ internal static class AuthorScopeGrantEligibility
 
     private static Result CheckPath(string root, string revision, string[] metadata,
         LandingExecutor.LoadedLandingDenylist denylist, string[] scope, (CanonicalPath Path, int Line)[] citations,
-        string requested, string[]? supplySymbols, string[]? omittedSymbols)
+        string requested, string[]? supplySymbols, string[]? omittedSymbols, AttributedFailureScopeGrounds.Evidence? evidence)
     {
         var path = ReadCanonicalPath(root, requested);
         var canonical = path.Relative ?? path.Lexical ?? requested;
@@ -379,6 +387,9 @@ internal static class AuthorScopeGrantEligibility
             if (cited > 0)
                 citation = $"{canonical}:{cited}";
         }
+        if (citation is null && exists && reasons.Count == 0 && evidence?.Line(canonical) is { } groundedLine)
+            return new(requested, canonical, revision, true, $"{canonical}:{groundedLine}", denylist.Source, reasons)
+                { Grounding = evidence.Grounds };
         if (citation is null)
             Reject(newTest ? ReasonCode.NewFileUncited : ReasonCode.MissingCitation,
                 exists ? $"Request must cite a line in this file at {revision}{searchDetail}" : $"No file to cite at {revision}");
@@ -563,7 +574,7 @@ internal static class AuthorScopeGrantEligibility
         return current;
     }
 
-    private static string ReadGit(string root, params string[] args)
+    internal static string ReadGit(string root, params string[] args)
     {
         var result = GitCli.RunWithRawUtf8Output(root, 10_000, args);
         return result.Succeeded && result.ProcessStarted && !result.DrainTimedOut

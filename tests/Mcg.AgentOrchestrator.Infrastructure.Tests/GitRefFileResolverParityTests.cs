@@ -102,7 +102,63 @@ public sealed class GitRefFileResolverParityTests
     }
 
     [Theory]
-    [InlineData("packed")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PackedCommitAndTreePeels_MatchGitInMainAndLinkedWorktree(bool linked)
+    {
+        using var fixture = new Fixture();
+        var repo = fixture.CreatePackedWorktrees(linked);
+        var commit = GitCli.RunDirect(repo, "rev-parse", "--verify", "HEAD");
+        Assert.True(commit.Succeeded, commit.Error);
+        var id = commit.Output.Trim();
+        foreach (var revision in new[] { "HEAD^{commit}", "HEAD^{tree}", "fixture-main^{commit}",
+                     "fixture-main^{tree}", "loose-branch^{tree}", id + "^{tree}", id })
+        {
+            var expected = GitCli.RunDirect(repo, "rev-parse", "--verify", revision);
+            Assert.True(expected.Succeeded, expected.Error);
+            Assert.True(GitRefFileResolver.TryResolve(repo, revision, out var actual), revision);
+            Assert.Equal(expected.Output.Trim(), actual);
+        }
+    }
+
+    [Fact]
+    public void UnreadablePack_DeclinesAndReturnsGitOutcome()
+    {
+        using var fixture = new Fixture();
+        var repo = fixture.CreatePackedWorktrees(false);
+        var revisions = new[] { "HEAD^{tree}", fixture.Oracle("HEAD") + "^{tree}" };
+        foreach (var revision in revisions)
+            Assert.True(GitRefFileResolver.TryResolve(repo, revision, out _));
+
+        var directory = Path.Combine(repo, ".git", "objects", "pack");
+        var index = Assert.Single(Directory.GetFiles(directory, "*.idx"));
+        var pack = Assert.Single(Directory.GetFiles(directory, "*.pack"));
+        Assert.Equal(Path.ChangeExtension(index, ".pack"), pack);
+        File.SetAttributes(pack, FileAttributes.Normal);
+        using (var stream = File.OpenWrite(pack)) stream.SetLength(12);
+
+        var identity = HostCapacitySlotTimingWriter.CurrentTestName();
+        Assert.NotEqual("<unknown>", identity);
+        HostCapacitySlotGitCensus.EnsureInstalled(nameof(GitRefFileResolverParityTests));
+        foreach (var revision in revisions)
+        {
+            var expected = GitCli.RunDirect(repo, "rev-parse", "--verify", revision);
+            Assert.True(expected.ProcessStarted);
+            Assert.False(expected.DrainTimedOut);
+            Assert.False(GitRefFileResolver.TryResolve(repo, revision, out var value));
+            Assert.Empty(value);
+            using var reader = new GitRevisionReader();
+            var window = Assert.IsType<HostCapacitySlotGitCensus.Window>(HostCapacitySlotGitCensus.Shared.Open(identity));
+            var resolved = reader.TryResolve(repo, revision, out var actual);
+            var delta = Assert.IsType<HostCapacitySlotGitCensus.GitLaunchDelta>(window.Close());
+            Assert.Equal(expected.Succeeded, resolved);
+            Assert.Equal(expected.Succeeded ? expected.Output.Trim() : string.Empty, actual);
+            Assert.Equal(1, delta.Launches);
+            Assert.Equal(1, delta.Subcommands["rev-parse"]);
+        }
+    }
+
+    [Theory]
     [InlineData("replacement")]
     [InlineData("ambiguous")]
     [InlineData("missing")]
@@ -111,8 +167,7 @@ public sealed class GitRefFileResolverParityTests
     {
         using var fixture = new Fixture();
         var revision = fixture.Oracle("HEAD");
-        if (shape == "packed") fixture.Git("gc", "--prune=now");
-        else if (shape == "replacement")
+        if (shape == "replacement")
         {
             fixture.Git("commit", "--allow-empty", "-m", "replacement");
             fixture.Git("replace", revision, fixture.Oracle("HEAD"));
@@ -153,7 +208,6 @@ public sealed class GitRefFileResolverParityTests
     }
 
     [Theory]
-    [InlineData("packed-object")]
     [InlineData("ambiguous-tag")]
     [InlineData("packed-ambiguous-tag")]
     [InlineData("replacement")]
@@ -162,8 +216,7 @@ public sealed class GitRefFileResolverParityTests
     {
         using var fixture = new Fixture();
         var revision = "fixture-main^{commit}";
-        if (shape == "packed-object") fixture.Git("gc", "--prune=now");
-        else if (shape == "replacement")
+        if (shape == "replacement")
         {
             var first = fixture.Oracle("HEAD");
             fixture.Git("commit", "--allow-empty", "-m", "replacement");
@@ -250,6 +303,30 @@ public sealed class GitRefFileResolverParityTests
             Git("init", "--initial-branch=fixture-main", sha256 ? "--object-format=sha256" : "--object-format=sha1");
             if (commit) Git("commit", "--allow-empty", "-m", "seed");
         }
+        internal string CreatePackedWorktrees(bool linked)
+        {
+            var worktree = Path.Combine(Root, "linked");
+            Git("worktree", "add", "-b", "linked-branch", worktree);
+            foreach (var checkout in new[] { Repo, worktree })
+            {
+                File.WriteAllText(Path.Combine(checkout, "file.txt"), Path.GetFileName(checkout));
+                Git("-C", checkout, "add", "file.txt");
+                Git("-C", checkout, "commit", "-m", "distinct tree");
+            }
+            Git("gc", "--prune=now");
+            Git("branch", "loose-branch", "linked-branch");
+            var common = Path.Combine(Repo, ".git");
+            Assert.Contains(" refs/heads/fixture-main", File.ReadAllText(Path.Combine(common, "packed-refs")));
+            Assert.True(File.Exists(Path.Combine(common, "refs", "heads", "loose-branch")));
+            Assert.NotEqual(Oracle("HEAD^{tree}"), Oracle("linked-branch^{tree}"));
+            foreach (var revision in new[] { "HEAD", "HEAD^{tree}", "linked-branch", "linked-branch^{tree}" })
+            {
+                var id = Oracle(revision);
+                Assert.False(File.Exists(Path.Combine(common, "objects", id[..2], id[2..])));
+            }
+            return linked ? worktree : Repo;
+        }
+
         internal void Git(params string[] args)
         {
             var result = GitCli.RunWithEnvironment(Repo, new Dictionary<string, string>

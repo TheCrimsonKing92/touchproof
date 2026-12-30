@@ -151,6 +151,56 @@ public sealed class FocusedEvidenceTraitExcludedSelectionTests : RemoteFirstFocu
             check.FailureClassification == AcceptanceFailureClassifications.FocusedSelectionApparatusFailure);
     }
 
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public void PoolExclusions_DropOnlyWhollyExcludedClasses(
+        bool excludeFullVerificationOnly, bool poolListsCategory, bool expectDrop)
+    {
+        using var fixture = new Fixture();
+        fixture.Write("""
+            public class FvoTests
+            {
+                [Xunit.Fact, Xunit.Trait("Category","FullVerificationOnly")] public void A() {}
+                [Xunit.Fact, Xunit.Trait("Category","FullVerificationOnly")] public void B() {}
+            }
+            public class MixedTests
+            {
+                [Xunit.Fact, Xunit.Trait("Category","FullVerificationOnly")] public void A() {}
+                [Xunit.Fact] public void B() {}
+            }
+            """);
+        var settings = new AcceptanceGateEngineSettings
+        {
+            BalancedLanePool = new()
+            {
+                TraitExclusions = poolListsCategory
+                    ? ["Category!=HostIntegration", "Category!=FullVerificationOnly"]
+                    : ["Category!=HostIntegration"]
+            }
+        };
+
+        Assert.True(FocusedEvidenceRequestResolver.TryBuildFocusedEvidenceChecks(
+            "Infrastructure.Tests: FvoTests|MixedTests", settings, fixture.Root,
+            out var checks, out var coverage, out var rejection,
+            excludeFullVerificationOnly: excludeFullVerificationOnly), rejection.Detail);
+        var tokens = Assert.Single(checks).FocusedEvidenceTokens;
+        if (expectDrop)
+        {
+            Assert.Equal("MixedTests", Assert.Single(tokens).Value);
+            var drop = Assert.Single(coverage.DroppedSelections!);
+            Assert.Equal("FvoTests", drop.Selection);
+            Assert.Equal("excluded-by-trait:Category=FullVerificationOnly", Assert.Single(drop.Reasons));
+        }
+        else
+        {
+            Assert.Null(coverage.DroppedSelections);
+            Assert.Contains(tokens, token => token.Value == "FvoTests");
+            Assert.Contains(tokens, token => token.Value == "MixedTests");
+        }
+    }
+
     [Fact]
     public void ActiveExclusions_RecordAllContributingReasons()
     {

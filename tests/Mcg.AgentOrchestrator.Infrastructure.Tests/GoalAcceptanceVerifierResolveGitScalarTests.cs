@@ -33,8 +33,26 @@ public sealed class GoalAcceptanceVerifierResolveGitScalarTests
     }
 
     [Theory(Skip = "Requires Windows launch telemetry.", SkipUnless = nameof(IsWindows))]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolveGitScalar_PackedObjects_MatchGitWithoutLaunch(bool linked)
+    {
+        using var fixture = new GitRefFileResolverParityTests.Fixture();
+        var repo = fixture.CreatePackedWorktrees(linked);
+        var commit = Oracle(repo, "rev-parse", "HEAD");
+        Assert.NotNull(commit);
+        foreach (var revision in new[] { "HEAD^{tree}", commit })
+        {
+            var expected = Oracle(repo, "rev-parse", revision);
+            Assert.NotNull(expected);
+            using var capture = LaunchLockTelemetry.BeginCapture();
+            Assert.Equal(expected, GoalAcceptanceVerifier.ResolveGitScalar(repo, "rev-parse", revision));
+            Assert.Equal(0, capture.Snapshot().Launches);
+        }
+    }
+
+    [Theory(Skip = "Requires Windows launch telemetry.", SkipUnless = nameof(IsWindows))]
     [InlineData("ambiguous")]
-    [InlineData("packed-object")]
     [InlineData("replacement")]
     [InlineData("missing")]
     public void ResolveGitScalar_ResolverDeclines_ReturnsGitValue(string shape)
@@ -48,7 +66,6 @@ public sealed class GoalAcceptanceVerifierResolveGitScalarTests
             revision = "fixture-main";
             Assert.NotEqual(fixture.Oracle(revision), fixture.Oracle("HEAD"));
         }
-        else if (shape == "packed-object") fixture.Git("gc", "--prune=now");
         else if (shape == "replacement")
         {
             var original = fixture.Oracle("HEAD");

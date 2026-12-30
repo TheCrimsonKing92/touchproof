@@ -102,6 +102,25 @@ public sealed class ConflictIntegrationScopeWorkflowTests
     }
 
     [Fact]
+    public void RetiredScopeRequirementAnswer_StatesBriefScopeStillStands()
+    {
+        using var fixture = new IntegrationScopeFixture();
+        fixture.Owner.RequireScopeAfterAnswer(fixture.Goal, fixture.Base.Developer.Id.Value);
+        Assert.False(fixture.Owner.IntegrateMainBeforeDeveloperDispatch(fixture.Goal).CanDispatch);
+        var roundId = fixture.RoundId;
+        var requirement = Assert.Single(fixture.Kernel.HumanInputRequests.Where(item => !item.IsCompleted));
+        GoalOperationJournal.Failed(fixture.Base.GitFixture.Repository, fixture.Goal,
+            ConductorConflictIntegration.OperationName, fixture.Base.Entry.Detail);
+
+        fixture.Reload().ReconcileScopeRequirements(fixture.Goal);
+
+        Assert.True(requirement.IsCompleted);
+        Assert.Equal($"Integration scope requirement retired with round {roundId}; no path authority transferred. " +
+            "The goal brief's own Scope still stands and covers every path it already lists.", requirement.Answer);
+        Assert.Equal(HumanInputAnswerOrigin.Worker, requirement.AuthoritativeAnswer!.Origin);
+    }
+
+    [Fact]
     public async Task AdmittedRetryWithMovedMain_RetiresRevokedScopeWait()
     {
         using var fixture = new IntegrationScopeFixture();
