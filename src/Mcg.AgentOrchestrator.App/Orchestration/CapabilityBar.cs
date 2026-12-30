@@ -30,5 +30,9 @@ internal sealed record CapabilityBar(
 internal static class CapabilityBars
 {
     internal static IReadOnlyList<CapabilityBar> Declare(OrchestratorWorkspace workspace, Action<string> progress) =>
-        [MainFullVerificationFreshnessBar.Create(workspace, progress), JudgePanelDeliveryBar.Create(workspace)];
+        [
+            MainFullVerificationFreshnessBar.Create(workspace, progress),
+            JudgePanelDeliveryBar.Create(workspace),
+            MainFullVerificationRepeatedNonPassBar.Create(workspace)
+        ];
 }
