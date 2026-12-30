@@ -16,8 +16,10 @@ public sealed class FocusedEvidenceOverflowContinuationTests : GoalAcceptanceVer
         var classes = new[] { new string('A', 600) + "Tests", new string('B', 600) + "Tests" };
         var source = Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
         Directory.CreateDirectory(source);
-        foreach (var name in classes)
-            File.WriteAllText(Path.Combine(source, name[..8] + ".cs"), $"public class {name} {{ }}");
+        var methods = new[] { "Fails", "Passes" };
+        for (var i = 0; i < classes.Length; i++)
+            File.WriteAllText(Path.Combine(source, classes[i][..8] + ".cs"),
+                $"public class {classes[i]} {{ [Xunit.Fact] public void {methods[i]}() {{ }} }}");
         var calls = new List<string[]>();
         var failure = classes[0] + ".Fails";
         try
@@ -44,7 +46,7 @@ public sealed class FocusedEvidenceOverflowContinuationTests : GoalAcceptanceVer
                 return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(failed ? 2 : 0, failed ? "Failed: 1" : "Passed: 1"));
             });
             var result = await verifier.RunFocusedEvidenceAsync(root, new GoalId(Guid.NewGuid().ToString("N")),
-                string.Join("; ", classes.Select(name => "Infrastructure.Tests:FullyQualifiedName~" + name)));
+                string.Join("; ", classes.Select((name, i) => $"Infrastructure.Tests:FullyQualifiedName~{name}.{methods[i]}")));
 
             Assert.True(result.Accepted, result.Summary);
             Assert.Equal(2, calls.Count);

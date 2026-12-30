@@ -1299,7 +1299,7 @@ public sealed class ConductorDriverTestsPreReviewEvidence
 
         Assert.True(accepted, $"{rejection.Code}: {rejection.Detail}");
         Assert.NotEqual(FocusedEvidenceRejectionCode.OversizedFilter, rejection.Code);
-        Assert.Equal(items.Count, checks.Count);
+        Assert.Single(checks);
     }
 
     [Xunit.Fact]
@@ -1345,7 +1345,7 @@ public sealed class ConductorDriverTestsPreReviewEvidence
             string.Join("; ", nearLimitItems), AcceptanceGateEngineSettings.Load(root.Path), root.Path,
             out var nearLimitChecks, out _, out var nearLimitRejection),
             $"{nearLimitRejection.Code}: {nearLimitRejection.Detail}");
-        Assert.Equal(nearLimitItems.Count, nearLimitChecks.Count);
+        Assert.Single(nearLimitChecks);
 
         var positivePrefix = string.Join('|', Enumerable.Range(1, 50).Select(index => $"FullyQualifiedName~ShapeClass{index:D2}"));
         Assert.False(PreReviewFocusedRequestSplitter.TrySplitRequestItems("Infrastructure.Tests", $"{positivePrefix}&FullyQualifiedName~Required", out _));

@@ -158,21 +158,20 @@ internal static partial class FocusedEvidenceRequestResolver
                 var compatible = compatibleGroup.ToArray();
                 if (compatible.Length > 1)
                 {
-                    var tokens = compatible
-                        .SelectMany(item => item.Filter!.Tokens)
+                    var tokens = compatible.SelectMany(item => item.Filter!.Tokens)
                         .DistinctBy(token => token.CanonicalToken, StringComparer.Ordinal)
-                        .OrderBy(token => token.CanonicalToken, StringComparer.Ordinal)
-                        .ToArray();
+                        .OrderBy(token => token.CanonicalToken, StringComparer.Ordinal).ToArray();
                     var canonical = CanonicalLaunchFilter(tokens);
-                    if (canonical.Length <= GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength)
+                    var overLimit = canonical.Length > GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength;
+                    if (!overLimit || tokens.All(token => token.Kind == FocusedEvidenceTokenKind.Class))
                     {
+                        if (overLimit)
+                            compatible = compatible.OrderBy(item => item.Filter!.CanonicalText, StringComparer.Ordinal)
+                                .ThenBy(item => item.Target, StringComparer.Ordinal).ToArray();
+                        var targets = compatible.Select(item => item.Target).ToArray();
                         planned.Add(new FocusedEvidencePlannedCheck(
-                            compatible.Select(item => item.Target).Distinct(StringComparer.Ordinal).ToArray(),
-                            projectGroup.Key,
-                            new FocusedEvidenceFilter(
-                                string.Join("; ", compatible.Select(item => item.Target)),
-                                canonical,
-                                tokens),
+                            targets.Distinct(StringComparer.Ordinal).ToArray(), projectGroup.Key,
+                            new FocusedEvidenceFilter(string.Join("; ", targets), canonical, tokens),
                             compatible.Select(item => item.Filter!).ToArray()));
                         batchedCompatibleItems = true;
                     }

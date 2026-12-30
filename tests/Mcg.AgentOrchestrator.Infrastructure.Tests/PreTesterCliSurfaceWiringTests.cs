@@ -278,15 +278,13 @@ public sealed class PreTesterCliSurfaceWiringTests
         var request = string.Join("; ", selected.Select(ConductorDriver.FormatFindingEvidenceSelection));
         Assert.True(GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(request, scenario.Settings, scenario.Worktree,
             out var checks, out var coverage, out var rejection), rejection.Detail);
-        Assert.True(checks.Count > 1);
+        var cliCheck = Assert.Single(checks, check => check.Project == AcceptancePolicyShardPlanner.CliTestsProject);
         Assert.Equal(selected.Length, coverage.TargetToChecks.Count);
-        Assert.All(checks, check =>
-        {
-            var args = check.Arguments.ToArray();
-            var index = Array.IndexOf(args, "--filter");
-            Assert.InRange(index, 0, args.Length - 2);
-            Assert.InRange(args[index + 1].Length, 1, GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength);
-        });
+        var args = cliCheck.Arguments.ToArray();
+        var index = Array.IndexOf(args, "--filter");
+        Assert.InRange(index, 0, args.Length - 2);
+        Assert.All(selected.Where(item => item.TestProject == "Infrastructure.Cli.Tests"),
+            item => Assert.Contains(item.TestClass, args[index + 1], StringComparison.Ordinal));
         var notRun = FocusedEvidenceNotRunPlan.Compare(checks, [], coverage, continueAfterFailure: false);
         Assert.Equal(selected.Select(ConductorDriver.FormatFindingEvidenceSelection).Order(StringComparer.Ordinal),
             notRun.Selections.Select(ConductorDriver.FormatFindingEvidenceSelection).Order(StringComparer.Ordinal));

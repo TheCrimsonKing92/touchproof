@@ -1,5 +1,8 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using DotnetTestTelemetry = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.DotnetTestTelemetry;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
+using FocusedEvidenceTokenKind = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceTokenKind;
 
 // Resolver-only coverage: read repository sources without mutating shared state or starting processes.
 public sealed class FocusedEvidenceOverflowPackingTests
@@ -53,12 +56,12 @@ public sealed class FocusedEvidenceOverflowPackingTests
 
         var checks = Resolve(targets, out var coverage);
 
-        Assert.InRange(checks.Count, 2, 5);
+        Assert.Single(checks);
         Assert.All(checks, check =>
         {
             Assert.Equal(AcceptancePolicyShardPlanner.InfrastructureTestsProject, check.Project);
             Assert.Equal("dotnet-test", check.Type);
-            Assert.InRange(FilterText(check).Length, 1, GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength);
+            Assert.True(FilterText(check).Length > GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength);
             Assert.Equal(string.Join('|', check.FocusedEvidenceTokens.Select(token => token.CanonicalToken)), FilterText(check));
         });
         Assert.Equal(filters.Order(StringComparer.Ordinal), checks
@@ -76,8 +79,8 @@ public sealed class FocusedEvidenceOverflowPackingTests
             Assert.Contains(check.FocusedEvidenceSelections,
                 selection => Target(Assert.Single(selection).CanonicalToken) == mapping.Target);
         }
-        Assert.Contains("Infrastructure.Tests=bounded-filter-overflow", coverage.ExecutionReason, StringComparison.Ordinal);
-        Assert.DoesNotContain("compatible-same-project-batch", coverage.ExecutionReason, StringComparison.Ordinal);
+        Assert.DoesNotContain("bounded-filter-overflow", coverage.ExecutionReason, StringComparison.Ordinal);
+        Assert.Contains("compatible-same-project-batch", coverage.ExecutionReason, StringComparison.Ordinal);
 
         // Every closed group is full with respect to the next item in ordinal order.
         Assert.Equal(filters.Order(StringComparer.Ordinal), checks
@@ -88,6 +91,41 @@ public sealed class FocusedEvidenceOverflowPackingTests
             var nextFilter = Assert.Single(checks[index + 1].FocusedEvidenceSelections[0]).CanonicalToken;
             Assert.True((FilterText(checks[index]) + "|" + nextFilter).Length > GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength);
         }
+    }
+
+    [Xunit.Fact]
+    public void WideClassOnlyRequest_LaunchesOneHostWithEveryClassAsFilterClass()
+    {
+        var check = Assert.Single(Resolve(ClassNames.Select(name => Target(ClassPrefix + name)), out _));
+        var settings = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot());
+        var root = Path.GetTempPath();
+        var environment = new DotnetBuildEnvironment("", root, root, "", [], "");
+        var telemetry = new DotnetTestTelemetry([Path.Combine(root, "probe.trx")], []);
+        var args = AcceptanceCheckCommandBuilder.BuildMtpTestArguments(check, settings, environment,
+            telemetry, excludeHostIntegration: true, (_, expression) => AcceptanceCheckCommandBuilder.TranslateMtpFilter(expression),
+            excludeFullVerificationOnly: true);
+
+        Assert.DoesNotContain("--filter", args);
+        Assert.DoesNotContain("--filter-query", args);
+        var classes = args.Select((arg, index) => (arg, index))
+            .Where(pair => pair.arg == "--filter-class").Select(pair => args[pair.index + 1]);
+        Assert.Equal(ClassNames.Order(StringComparer.Ordinal).Select(name => $"*{name}*"), classes);
+    }
+
+    [Xunit.Fact]
+    public void MethodSelectorGroupOverCap_StillPacksChecksWithinCap()
+    {
+        var methods = Enumerable.Range(0, 6).Select(i => "Case" + i + new string('M', 200)).ToArray();
+        var filters = methods.Select(method => ClassPrefix + "PackOwnerTests." + method).ToArray();
+        Assert.True(string.Join('|', filters).Length > GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength);
+        var targets = filters.Concat(ClassNames.Take(2).Select(name => ClassPrefix + name)).Select(Target);
+        var checks = Resolve(targets, out var coverage, MethodRoot(methods));
+        var packed = checks.Where(check => check.FocusedEvidenceTokens.Any(token => token.Kind == FocusedEvidenceTokenKind.Method)).ToArray();
+        Assert.True(packed.Length >= 2);
+        Assert.Single(checks, check => check.FocusedEvidenceTokens.All(token => token.Kind == FocusedEvidenceTokenKind.Class));
+        Assert.All(packed, check => Assert.InRange(FilterText(check).Length, 1, GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength));
+        Assert.Equal(filters, packed.SelectMany(check => check.FocusedEvidenceTokens).Select(token => token.CanonicalToken).Order(StringComparer.Ordinal));
+        Assert.Contains("Infrastructure.Tests=bounded-filter-overflow", coverage.ExecutionReason, StringComparison.Ordinal);
     }
 
     [Xunit.Fact]
@@ -129,11 +167,13 @@ public sealed class FocusedEvidenceOverflowPackingTests
     [Xunit.Fact]
     public void BoundarySizedItems_StayWholeInSeparateChecks()
     {
-        var filters = new[] { 'A', 'B' }.Select(character => ClassPrefix +
-            new string(character, GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength - ClassPrefix.Length)).ToArray();
+        const string prefix = ClassPrefix + "PackOwnerTests.";
+        var methods = new[] { 'A', 'B' }.Select(character =>
+            new string(character, GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength - prefix.Length)).ToArray();
+        var filters = methods.Select(method => prefix + method).ToArray();
         Assert.All(filters, filter => Assert.Equal(1024, filter.Length));
 
-        var checks = Resolve(filters.Reverse().Select(Target), out var coverage);
+        var checks = Resolve(filters.Reverse().Select(Target), out var coverage, MethodRoot(methods));
 
         Assert.Equal(2, checks.Count);
         Assert.Equal(filters, checks.Select(FilterText));
@@ -152,21 +192,38 @@ public sealed class FocusedEvidenceOverflowPackingTests
 
         var checks = Resolve(targets.Reverse(), out var coverage);
 
-        Assert.Equal(2, checks.Count);
+        Assert.Single(checks);
         Assert.Equal(filters.Order(StringComparer.Ordinal), checks.SelectMany(SelectionTexts).Order(StringComparer.Ordinal));
         Assert.Equal(filters.SelectMany(filter => filter.Split('|')).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
             checks.SelectMany(check => check.FocusedEvidenceTokens).Select(token => token.CanonicalToken)
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
         Assert.Equal(targets.Order(StringComparer.Ordinal), coverage.TargetToChecks.Select(mapping => mapping.Target).Order(StringComparer.Ordinal));
         Assert.All(coverage.TargetToChecks, mapping => Assert.Single(mapping.CheckNames));
-        Assert.All(checks, check => Assert.True(FilterText(check).Length <= GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength));
+        Assert.All(checks, check => Assert.True(FilterText(check).Length > GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength));
+    }
+
+    private static string MethodRoot(string[] methods)
+    {
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        var project = AcceptancePolicyShardPlanner.InfrastructureTestsProject;
+        var path = Path.Combine(root, project);
+        var directory = Path.GetDirectoryName(path)!;
+        Directory.CreateDirectory(directory);
+        File.Copy(Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), project), path);
+        var declarations = methods.Select(method => $"[Xunit.Fact] public void {method}() {{ }}");
+        File.WriteAllText(Path.Combine(directory, "PackOwnerTests.cs"),
+            $"public sealed class PackOwnerTests {{\n{string.Join(Environment.NewLine, declarations)}\n}}");
+        foreach (var name in ClassNames.Take(2))
+            File.WriteAllText(Path.Combine(directory, name + ".cs"),
+                $"public sealed class {name} {{ [Xunit.Fact] public void Example() {{ }} }}");
+        return root;
     }
 
     private static IReadOnlyList<AcceptanceManifestCheck> Resolve(
-        IEnumerable<string> targets, out FocusedEvidenceCoverage coverage)
+        IEnumerable<string> targets, out FocusedEvidenceCoverage coverage, string? root = null)
     {
         var accepted = GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
-            string.Join("; ", targets), new AcceptanceGateEngineSettings(), FocusedEvidenceOverflowSyntheticRoot.Root,
+            string.Join("; ", targets), new AcceptanceGateEngineSettings(), root ?? FocusedEvidenceOverflowSyntheticRoot.Root,
             out var checks, out coverage, out var rejection);
         Assert.True(accepted, $"{rejection.Code}: {rejection.Detail}");
         Assert.NotEmpty(checks);
