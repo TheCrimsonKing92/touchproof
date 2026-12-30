@@ -69,6 +69,48 @@ public sealed class PlannerOutputContractMissingPathListTests : WorkerDispatchTe
         Xunit.Assert.DoesNotContain("Other unmarked new-file citations:", diagnostic, StringComparison.Ordinal);
     }
 
+    [Xunit.Fact]
+    public void RejectsPreHeadingMarkedAbsentPathsInOrder()
+    {
+        var root = CreateTempDirectory();
+        Directory.CreateDirectory(Path.Combine(root, "src"));
+        File.WriteAllText(Path.Combine(root, "src", "Exists.cs"), "// existing");
+        var plan = PlanWithTargets("- Inspect `src/Exists.cs`.");
+        const string prefix = """
+            - New: `src/Zeta.cs`
+            - Inspect `src/Unmarked.cs`.
+            - `src/Alpha.cs` (new file)
+            - New: `src/Zeta.cs`
+            """;
+
+        Xunit.Assert.True(PlannerOutputContract.TryValidatePlan(plan, root, out _, out var control), control);
+        Xunit.Assert.False(PlannerOutputContract.TryValidatePlan(prefix + "\n" + plan, root, out _, out var diagnostic));
+        Xunit.Assert.Contains("markers before the first required section are ignored: 'src/Zeta.cs', 'src/Alpha.cs'.", diagnostic, StringComparison.Ordinal);
+        Xunit.Assert.Contains("Mark each path as a new file inside the plan sections", diagnostic, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void AcceptsPreHeadingExistingPathAndUncitedPrefix()
+    {
+        var root = CreateTempDirectory();
+        Directory.CreateDirectory(Path.Combine(root, "src"));
+        File.WriteAllText(Path.Combine(root, "src", "Exists.cs"), "// existing");
+        var plan = PlanWithTargets("- Inspect `src/Exists.cs`.");
+
+        Xunit.Assert.True(PlannerOutputContract.TryValidatePlan("- New: `src/Exists.cs`\n" + plan, root, out _, out var diagnostic), diagnostic);
+        Xunit.Assert.True(PlannerOutputContract.TryValidatePlan("Research notes\n" + plan, root, out _, out diagnostic), diagnostic);
+        Xunit.Assert.True(PlannerOutputContract.TryValidatePlan("- New: `src/Tracked.cs`\n" + plan, root, out _, out diagnostic,
+            readTrackedIndex: () => new GitCli.GitResult(0, "src/Tracked.cs\0", string.Empty)), diagnostic);
+    }
+
+    [Xunit.Fact]
+    public void AcceptsAbsentPathMarkedInsidePlanSections()
+    {
+        var plan = PlanWithTargets("- New: `src/Zeta.cs`");
+
+        Xunit.Assert.True(PlannerOutputContract.TryValidatePlan(plan, CreateTempDirectory(), out _, out var diagnostic), diagnostic);
+    }
+
     private static string FirstDiagnostic(string validated)
     {
         const string citation = "src/Zeta.cs";
