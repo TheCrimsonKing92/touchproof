@@ -112,7 +112,10 @@ internal sealed partial class ConductorBoardFillDraftStore(string path)
         BoardFillItemRoundHistory.Snapshot history)
     {
         return items.Where(item => history.ForItem(item.Id) is { } rounds &&
-            (rounds.Any(round => round.Outcome == "draft" && round.ChangeStamp >= BoardFillReadyItemSelector.ChangeStamp(item)) ||
+            (rounds.Any(round => round.Outcome == "draft" &&
+                round.ChangeStamp >= BoardFillReadyItemSelector.ChangeStamp(item) &&
+                round.Filings?.FirstOrDefault(attempt => attempt.Terminal) is not
+                    { Result: "refused", Reason: "not-fileable:dependency-changed" }) ||
              BoardFillStaleItemRule.Excludes(rounds.Peek(), item, currentMainHead)))
             .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
     }

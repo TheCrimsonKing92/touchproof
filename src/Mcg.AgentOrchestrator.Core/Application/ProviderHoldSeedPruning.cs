@@ -30,7 +30,7 @@ public static class ProviderHoldSeedPruning
                 GoalStatus.Completed, "Provider seed input"))
             : new Goal(new GoalId(row.GoalId), "Provider seed input", tasks);
         goal.SetStatus(row.Status);
-        foreach (var evt in row.Timeline.OrderBy(evt => evt.OccurredAt)) goal.Append(evt);
+        foreach (var evt in row.Timeline.OrderBy(evt => evt.OccurredAt)) goal.RestoreTimelineEntry(evt);
         return goal;
     }
 }

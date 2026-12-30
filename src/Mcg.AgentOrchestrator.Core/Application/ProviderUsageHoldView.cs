@@ -45,7 +45,7 @@ public static class ProviderUsageHoldView
                     GoalStatus.Completed, "Provider policy input"))
                 : new Goal(new GoalId(row.GoalId), "Provider policy input", tasks);
             goal.SetStatus(row.Status);
-            foreach (var evt in row.Timeline.OrderBy(evt => evt.OccurredAt)) goal.Append(evt);
+            foreach (var evt in row.Timeline.OrderBy(evt => evt.OccurredAt)) goal.RestoreTimelineEntry(evt);
             return goal;
         }).ToArray();
         return Read(goals, now);

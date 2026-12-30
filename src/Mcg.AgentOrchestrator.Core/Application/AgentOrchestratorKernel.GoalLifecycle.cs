@@ -1918,7 +1918,7 @@ public sealed partial class AgentOrchestratorKernel
                 PlannerBriefAmendmentAnswer.Apply(this, goal, request, answer, origin, scopeGrantEdit);
             var answeredAt = _clock.UtcNow;
             if (HumanInputSubmission.TryCompleteGateEvidence(request, goal, answer, answeredAt,
-                    gatedDeliverableIds, origin, supersedeSiblings, _eventWriter, () => RefreshGoalStatus(goal)))
+                    gatedDeliverableIds, origin, supersedeSiblings, _eventWriter.AppendTimelineEvent, () => RefreshGoalStatus(goal)))
                 return null;
             var transcription = OperatorAnswerTranscriptionRoute.ValidateTarget(goal, request,
                 _humanInputRequests.Values, EnsureGoalCanResumeWork, origin, isAutoDefaulted);
@@ -2092,7 +2092,6 @@ public sealed partial class AgentOrchestratorKernel
                 _clock.UtcNow,
                 HumanInputSuperseded: new HumanInputSupersededPayload(resolvedStableIds));
             goal.Append(progressEvent);
-            _eventWriter.AppendTimelineEvent(progressEvent);
             return replacement;
         }
     }
@@ -2717,7 +2716,6 @@ internal static class PlannerEvidenceWaitWithdrawal
             var progress = new ProgressEvent(goal.Id, planner.Id, ProgressKind.HumanInputSuperseded,
                 $"request={request.Id.Value} {reason}", now, HumanInputSuperseded: new HumanInputSupersededPayload([]));
             goal.Append(progress);
-            eventWriter.AppendTimelineEvent(progress);
             changed = true;
 
             if (replacement is not null)

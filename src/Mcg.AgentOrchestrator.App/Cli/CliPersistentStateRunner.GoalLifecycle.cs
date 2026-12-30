@@ -151,7 +151,12 @@ internal static partial class CliPersistentStateRunner
                         var kernel = RestoreGoalExactly(snapshot);
                         var result = apply(kernel);
                         appliedKernel = kernel;
-                        var updated = result.ShouldSave ? ExportGoalSnapshot(kernel, goalId) : snapshot;
+                        // Repositories without the lifecycle outbox still own the durable batch.
+                        // Let the renderer report delivery errors after the CAS returns.
+                        var updated = result.ShouldSave ? ExportGoalSnapshot(kernel, goalId) with
+                        {
+                            RegisterCommittedProjection = deliver => result.DeliverTimeline = deliver
+                        } : snapshot;
                         return Task.FromResult((result.ShouldSave, updated, result));
                     })
                 .GetAwaiter().GetResult();

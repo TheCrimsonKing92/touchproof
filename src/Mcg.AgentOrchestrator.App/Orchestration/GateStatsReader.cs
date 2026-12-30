@@ -112,13 +112,16 @@ internal static class GateStatsReader
             {
                 if (file.Summary is { } entry)
                 {
-                    // The summary stores executed durations only and omits classes with only skipped rows.
+                    // Skipped-only classes contribute zero even when their rows lacked durations.
+                    foreach (var name in entry.SkippedOnlyClasses ?? [])
+                        totals.TryAdd(name, 0);
                     if (entry.DurationsComplete && entry.UnattributedSeconds == 0)
                         foreach (var (name, seconds) in entry.ExecutedSecondsByClass)
                             totals[name] = totals.GetValueOrDefault(name) + seconds;
                     else if (entry.ExecutedSecondsByClass.Count != 0 || entry.UnattributedSeconds != 0 ||
                         (int.TryParse(entry.Counters.GetValueOrDefault("executed"), out var executed) && executed > 0) ||
-                        (int.TryParse(entry.Counters.GetValueOrDefault("total"), out var total) && total > 0))
+                        (entry.SkippedOnlyClasses is not { Count: > 0 } &&
+                            int.TryParse(entry.Counters.GetValueOrDefault("total"), out var total) && total > 0))
                         skipped++;
                     continue;
                 }

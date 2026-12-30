@@ -3,6 +3,7 @@ namespace Mcg.AgentOrchestrator.Core;
 public sealed partial class AgentOrchestratorKernel
 {
     private readonly Dictionary<GoalId, Goal> _goals = [];
+    internal TrackedGoalRefresh RefreshState { get; } = new();
     private readonly Dictionary<HumanInputRequestId, HumanInputRequest> _humanInputRequests = [];
     private readonly object _humanInputRequestLock = new();
     internal object PlannerEvidenceRequestLock => _humanInputRequestLock;
@@ -97,6 +98,7 @@ public sealed partial class AgentOrchestratorKernel
     public void ReplaceWithSnapshot(OrchestratorSnapshot snapshot)
     {
         _goals.Clear();
+        RefreshState.Clear();
         _humanInputRequests.Clear();
         _knownCompletedDependencyGoals.Clear();
         _knownDependencyGoalStatuses.Clear();
@@ -227,15 +229,13 @@ public sealed partial class AgentOrchestratorKernel
     public int RefreshTrackedGoals(OrchestratorSnapshot snapshot)
     {
         var refreshed = 0;
-        foreach (var goal in snapshot.Goals.Select(Goal.FromSnapshot))
+        foreach (var stored in snapshot.Goals)
         {
-            if (!_goals.ContainsKey(goal.Id))
-            {
+            var goal = RefreshState.RestoreTracked(stored, _goals);
+            if (goal is null)
                 continue;
-            }
 
-            if (goal.Status == GoalStatus.Completed ||
-                GoalStatusSemantics.ExcludesFromConductorWorkingSet(goal.Status))
+            if (RefreshState.TryStageEviction(stored, goal))
             {
                 _goals.Remove(goal.Id);
                 ProviderHoldHistory.Retain(goal, _goals.Values);

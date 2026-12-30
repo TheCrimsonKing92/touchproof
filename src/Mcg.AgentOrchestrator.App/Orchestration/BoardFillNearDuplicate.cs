@@ -64,13 +64,33 @@ internal static class BoardFillNearDuplicate
             foreach (var reference in references)
             {
                 if (reference.Reference.Kind == "item" && reference.Reference.Id == candidate.Id) continue;
-                if (reference.Words.Count != 0 && paths.Overlaps(reference.Paths) &&
-                    words.Count(reference.Words.Contains) / (double)words.Count >= MinimumOverlap)
+                if (Matches(words, paths, reference.Words, reference.Paths))
                     return reference.Reference;
             }
             return null;
         };
     }
+
+    internal static BoardFillNearDuplicateReference? LinkedCompletedGoal(
+        string markdown, string backlogItemId, IReadOnlyList<Goal> goals)
+    {
+        var words = TitleWords(GoalTitle(markdown));
+        var paths = CitedPaths(markdown);
+        if (words.Count == 0 || paths.Count == 0) return null;
+        foreach (var goal in goals.Where(goal => goal.Status == GoalStatus.Completed &&
+                     goal.SourceBacklogItemId == backlogItemId).OrderBy(goal => goal.Id.Value, StringComparer.Ordinal))
+        {
+            var title = GoalTitle(goal.Objective);
+            if (Matches(words, paths, TitleWords(title), CitedPaths(goal.Objective)))
+                return new("goal", goal.Id.Value, title);
+        }
+        return null;
+    }
+
+    private static bool Matches(HashSet<string> words, HashSet<string> paths,
+        HashSet<string> referenceWords, HashSet<string> referencePaths) =>
+        referenceWords.Count != 0 && paths.Overlaps(referencePaths) &&
+        words.Count(referenceWords.Contains) / (double)words.Count >= MinimumOverlap;
 
     internal static HashSet<string> TitleWords(string title) => Words.Matches(title)
         .Select(match => match.Value.ToLowerInvariant())

@@ -45,7 +45,8 @@ internal sealed class LegacyWriter : IGoalLifecycleEventWriter
 {
     public (GoalId, string, string)? Landed { get; private set; }
 
-    public void AppendTimelineEvent(ProgressEvent progressEvent) { }
+    internal Action<ProgressEvent>? OnTimelineEntry { get; init; }
+    public void AppendTimelineEvent(ProgressEvent progressEvent) => OnTimelineEntry?.Invoke(progressEvent);
     public void AppendGoalCreated(GoalId goalId, string objective) { }
     public void AppendClarificationNeeded(GoalId goalId, string clarificationId) { }
     public void AppendStaleClarificationDetected(GoalId goalId, IReadOnlyList<string> staleTopicKeys, string recoveryCommand) { }

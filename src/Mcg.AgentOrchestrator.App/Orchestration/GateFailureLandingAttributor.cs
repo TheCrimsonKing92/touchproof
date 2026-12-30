@@ -172,7 +172,7 @@ internal sealed class GateFailureLandingAttributor
         return prefix[(prefix.LastIndexOf('.') + 1)..];
     }
 
-    private static string NormalizePath(string path) => path.Replace('\\', '/').Trim().TrimStart('.', '/');
+    private static string NormalizePath(string path) => RepositoryPath.Normalize(path);
     private static string NormalizeGoal(string value) => Guid.TryParse(value, out var id) ? id.ToString("N") : "unknown";
     private static string Short(string value, int length) => value[..Math.Min(value.Length, length)];
     private static string FirstLine(string text) => text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";

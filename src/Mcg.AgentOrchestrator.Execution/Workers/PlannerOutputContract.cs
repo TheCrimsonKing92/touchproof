@@ -459,15 +459,17 @@ internal static partial class PlannerOutputContract
         out string plan,
         out string diagnostic,
         IReadOnlyList<string>? acceptanceCriteria = null) =>
-        TryValidate(text, out plan, out diagnostic, acceptanceCriteria, normalizedTargetEvidence: null);
+        TryValidate(text, out plan, out diagnostic, out _, acceptanceCriteria, normalizedTargetEvidence: null);
 
     private static bool TryValidate(
         string text,
         out string plan,
         out string diagnostic,
+        out string prefix,
         IReadOnlyList<string>? acceptanceCriteria,
         Func<string, string, bool>? normalizedTargetEvidence)
     {
+        prefix = string.Empty;
         plan = string.Empty;
         diagnostic = string.Empty;
         var normalized = MarkdownHeadingNormalizer.SeparateInlineAtxHeadings(text);
@@ -537,6 +539,7 @@ internal static partial class PlannerOutputContract
         }
 
         var planStart = sections[0].Start;
+        prefix = normalized[..planStart];
         var planEnd = FindPlanEnd(normalized, sections[^1].BodyStart);
         plan = normalized[planStart..planEnd].Trim();
         if (plan.Length < MinimumPlanChars)
@@ -567,9 +570,14 @@ internal static partial class PlannerOutputContract
     {
         var trackedFiles = new Lazy<string[]?>(() => ReadTrackedCitationPaths(readTrackedIndex?.Invoke() ??
             GitCli.RunWithRawUtf8Output(workingDirectory, "ls-files", "-z")));
-        if (!TryValidate(text, out plan, out diagnostic, acceptanceCriteria, revalidateDurablePlan
+        if (!TryValidate(text, out plan, out diagnostic, out var prefix, acceptanceCriteria, revalidateDurablePlan
                 ? (body, normalized) => HasNormalizedTargetEvidence(body, normalized, trackedFiles)
                 : null))
+        {
+            return false;
+        }
+
+        if (prefix.Length > 0 && !TryValidatePrefix(prefix, workingDirectory, trackedFiles, out diagnostic))
         {
             return false;
         }
@@ -586,7 +594,7 @@ internal static partial class PlannerOutputContract
 
     // Promoted artifacts retain the digest of the plan checked against the Planner's checkout.
     internal static bool TryValidatePromotedPlan(string text, out string diagnostic) =>
-        TryValidate(text, out _, out diagnostic, acceptanceCriteria: null, normalizedTargetEvidence:
+        TryValidate(text, out _, out diagnostic, out _, acceptanceCriteria: null, normalizedTargetEvidence:
             (body, normalized) => HasNormalizedTargetEvidence(body, normalized, trackedFiles: null));
 
     private static bool TryValidateCriterionMappings(
@@ -831,7 +839,8 @@ internal static partial class PlannerOutputContract
         IReadOnlyList<string>? acceptanceCriteria,
         out string resolvedPlan,
         out string diagnostic,
-        (int Start, HashSet<int> FailedCitations)? repairLine = null)
+        (int Start, HashSet<int> FailedCitations)? repairLine = null,
+        PlannerMissingNewFileCitationList? missingCitations = null)
     {
         resolvedPlan = plan;
         diagnostic = string.Empty;
@@ -1012,6 +1021,7 @@ internal static partial class PlannerOutputContract
                     var canonicalCitationPath = NormalizedShortCitationPath(canonicalPath);
                     if (!CanUseTrackedCitation(workingDirectory, canonicalPath, canonicalCitationPath, location))
                     {
+                        missingCitations?.Add(candidate, citedPath);
                         if (RecordRepairFailure(citationIndex))
                             continue;
 
@@ -1019,7 +1029,7 @@ internal static partial class PlannerOutputContract
                         diagnostic = DescribeCitationFailure(plan, citation, citationStart,
                             MissingNewFileMarkerReason,
                             $" Tracked match `{canonicalPath}` is unavailable as an existing target citation in this checkout." +
-                            $"{Environment.NewLine}{ResolvedCitationEvidencePrefix}{evidence}");
+                            $"{Environment.NewLine}{ResolvedCitationEvidencePrefix}{evidence}") + OtherMissingCitations(candidate);
                         return false;
                     }
 
@@ -1037,7 +1047,7 @@ internal static partial class PlannerOutputContract
                 if (matches.Length > 1)
                 {
                     // Other ambiguous citations can be repaired separately. Keep checking the rest of the line.
-                    if (repairLine is not null)
+                    if (repairLine is not null || missingCitations is not null)
                         continue;
 
                     // Compare the same citation slots before and after replacing the ambiguous path.
@@ -1082,6 +1092,8 @@ internal static partial class PlannerOutputContract
                         casingSuggestion = $" Did you mean `{ExplicitCitationPath(matchWithCorrectCasing)}{location}`?";
                 }
 
+                if (paths is not null)
+                    missingCitations?.Add(candidate, citedPath);
                 if (RecordRepairFailure(citationIndex))
                     continue;
 
@@ -1091,7 +1103,8 @@ internal static partial class PlannerOutputContract
                         " Cite the full repository-relative file path.")
                     : DescribeCitationFailure(plan, citation, citationStart,
                         MissingNewFileMarkerReason,
-                        " No tracked file matches the short citation. Cite the full repository-relative file path." + casingSuggestion);
+                        " No tracked file matches the short citation. Cite the full repository-relative file path." + casingSuggestion) +
+                        OtherMissingCitations(candidate);
                 return false;
             }
 
@@ -1170,6 +1183,7 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
+            missingCitations?.Add(candidate, citedPath);
             if (RecordRepairFailure(citationIndex))
                 continue;
 
@@ -1177,7 +1191,7 @@ internal static partial class PlannerOutputContract
                 ? string.Empty
                 : $" Did you mean `{suggestion}`?";
             diagnostic = DescribeCitationFailure(plan, citation, citationStart,
-                MissingNewFileMarkerReason, suggestionText);
+                MissingNewFileMarkerReason, suggestionText) + OtherMissingCitations(candidate);
             return false;
         }
 
@@ -1206,8 +1220,22 @@ internal static partial class PlannerOutputContract
 
         return true;
 
+        string OtherMissingCitations(string firstCandidate)
+        {
+            var paths = PlannerMissingNewFileCitationList.Collect(firstCandidate, list =>
+                TryResolveCitedPaths(plan, workingDirectory, trackedFiles, revalidateDurablePlan,
+                    acceptanceCriteria, out _, out _, missingCitations: list));
+            return paths.Count == 0
+                ? string.Empty
+                : Environment.NewLine + "Other unmarked new-file citations: " +
+                    string.Join(", ", paths.Select(path => $"'{path}'"));
+        }
+
         bool RecordRepairFailure(int citationIndex)
         {
+            if (missingCitations is not null)
+                return true;
+
             if (repairLine is not { } screening)
                 return false;
 
@@ -1598,11 +1626,60 @@ internal static partial class PlannerOutputContract
         return true;
     }
 
+    private static bool TryValidatePrefix(
+        string prefix,
+        string workingDirectory,
+        Lazy<string[]?> trackedFiles,
+        out string diagnostic)
+    {
+        var missing = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, candidate, isNewFile) in EnumerateExplicitCitations(prefix, workingDirectory))
+        {
+            if (!isNewFile || path.IndexOfAny(['*', '?', '[', ']']) >= 0 || BracePlaceholder().IsMatch(path) ||
+                File.Exists(candidate) || Directory.Exists(candidate))
+            {
+                continue;
+            }
+
+            var relative = Path.GetRelativePath(workingDirectory, candidate).Replace('\\', '/');
+            if (seen.Add(relative) && trackedFiles.Value?.Contains(relative, StringComparer.OrdinalIgnoreCase) != true)
+            {
+                missing.Add(QuoteDiagnosticPath(path));
+            }
+        }
+
+        diagnostic = missing.Count == 0
+            ? string.Empty
+            : $"New-file markers before the first required section are ignored: {string.Join(", ", missing)}. " +
+              "Mark each path as a new file inside the plan sections. " + NewFileCitationMarkerRule.AcceptedMarkersSentence;
+        return missing.Count == 0;
+    }
+
     private static Dictionary<string, List<(string Path, bool IsNewFile)>> CollectExplicitCitations(
         string text,
         string workingDirectory)
     {
         var citations = new Dictionary<string, List<(string Path, bool IsNewFile)>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, candidate, isNewFile) in EnumerateExplicitCitations(text, workingDirectory))
+        {
+            var fileName = Path.GetFileName(candidate);
+            if (!citations.TryGetValue(fileName, out var matches))
+            {
+                matches = [];
+                citations.Add(fileName, matches);
+            }
+
+            matches.Add((candidate, isNewFile));
+        }
+
+        return citations;
+    }
+
+    private static IEnumerable<(string Path, string Candidate, bool IsNewFile)> EnumerateExplicitCitations(
+        string text,
+        string workingDirectory)
+    {
         foreach (Match match in BacktickedCitation().Matches(text))
         {
             var citedPath = NormalizeCitedPath(match.Groups["citation"].Value.Trim());
@@ -1621,16 +1698,8 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
-            if (!citations.TryGetValue(fileName, out var matches))
-            {
-                matches = [];
-                citations.Add(fileName, matches);
-            }
-
-            matches.Add((candidate, IsMarkedAsNewFile(text, match)));
+            yield return (citedPath, candidate, IsMarkedAsNewFile(text, match));
         }
-
-        return citations;
     }
 
     private static bool IsMarkedAsNewFile(string text, Match match)

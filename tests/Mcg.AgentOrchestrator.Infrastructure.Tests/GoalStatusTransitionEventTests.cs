@@ -367,7 +367,7 @@ public sealed class GoalStatusTransitionEventTests
         internal Fixture()
         {
             Directory.CreateDirectory(Root);
-            Writer = new GoalLifecycleEventWriter(Root);
+            Writer = new GoalLifecycleEventWriter(OrchestratorWorkspace.ForDirectory(Root).GoalLifecycleEventsDirectory);
             Kernel.SetEventWriter(Writer);
             Goal = Kernel.CreateGoal("Measure status transitions.",
                 [new TaskSpec(TaskId.New(), "Implement measurement.", AgentRole.Developer)]);
@@ -375,12 +375,17 @@ public sealed class GoalStatusTransitionEventTests
             Assert.Equal(GoalStatus.Active, Goal.Status);
         }
 
-        internal JsonElement[] ReadEvents() => File.ReadAllLines(Path.Combine(Root, $"{Goal.Id.Value}.jsonl"))
-            .Select(line =>
-            {
-                using var document = JsonDocument.Parse(line);
-                return document.RootElement.Clone();
-            }).ToArray();
+        internal JsonElement[] ReadEvents()
+        {
+            var database = OrchestratorWorkspace.ForDirectory(Root).SqliteStatePath;
+            CreateMigratedStateRepository(database).SaveAsync(Kernel).GetAwaiter().GetResult();
+            return File.ReadAllLines(Writer.EventFilePath(Goal.Id))
+                .Select(line =>
+                {
+                    using var document = JsonDocument.Parse(line);
+                    return document.RootElement.Clone();
+                }).ToArray();
+        }
 
         internal void RecordDispatch() => Kernel.RecordTaskDispatch(Goal.Id, Task.Id,
             new TaskDispatchRecord("worker", "codex exec", Root, DateTimeOffset.UtcNow));

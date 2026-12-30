@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-// Structural fields of a committed goal-events line; message text stays in the source log.
+// Shared by immediate lifecycle writes and the save-time timeline projection.
 public sealed record GoalLifecycleCommit(
     GoalId GoalId,
     string EventType,

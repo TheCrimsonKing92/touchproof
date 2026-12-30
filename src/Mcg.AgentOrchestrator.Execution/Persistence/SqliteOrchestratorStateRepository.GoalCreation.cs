@@ -48,7 +48,7 @@ public sealed partial class SqliteOrchestratorStateRepository
             foreach (var message in outboxMessages)
                 await InsertOutboxMessageAsync(conn, message, cancellationToken);
             _beforeOutboxCommit?.Invoke();
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)

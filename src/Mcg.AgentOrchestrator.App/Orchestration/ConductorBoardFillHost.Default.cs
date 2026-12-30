@@ -31,42 +31,7 @@ internal sealed partial class ConductorBoardFillHost
                 ModelFunctionCatalogStore.Load(workspace.ModelFunctionCatalogPath)),
             TextWriter.Null, TextWriter.Null, token, "board-fill-drafts", includeBoardFillMetadata: true)),
         readBacklog,
-        (kernel, items) =>
-        {
-            var byId = items.DistinctBy(item => item.Id, StringComparer.Ordinal)
-                .ToDictionary(item => item.Id, StringComparer.Ordinal);
-            var dependencyClaims = new SourceBacklogClaimStore(workspace.SqliteStatePath);
-            EpicPlanGoalClaims claims;
-            try { claims = EpicPlanGoalClaimSnapshot.Read(workspace.SqliteStatePath, kernel.Goals.ToArray()); }
-            catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
-            {
-                return _ => new(false, false, " [Blocked: source ownership unavailable]");
-            }
-            return item =>
-            {
-                var source = claims.Resolve(item);
-                if (!source.AutomaticIntakeEligible && !source.ReselectableAfterTerminalOwners)
-                    return new(false, false, " [Blocked: source already claimed or unresolved]");
-                // A malformed prerequisite must block its dependent, not abort selection of independent work.
-                if (item.Dependencies.Any(dependency => dependency.TargetKind == BacklogDependencyTargetKind.Backlog &&
-                    byId.TryGetValue(dependency.PrerequisiteId, out var prerequisite) &&
-                    claims.Resolve(prerequisite) is { OwnerGoalId: not null, Coverage: null }))
-                    return new(false, false, " [Blocked: prerequisite ownership unavailable]");
-                return BacklogDependencyReadiness.Evaluate(item,
-                id => kernel.Goals.FirstOrDefault(goal => goal.Id.Value == id),
-                id => byId.GetValueOrDefault(id),
-                id =>
-                {
-                    try
-                    {
-                        var owner = dependencyClaims.ResolveClaim(kernel, id);
-                        return new(kernel.Goals.FirstOrDefault(goal => goal.Id.Value == owner?.OwnerGoalId));
-                    }
-                    catch (LegacySourceBacklogOwnerAmbiguousException) { return new(null, true); }
-                },
-                goal => LandingState(workspace, goal));
-            };
-        }, policy, new(workspace.ConductEventsLogPath),
+        CreateReadiness(workspace, forFiling: false), policy, new(workspace.ConductEventsLogPath),
         epicMembership.Read, utcNow,
         verifier: new BoardFillPremiseVerifier(
             () => ModelFunctionCatalogStore.Load(workspace.ModelFunctionCatalogPath),
@@ -80,7 +45,9 @@ internal sealed partial class ConductorBoardFillHost
         revise: CreateRevisionSeam(workspace),
         appendBacklogNote: appendBacklogNote ?? ((id, text) => new BacklogStore(workspace.BacklogStorePath)
             .AppendNoteAsync(id, text).GetAwaiter().GetResult()), changedFiles: changedFiles,
-        epicAttention: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), schedulingBacklog: schedulingBacklog)
+        epicAttention: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), schedulingBacklog: schedulingBacklog,
+        landedTestEvidence: (itemId, goals) => BoardFillLandedTestEvidenceReader.Read(itemId, goals,
+            workspace.ExecutionDirectory, workspace.IntegrationBranch))
         {
             BacklogSnapshotCache = snapshot
         };
@@ -131,15 +98,64 @@ internal sealed partial class ConductorBoardFillHost
         return new("draft", 0, markdown, draftRepository.ResolveMainHead(), refreshed);
     };
 
+    private static Func<AgentOrchestratorKernel, IReadOnlyList<BacklogItem>, Func<BacklogItem, BacklogReadiness>>
+        CreateReadiness(OrchestratorWorkspace workspace, bool forFiling) =>
+        (kernel, items) =>
+        {
+            var byId = items.DistinctBy(item => item.Id, StringComparer.Ordinal)
+                .ToDictionary(item => item.Id, StringComparer.Ordinal);
+            var dependencyClaims = new SourceBacklogClaimStore(workspace.SqliteStatePath);
+            EpicPlanGoalClaims claims;
+            try { claims = EpicPlanGoalClaimSnapshot.Read(workspace.SqliteStatePath, kernel.Goals.ToArray()); }
+            catch (Exception exception) when (!forFiling &&
+                (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException))
+            {
+                return _ => new(false, false, " [Blocked: source ownership unavailable]");
+            }
+            return item =>
+            {
+                var source = claims.Resolve(item);
+                if (!source.AutomaticIntakeEligible && !source.ReselectableAfterTerminalOwners)
+                    return new(false, false, " [Blocked: source already claimed or unresolved]");
+                // A malformed prerequisite must block its dependent, not abort selection of independent work.
+                if (item.Dependencies.Any(dependency => dependency.TargetKind == BacklogDependencyTargetKind.Backlog &&
+                    byId.TryGetValue(dependency.PrerequisiteId, out var prerequisite) &&
+                    claims.Resolve(prerequisite) is { OwnerGoalId: not null, Coverage: null }))
+                {
+                    if (forFiling) throw new InvalidOperationException("Prerequisite ownership unavailable.");
+                    return new(false, false, " [Blocked: prerequisite ownership unavailable]");
+                }
+                return BacklogDependencyReadiness.Evaluate(item,
+                id => kernel.Goals.FirstOrDefault(goal => goal.Id.Value == id),
+                id => byId.GetValueOrDefault(id),
+                id =>
+                {
+                    try
+                    {
+                        var owner = dependencyClaims.ResolveClaim(kernel, id);
+                        return new(kernel.Goals.FirstOrDefault(goal => goal.Id.Value == owner?.OwnerGoalId));
+                    }
+                    catch (LegacySourceBacklogOwnerAmbiguousException) { return new(null, true); }
+                },
+                goal => LandingState(workspace, goal));
+            };
+        };
+
     private static BoardFillFilingSeams CreateFilingSeams(OrchestratorWorkspace workspace,
         Func<string, string, IReadOnlyList<string>?> changedFiles)
     {
         var intake = new BoardFillCliGoalIntake(workspace);
+        var readiness = CreateReadiness(workspace, forFiling: true);
         return new(intake, intake.ReadBoard, () =>
         {
             var result = GitCli.Run(workspace.ExecutionDirectory, "rev-parse", "--verify", $"{workspace.IntegrationBranch}^{{commit}}");
             return result.Succeeded ? result.Output.Trim() : null;
-        }, changedFiles);
+        }, changedFiles, items =>
+        {
+            var kernel = SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
+                .LoadAsync().GetAwaiter().GetResult();
+            return readiness(kernel, items);
+        });
     }
 
     private static Func<string, string, IReadOnlyList<string>?> CreateChangedFilesSeam(OrchestratorWorkspace workspace)

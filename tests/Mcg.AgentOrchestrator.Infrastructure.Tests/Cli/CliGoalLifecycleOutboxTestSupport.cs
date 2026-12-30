@@ -127,6 +127,7 @@ public abstract class CliGoalLifecycleOutboxTestSupport : CliGoalParkTestSupport
                     Status = snapshot.Id == seed.GoalId.Value ? status ?? PriorStatus(command) : GoalStatus.Active
                 });
             await repository.SaveAsync(kernel);
+            File.Delete(seed.EventPath);
             return seed;
         }
 

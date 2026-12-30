@@ -98,9 +98,12 @@ public sealed class PromotionFactBackfillPlannerTests
         await f.Save();
         f.Land(goal);
         var path = Path.Combine(f.Workspace.GoalLifecycleEventsDirectory, goal.Id.Value + ".jsonl");
-        var node = JsonNode.Parse(File.ReadAllText(path))!;
-        node[field] = value;
-        File.WriteAllText(path, node.ToJsonString() + "\n");
+        var lines = File.ReadAllLines(path);
+        var landing = lines.Select((line, index) => (Index: index, Node: JsonNode.Parse(line)!))
+            .Single(entry => entry.Node["eventType"]?.GetValue<string>() == "GoalLanded");
+        landing.Node[field] = value;
+        lines[landing.Index] = landing.Node.ToJsonString();
+        File.WriteAllLines(path, lines);
         var plan = f.Plan();
         Assert.Empty(plan.PlannedGoals);
         Assert.Equal(reason, Assert.Single(plan.UnknownGoals).Reason);
