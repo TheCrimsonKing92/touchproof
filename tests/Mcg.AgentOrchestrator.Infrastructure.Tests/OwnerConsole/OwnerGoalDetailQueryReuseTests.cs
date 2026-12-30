@@ -40,6 +40,30 @@ public sealed class OwnerGoalDetailQueryReuseTests : IDisposable, IOrchestratorS
     private Task<OwnerGoalChangeSummary?> Load(int index = 0) => _query.LoadSummaryAsync(Ids[index], Token);
 
     [Fact]
+    public async Task ChangedGoalSummaryUsesSummaryScopedReadNotFullLoad()
+    {
+        var path = Path.Combine(_root, "state.db");
+        StateDbMigrations.EnsureUpToDate(path);
+        var id = new GoalId(Ids[0]);
+        var kernel = new AgentOrchestratorKernel();
+        kernel.CreateGoal(id, "Selection");
+        await new SqliteOrchestratorStateRepository(path).SaveAsync(kernel, Token);
+        var reads = new List<GoalSnapshotReadObservation>();
+        var state = SqliteOrchestratorStateRepository.OpenReadOnly(path, reads.Add);
+        var query = new OwnerGoalDetailQuery(state, new Tail(), repositoryDirectory: _root, integrationBranch: "main");
+
+        var first = await query.LoadSummaryAsync(id.Value, Token);
+        Assert.Equal(id.Value, first?.GoalId);
+        Assert.Same(first, await query.LoadSummaryAsync(id.Value, Token));
+        Write(GoalWorktrees.BranchName(id), 'c');
+        Assert.Equal(id.Value, (await query.LoadSummaryAsync(id.Value, Token))?.GoalId);
+
+        Assert.Equal(new[] { id.Value, id.Value }, reads
+            .Where(read => read.Operation == "summary-task-history-hydrate").Select(read => read.GoalId));
+        Assert.DoesNotContain(reads, read => read.Operation is "task-history-hydrate" or "engineering-practices");
+    }
+
+    [Fact]
     public async Task AllThreeIdentityMembersInvalidateExactlyOnce()
     {
         for (var i = 0; i < 20; i++) Assert.Equal(Ids[0], (await Load())?.GoalId);

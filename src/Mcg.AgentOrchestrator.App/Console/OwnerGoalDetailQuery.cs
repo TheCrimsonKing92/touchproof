@@ -116,7 +116,7 @@ internal sealed class OwnerGoalDetailQuery(IOrchestratorStateQueries state, IGoa
 
     private async Task<OwnerGoalChangeSummary?> ReadSummaryAsync(string goalId, CancellationToken token, OwnerGoalSummaryReads? reads = null)
     {
-        var selected = await state.LoadGoalsAsync([new GoalId(goalId)], token);
+        var selected = await state.LoadSummaryGoalsAsync([new GoalId(goalId)], token);
         var goal = selected.Goals.SingleOrDefault(item => item.Id.Value == goalId);
         return goal is null ? null : await _summary.LoadAsync(goal, token, reads);
     }

@@ -36,6 +36,11 @@ public interface IOrchestratorStateQueries : IProviderConnectionEvidenceQueries
         IReadOnlyCollection<GoalId> goalIds,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Selected-goal preview with task histories. Timeline and practices may be omitted.</summary>
+    Task<AgentOrchestratorKernel> LoadSummaryGoalsAsync(
+        IReadOnlyCollection<GoalId> goalIds,
+        CancellationToken cancellationToken = default) => LoadGoalsAsync(goalIds, cancellationToken);
+
     Task<AgentOrchestratorKernel> LoadAttentionShowGoalsAsync(
         IReadOnlyCollection<GoalId> goalIds,
         CancellationToken cancellationToken = default) => LoadGoalsAsync(goalIds, cancellationToken);

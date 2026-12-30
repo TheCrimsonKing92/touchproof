@@ -664,6 +664,25 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         IReadOnlyCollection<GoalId> goalIds,
         CancellationToken cancellationToken = default) => LoadSelectedGoalsAsync(goalIds, includePractices: true, cancellationToken);
 
+    public Task<AgentOrchestratorKernel> LoadSummaryGoalsAsync(IReadOnlyCollection<GoalId> goalIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(goalIds);
+        foreach (var id in goalIds)
+            _readObserver?.Invoke(new("requested", id.Value));
+        return WithBusyRetryAsync(async () =>
+        {
+            await using var connection = OpenConnection();
+            var reader = new SelectedGoalSummaryReader(TaskHistoryStore, _readObserver);
+            var goals = await ReadGoalSnapshotsAsync(connection, goalIds, cancellationToken, _readObserver, reader.HydrateAsync);
+            if (reader.RequiresFullLoad)
+                return await LoadFromConnectionAsync(connection, goalIds, cancellationToken, _readObserver);
+
+            return await LoadFromConnectionAsync(connection, goalIds, cancellationToken, _readObserver,
+                includePractices: false, preloadedGoals: goals.Values.ToArray());
+        }, cancellationToken);
+    }
+
     public Task<AgentOrchestratorKernel> LoadStatusGoalsAsync(IReadOnlyCollection<GoalId> goalIds,
         CancellationToken cancellationToken = default) => LoadSelectedGoalsAsync(goalIds, includePractices: false, cancellationToken);
 

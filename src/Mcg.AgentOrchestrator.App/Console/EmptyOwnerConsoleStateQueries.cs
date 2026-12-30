@@ -34,6 +34,9 @@ internal sealed class EmptyOwnerConsoleStateQueries(string? path = null) : IOrch
     public Task<AgentOrchestratorKernel> LoadGoalsAsync(IReadOnlyCollection<GoalId> ids, CancellationToken cancellationToken = default) =>
         Current?.LoadGoalsAsync(ids, cancellationToken) ?? Task.FromResult(new AgentOrchestratorKernel());
 
+    public Task<AgentOrchestratorKernel> LoadSummaryGoalsAsync(IReadOnlyCollection<GoalId> ids, CancellationToken cancellationToken = default) =>
+        Current?.LoadSummaryGoalsAsync(ids, cancellationToken) ?? Task.FromResult(new AgentOrchestratorKernel());
+
     public Task<IReadOnlyDictionary<string, IReadOnlyList<ProviderConnectionObservation>>> ReadProviderConnectionEvidenceAsync(
         IReadOnlyList<string> profileIds, CancellationToken cancellationToken = default) =>
         Current?.ReadProviderConnectionEvidenceAsync(profileIds, cancellationToken) ??
