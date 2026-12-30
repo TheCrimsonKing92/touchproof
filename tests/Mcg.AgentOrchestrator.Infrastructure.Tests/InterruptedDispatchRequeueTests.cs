@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
@@ -327,7 +328,11 @@ public sealed class InterruptedDispatchRequeueTests
             var kernel = new AgentOrchestratorKernel();
             var goal = kernel.CreateGoal("event surface", [new TaskSpec(TaskId.New(), "task", AgentRole.Developer)]);
             var task = goal.Tasks.Single();
-            var writer = new GoalLifecycleEventWriter(root);
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
+            var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
+            File.Delete(writer.EventFilePath(goal.Id));
             kernel.SetEventWriter(writer);
 
             Assert.True(kernel.RecordTaskRequeueSkipped(
@@ -338,6 +343,7 @@ public sealed class InterruptedDispatchRequeueTests
                 nameof(WorkTaskStatus.Cancelled),
                 "terminal-state"));
 
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
             using var document = JsonDocument.Parse(File.ReadLines(writer.EventFilePath(goal.Id)).Single());
             var evt = document.RootElement;
             Assert.Equal("TaskRequeueSkipped", evt.GetProperty("eventType").GetString());
