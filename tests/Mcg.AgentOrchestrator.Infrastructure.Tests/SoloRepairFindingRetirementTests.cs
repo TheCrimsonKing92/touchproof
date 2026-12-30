@@ -477,6 +477,84 @@ public sealed class SoloRepairFindingRetirementTests
         Assert.Equal("first", Assert.Single(reopened.ReadRetiredFindings(goal)).SupersedingAttempt);
     }
 
+    [Fact]
+    public void SameAttemptUnmovedPassesRetireTogetherInOnePass()
+    {
+        using var scenario = new Scenario { Scope = UntouchedScope };
+        var siblings = scenario.StartAttempt();
+        scenario.CompletePassingChecks();
+        var pass = Guid.NewGuid();
+        scenario.ObserveDue(pass);
+        Assert.Empty(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
+        scenario.Advance(pass: pass);
+
+        AssertAttemptRetired(scenario, siblings);
+    }
+
+    [Fact]
+    public void PendingSiblingHoldsSameAttemptRetirementWithoutEscalation()
+    {
+        using var scenario = new Scenario { Scope = UntouchedScope };
+        var siblings = scenario.StartAttempt();
+        scenario.CompletePassingChecksExcept(siblings[2].Identity);
+        var pass = Guid.NewGuid();
+        scenario.ObserveDue(pass);
+        var result = scenario.Advance(pass: pass);
+
+        var goal = scenario.Goal.Id.Value;
+        Assert.Empty(scenario.Store.ReadRetiredFindings(goal));
+        Assert.Equal(3, scenario.Store.ReadFindings(goal).Count);
+        Assert.NotEqual(SoloHoldReasons.RepairEvidenceRequired,
+            (result?.Outcome as ConductorAdvanceOutcome.Held)?.Decision?.DiscriminatingEvidence);
+        foreach (var sibling in siblings)
+            Assert.Equal(SoloRepairAttributionState.AttributionWaiting,
+                SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, sibling.AutomaticAttributionPair(goal)).State);
+
+        scenario.CompletePassingChecks();
+        scenario.Advance(pass: Guid.NewGuid());
+        AssertAttemptRetired(scenario, siblings);
+    }
+
+    [Fact]
+    public void AffectedSiblingEscalatesEverySameAttemptFinding()
+    {
+        using var scenario = new Scenario();
+        scenario.ReadLiveScope(true);
+        var siblings = scenario.StartAttempt("Sample.Tests.OtherTests.Fails");
+        var eligibility = new SoloRepairFindingRecheckEligibility(scenario.Scope);
+        Assert.Equal(siblings[2], Assert.Single(siblings.Where(eligibility.IsAffected)));
+        scenario.CompletePassingChecks();
+        var result = Assert.IsType<ConductorAdvanceResult>(scenario.Advance(pass: Guid.NewGuid()));
+
+        AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        var goal = scenario.Goal.Id.Value;
+        Assert.Empty(scenario.Store.ReadRetiredFindings(goal));
+        foreach (var sibling in siblings)
+        {
+            var pair = sibling.AutomaticAttributionPair(goal);
+            Assert.Equal(SoloRepairAttributionState.AttributionEscalated,
+                SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, pair).State);
+            Assert.Contains($"[{pair.FindingKey}]", hold.Reason);
+        }
+    }
+
+    private static void AssertAttemptRetired(Scenario scenario, SoloRepairFinding[] siblings)
+    {
+        var goal = scenario.Goal.Id.Value;
+        var (active, retired) = scenario.Store.ReadRepairCandidates(goal);
+        Assert.Empty(active);
+        Assert.Equal(3, retired.Count);
+        foreach (var sibling in siblings)
+        {
+            var request = Assert.Single(scenario.Launches, item => item.Finding.Identity == sibling.Identity);
+            var retirement = Assert.Single(retired, item => item.Finding.Key == sibling.Key);
+            Assert.Equal(request.Key, retirement.SupersedingAttempt);
+            Assert.Equal(SoloRepairAttributionState.AttributionAccepted,
+                SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, sibling.AutomaticAttributionPair(goal)).State);
+        }
+    }
+
     private const string TestPath = "tests/Sample.Tests/SoloTests.cs";
     private static SoloRepairRecheckScope UntouchedScope => new(true, ["src/Sample.cs"],
         ReverseDependencyTestSelection.Resolved([]), new Dictionary<string, IReadOnlyList<string>>
@@ -507,7 +585,10 @@ public sealed class SoloRepairFindingRetirementTests
                 new DotnetBuildStorageRoot(Path.Combine(_workspace.OrchestratorDirectory, "build")), (path, _) =>
                 {
                     var attempt = Assert.IsType<SoloRepairCheckAttempt>(JsonSerializer.Deserialize<SoloRepairCheckAttempt>(File.ReadAllText(path)));
-                    Launches.Add(attempt.Request);
+                    if (attempt.Batch is { } batch)
+                        Launches.AddRange(batch.Members.Select(member => member.Request));
+                    else
+                        Launches.Add(attempt.Request);
                     return new SpawnProcessIdentity(1, DateTimeOffset.UnixEpoch, "test-child");
                 }, _ => SpawnTrackedProcessStatus.LiveMatch);
             IGoalAcceptanceVerifier verifier = inlinePass
@@ -575,11 +656,27 @@ public sealed class SoloRepairFindingRetirementTests
 
         public void ObserveDue(Guid pass) => _coordinator.ObserveDue(pass);
 
-        public void CompletePassingChecks(string delivery = "recorded")
+        public SoloRepairFinding[] StartAttempt(string thirdIdentity = SoloAttributedFailureRouteFixture.Unknown)
+        {
+            var first = Finding(Candidate, "current");
+            SoloRepairFinding Sibling(string identity) => first with
+            {
+                Identity = identity, Request = $"Sample.Tests FullyQualifiedName~{identity}"
+            };
+            SoloRepairFinding[] siblings = [first, Sibling(SoloAttributedFailureRouteFixture.Long), Sibling(thirdIdentity)];
+            Retain(siblings);
+            Advance(pass: Guid.NewGuid());
+            Assert.Equal(3, Launches.Count);
+            return siblings;
+        }
+
+        public void CompletePassingChecks(string delivery = "recorded") => CompletePassingChecksExcept(null, delivery);
+
+        public void CompletePassingChecksExcept(string? except, string delivery = "recorded")
         {
             foreach (var request in Launches)
             {
-                if (Store.ReadCheck(request.Key) is not null) continue;
+                if (request.Finding.Identity == except || Store.ReadCheck(request.Key) is not null) continue;
                 var root = Directory.CreateDirectory(Store.ResultDirectory(request.Key)).FullName;
                 var trxPath = Path.Combine(root, "candidate.trx");
                 SoloAttributedFailureRouteFixture.WriteTrx(trxPath, passed: true, request.Finding.Identity);
