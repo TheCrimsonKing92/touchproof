@@ -20,10 +20,16 @@ internal static class IntegrationMergeChangedPaths
             if (!integrationFound)
                 return null;
 
-            var diff = runGit(worktree, ["diff", "--name-only", "-z", originalHead, "HEAD"]);
-            if (!diff.Succeeded || diff.DrainTimedOut)
-                return null;
-            return diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            var (paths, diff, _) = CommitPairChangedPathsReader.ReadOrLaunch(
+                worktree, originalHead, "HEAD", CommitPairRenameHandling.NoRenames, CommitPairListingFormat.Nul,
+                () => runGit(worktree, ["diff", "--name-only", "-z", "--no-renames", originalHead, "HEAD"]));
+            if (paths is null)
+            {
+                if (diff is not { Succeeded: true, DrainTimedOut: false } result)
+                    return null;
+                paths = result.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            }
+            return paths
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Order(StringComparer.OrdinalIgnoreCase)
                 .ToArray();

@@ -16,8 +16,8 @@ public sealed class IntegrationMergeChangedPathsTests
         ResolveAndCommit(git, dispatchedAt);
         AssertOnlyMergeAfter(git.Worktree, dispatchedAt);
 
-        var expected = Git(git.Worktree, "diff", "--name-only", git.OriginalHead, "HEAD")
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var expected = Git(git.Worktree, "diff", "--name-only", "-z", "--no-renames", git.OriginalHead, "HEAD")
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries);
         Assert.Contains(WidgetPath, expected);
         Assert.Equal(expected, Read(git.Worktree));
         var inspection = new DispatchWorktreeCommitter().InspectGoalWorktree(git.Worktree, fixture.Goal.Id, dispatchedAt);
@@ -140,6 +140,20 @@ public sealed class IntegrationMergeChangedPathsTests
         Assert.Equal(new[] { "src/After.cs", WidgetPath }, Read(git.Worktree));
     }
 
+    [Fact]
+    public void Read_RenameInsideRecordedMerge_ReportsOldAndNewPaths()
+    {
+        using var fixture = new Fixture();
+        fixture.Admit();
+        var git = fixture.GitFixture;
+        Git(git.Worktree, "checkout", "--ours", "--", WidgetPath);
+        Git(git.Worktree, "add", "--", WidgetPath);
+        Git(git.Worktree, "mv", WidgetPath, "src/Moved.cs");
+        DatedGit(git.Worktree, DateTimeOffset.UtcNow.AddMinutes(1), "commit", "-m", "Resolve integration");
+
+        Assert.Equal(new[] { "src/Moved.cs", WidgetPath }, Read(git.Worktree));
+    }
+
     [Theory]
     [InlineData("malformed")]
     [InlineData("empty-head")]
@@ -152,6 +166,9 @@ public sealed class IntegrationMergeChangedPathsTests
         using var fixture = new Fixture();
         fixture.Admit();
         var git = fixture.GitFixture;
+        // A gitlink forces the reader to decline so the injected diff failure is exercised.
+        if (failure == "diff-failure")
+            Git(git.Worktree, "update-index", "--add", "--cacheinfo", $"160000,{git.OriginalHead},vendor/sub");
         ResolveAndCommit(git, DateTimeOffset.UtcNow.AddMinutes(1));
         var marker = ConductorConflictIntegrationValidateTests.MarkerPath(git.Worktree);
         if (failure == "malformed") File.WriteAllText(marker, "{");
