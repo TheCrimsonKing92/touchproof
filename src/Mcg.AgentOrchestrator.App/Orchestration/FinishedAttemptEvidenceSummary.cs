@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Xml;
 using System.Xml.Linq;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -233,7 +234,7 @@ internal static class FinishedAttemptEvidenceSummary
 
         var failures = document.Descendants()
             .Where(element => element.Name.LocalName == "UnitTestResult" &&
-                string.Equals(element.Attribute("outcome")?.Value, "Failed", StringComparison.OrdinalIgnoreCase))
+                TrxOutcomeClassifier.IsFatal(element.Attribute("outcome")?.Value))
             .Select(result =>
             {
                 var error = result.Descendants().FirstOrDefault(element => element.Name.LocalName == "ErrorInfo");
@@ -244,7 +245,7 @@ internal static class FinishedAttemptEvidenceSummary
                 return new Failure(result.Attribute("testName")?.Value, message, frame);
             }).ToArray();
         var fatal = AcceptanceTrxFailureReader.Read(document, path).Failures
-            .Where(failure => AcceptanceTrxOutcomeTaxonomy.IsFatal(failure.Outcome))
+            .Where(failure => TrxOutcomeClassifier.IsFatal(failure.Outcome))
             .Select(failure => failure.TestName).ToArray();
         var (durations, complete) = ImpactReplayTrxDurations.ReadDocument(document, [], out var skippedOnlyClasses);
         var secondsByClass = durations.Where(result => result.ClassName is not null && result.Seconds is not null)

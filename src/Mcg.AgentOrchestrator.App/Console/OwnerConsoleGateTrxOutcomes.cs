@@ -1,5 +1,6 @@
 using System.Xml;
 using System.Xml.Linq;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
@@ -33,18 +34,21 @@ internal sealed record OwnerConsoleGateTrxOutcomes(bool Available,
             var passed = 0;
             foreach (var result in results)
             {
-                switch (((string?)result.Attribute("outcome"))?.Trim().ToUpperInvariant())
+                var outcome = result.Attribute("outcome")?.Value;
+                if (TrxOutcomeClassifier.IsFatal(outcome))
                 {
-                    case "FAILED": case "ERROR": case "TIMEOUT":
-                        definitionsByTestId.TryGetValue((string?)result.Attribute("testId") ?? "", out var definition);
-                        failures.Add(AcceptanceTrxTestIdentityResolver.Resolve(result, definition) ?? "");
-                        break;
-                    case "NOTEXECUTED": case "SKIPPED": skipped++; break;
-                    case "PASSED":
-                        passed++;
-                        definitionsByTestId.TryGetValue((string?)result.Attribute("testId") ?? "", out var passedDefinition);
-                        passes.Add(AcceptanceTrxTestIdentityResolver.Resolve(result, passedDefinition) ?? "");
-                        break;
+                    definitionsByTestId.TryGetValue((string?)result.Attribute("testId") ?? "", out var definition);
+                    failures.Add(AcceptanceTrxTestIdentityResolver.Resolve(result, definition) ?? "");
+                }
+                else if (TrxOutcomeClassifier.IsPassed(outcome))
+                {
+                    passed++;
+                    definitionsByTestId.TryGetValue((string?)result.Attribute("testId") ?? "", out var passedDefinition);
+                    passes.Add(AcceptanceTrxTestIdentityResolver.Resolve(result, passedDefinition) ?? "");
+                }
+                else if (outcome?.Trim().ToUpperInvariant() is "NOTEXECUTED" or "SKIPPED")
+                {
+                    skipped++;
                 }
             }
             return new(true, failures, skipped, passed, results.Length) { PassedTestNames = passes };

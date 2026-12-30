@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -87,12 +88,11 @@ internal sealed class TrxTestResultSource : ITestResultSource
     private static TestResultStatus Status(string? outcome)
     {
         outcome = outcome?.Trim();
-        if (string.Equals(outcome, "Passed", StringComparison.OrdinalIgnoreCase)) return TestResultStatus.Passed;
+        if (TrxOutcomeClassifier.IsPassed(outcome)) return TestResultStatus.Passed;
         if (AcceptanceTrxOutcomeTaxonomy.IsFatal(outcome))
             return string.Equals(outcome, "Failed", StringComparison.OrdinalIgnoreCase)
                 ? TestResultStatus.Failed : TestResultStatus.Error;
-        return string.Equals(outcome, "NotExecuted", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(outcome, "Inconclusive", StringComparison.OrdinalIgnoreCase)
+        return TrxOutcomeClassifier.IsSkipped(outcome)
             ? TestResultStatus.Skipped : TestResultStatus.Error;
     }
 

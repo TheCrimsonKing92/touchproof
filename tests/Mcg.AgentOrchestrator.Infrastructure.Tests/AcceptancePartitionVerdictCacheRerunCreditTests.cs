@@ -154,9 +154,9 @@ public sealed class AcceptancePartitionVerdictCacheRerunCreditTests : IDisposabl
     [Theory]
     [InlineData("Failed", true)]
     [InlineData("Timeout", true)]
-    [InlineData("Error", false)]
-    [InlineData("Aborted", false)]
-    [InlineData("NotRunnable", false)]
+    [InlineData("Error", true)]
+    [InlineData("Aborted", true)]
+    [InlineData("NotRunnable", true)]
     public async Task TrxRecoveryIsLimitedToFailedAndTimeout(string outcome, bool credited)
     {
         var path = WriteCandidate("first.trx", $"""

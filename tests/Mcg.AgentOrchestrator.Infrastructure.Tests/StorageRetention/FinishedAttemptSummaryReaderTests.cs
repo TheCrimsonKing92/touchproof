@@ -245,6 +245,7 @@ public sealed class FinishedAttemptSummaryReaderTests
             var entry = pair.Value!.AsObject();
             entry.Remove("fatalTestIdentities");
             entry.Remove("skippedOnlyClasses");
+            entry["failures"] = new JsonArray();
         }
         File.WriteAllText(path, summary.ToJsonString());
         AssertLegacy(attempt.GoalDirectory, AttemptId);

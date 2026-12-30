@@ -124,8 +124,7 @@ internal static class AcceptanceProbeRerunCredit
                     .GroupBy(element => element.Attribute("id")!.Value, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
                 foreach (var result in document.Descendants().Where(element => element.Name.LocalName == "UnitTestResult" &&
-                    (string.Equals(element.Attribute("outcome")?.Value, "Failed", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(element.Attribute("outcome")?.Value, "Timeout", StringComparison.OrdinalIgnoreCase))))
+                    TrxOutcomeClassifier.IsFatal(element.Attribute("outcome")?.Value)))
                 {
                     definitions.TryGetValue(result.Attribute("testId")?.Value ?? string.Empty, out var definition);
                     identities.Add(AcceptanceTrxTestIdentityResolver.Resolve(result, definition) ??

@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -14,8 +15,7 @@ internal static class AcceptanceTrxOutcomeTaxonomy
     ];
 
     internal static bool IsFatal(string? outcome) =>
-        !string.IsNullOrWhiteSpace(outcome) &&
-        FatalOutcomes.Any(fatal => fatal.Outcome.Equals(outcome.Trim(), StringComparison.OrdinalIgnoreCase));
+        TrxOutcomeClassifier.IsFatal(outcome);
 
     internal static bool HasFatalCounter(Func<string, int?> readCounter) =>
         FatalOutcomes.Any(fatal => (readCounter(fatal.Counter) ?? 0) != 0);
