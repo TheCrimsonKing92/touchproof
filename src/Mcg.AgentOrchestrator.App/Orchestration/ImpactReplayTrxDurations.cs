@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -46,8 +47,7 @@ internal static class ImpactReplayTrxDurations
             var className = method?.Attribute("className")?.Value;
             className = className is null ? ImpactReplayTrxEvidence.ResolveClass(result.Attribute("testName")?.Value, classes)
                 : AcceptanceTrxTestIdentityResolver.NormalizeSelector(className);
-            if (string.Equals(outcome, "NotExecuted", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(outcome, "Skipped", StringComparison.OrdinalIgnoreCase))
+            if (TrxOutcomeClassifier.IsNotRun(outcome))
             {
                 if (className is not null) skipped.Add(className);
                 continue;

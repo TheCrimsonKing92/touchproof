@@ -15,6 +15,13 @@ internal static class TrxOutcomeClassifier
     internal static bool IsPassed(string? outcome) =>
         string.Equals(outcome?.Trim(), "Passed", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool IsNotRun(string? outcome)
+    {
+        var value = outcome?.Trim();
+        return string.Equals(value, "NotExecuted", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "Skipped", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static bool IsSkipped(string? outcome)
     {
         var value = outcome?.Trim();
