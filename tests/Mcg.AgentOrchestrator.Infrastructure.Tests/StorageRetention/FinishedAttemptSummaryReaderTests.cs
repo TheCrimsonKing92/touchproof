@@ -177,9 +177,9 @@ public sealed class FinishedAttemptSummaryReaderTests
     }
 
     [Theory]
-    [InlineData("NotExecuted", 0)]
-    [InlineData("Passed", null)]
-    public void GateStatsCountsUnavailableSummaryDurationsAsSkipped(string outcome, int? seconds)
+    [InlineData("NotExecuted", 0, 0)]
+    [InlineData("Passed", null, 1)]
+    public void GateStatsCountsUnavailableSummaryDurationsAsSkipped(string outcome, int? seconds, int expectedSkipped)
     {
         using var fixture = new RetentionReclaimFixture();
         var attempt = WriteAttempt(fixture);
@@ -188,7 +188,7 @@ public sealed class FinishedAttemptSummaryReaderTests
         RemoveTrx(attempt);
 
         var stats = Assert.Single(GateStatsReader.ReadGateAttempts(fixture.OrchestratorDirectory, null, DefaultLast, out var skipped));
-        Assert.Equal(1, skipped);
+        Assert.Equal(expectedSkipped, skipped);
         Assert.Equal(3, stats.Classes[TestClass]);
     }
 
@@ -216,19 +216,142 @@ public sealed class FinishedAttemptSummaryReaderTests
         Assert.Equal(before.LaneOutcomes.Select(lane => (lane.Lane, lane.Outcome)),
             after.LaneOutcomes.Select(lane => (lane.Lane, lane.Outcome)));
         Assert.Empty(after.UnresolvedFailures);
-        if (outcome == "Failed")
+        Assert.Equal(before.Failures.ToArray(), after.Failures.ToArray());
+        Assert.Equal(before.FailingIdentities[(TestClass, Fast)].ToArray(), after.FailingIdentities[(TestClass, Fast)].ToArray());
+        Assert.Empty(after.Warnings);
+    }
+
+    [Fact]
+    public void LegacySummariesKeepCounterWarningsAndTotals()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var census = CopyLiveFixture(fixture);
+        var saved = Assert.Single(census.Attempts, item => item.Decision == "summary");
+        AssertLegacy(Path.Combine(fixture.AttemptRoot(), census.GoalId), saved.Id);
+        var lane = Assert.Single(GateStatsReader.ReadGateAttempts(fixture.OrchestratorDirectory, saved.Lane, DefaultLast, out _));
+        Assert.Equal(saved.Seconds, lane.Classes.Values.Sum(), precision: 6);
+
+        using var synthetic = new RetentionReclaimFixture();
+        var attempt = WriteAttempt(synthetic);
+        var failingTrx = Path.Combine(attempt.GoalDirectory, attempt.TestResultPaths[0]);
+        WriteTrx(failingTrx, "Timeout", 2);
+        WriteTrx(Path.Combine(attempt.GoalDirectory, attempt.TestResultPaths[1]), "NotExecuted", 0);
+        Reduce(attempt);
+        RemoveTrx(attempt);
+        var path = SummaryPath(attempt.GoalDirectory, AttemptId);
+        var summary = JsonNode.Parse(File.ReadAllText(path))!;
+        foreach (var pair in summary["trx"]!.AsObject())
         {
-            Assert.Equal(before.Failures.ToArray(), after.Failures.ToArray());
-            Assert.Equal(before.FailingIdentities[(TestClass, Fast)].ToArray(), after.FailingIdentities[(TestClass, Fast)].ToArray());
-            Assert.Empty(after.Warnings);
+            var entry = pair.Value!.AsObject();
+            entry.Remove("fatalTestIdentities");
+            entry.Remove("skippedOnlyClasses");
         }
-        else
+        File.WriteAllText(path, summary.ToJsonString());
+        AssertLegacy(attempt.GoalDirectory, AttemptId);
+        var replay = ImpactReplayTrxEvidence.Read(attempt, [new(Fast, "")], [Check], []);
+        Assert.Equal("Failed", Assert.Single(replay.LaneOutcomes).Outcome);
+        Assert.Empty(replay.Failures);
+        Assert.Empty(replay.FailingIdentities);
+        Assert.Equal($"Finished-attempt summary reports a fatal outcome without test identities: {failingTrx}",
+            Assert.Single(replay.Warnings));
+        var stats = Assert.Single(GateStatsReader.ReadGateAttempts(synthetic.OrchestratorDirectory, null, DefaultLast, out var skipped));
+        Assert.Equal(1, skipped);
+        Assert.Equal(2, Assert.Single(stats.Classes).Value);
+
+        static void AssertLegacy(string directory, string id)
         {
-            Assert.Empty(after.Failures);
-            Assert.Empty(after.FailingIdentities);
-            Assert.Equal($"Finished-attempt summary reports a fatal outcome without test identities: {failingTrx}",
-                Assert.Single(after.Warnings));
+            var view = Assert.IsType<FinishedAttemptSummaryReader.AttemptView>(FinishedAttemptSummaryReader.TryRead(directory, id));
+            Assert.All(view.Trx.Values, entry =>
+            {
+                Assert.Null(entry.FatalTestIdentities);
+                Assert.Null(entry.SkippedOnlyClasses);
+            });
         }
+    }
+
+    [Theory]
+    [InlineData("Failed")]
+    [InlineData("Error")]
+    [InlineData("Timeout")]
+    [InlineData("Aborted")]
+    [InlineData("NotRunnable")]
+    public void FatalReplaySurvivesReclamation(string outcome)
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var attempt = WriteAttempt(fixture);
+        WriteTrx(Path.Combine(attempt.GoalDirectory, attempt.TestResultPaths[0]), outcome, 2);
+        AcceptanceTestLane[] lanes = [new(Fast, ""), new(Slow, "")];
+        AcceptanceTestClassDescriptor[] classes = [new(TestClass, null)];
+        var before = ImpactReplayTrxEvidence.Read(attempt, lanes, [Check], classes);
+        Assert.Equal("Failed", before.LaneOutcomes[0].Outcome);
+        Assert.Equal(TestClass, Assert.Single(before.Failures).ClassName);
+        Assert.Single(before.FailingIdentities[(TestClass, Fast)]);
+
+        Reduce(attempt);
+        RemoveTrx(attempt);
+        var after = ImpactReplayTrxEvidence.Read(attempt, lanes, [Check], classes);
+        Assert.Equal(before.LaneOutcomes.Select(l => (l.Lane, l.Outcome)), after.LaneOutcomes.Select(l => (l.Lane, l.Outcome)));
+        Assert.Equal(before.Failures.ToArray(), after.Failures.ToArray());
+        Assert.Equal(before.FailingIdentities.Keys.ToArray(), after.FailingIdentities.Keys.ToArray());
+        Assert.Equal(before.FailingIdentities[(TestClass, Fast)].ToArray(), after.FailingIdentities[(TestClass, Fast)].ToArray());
+        Assert.Equal(before.UnresolvedFailures.ToArray(), after.UnresolvedFailures.ToArray());
+        Assert.Equal(before.Warnings.ToArray(), after.Warnings.ToArray());
+    }
+
+    [Fact]
+    public void SkippedOnlyClassDoesNotHideMissingExecutedDuration()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var attempt = WriteAttempt(fixture);
+        File.WriteAllText(Path.Combine(attempt.GoalDirectory, attempt.TestResultPaths[0]), """
+            <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+              <Results>
+                <UnitTestResult testName="Example.Executed.Pass" outcome="Passed" />
+                <UnitTestResult testName="Example.Other.Skip" outcome="NotExecuted" duration="00:00:00" />
+              </Results>
+              <ResultSummary><Counters total="2" executed="1" passed="1" notExecuted="1" /></ResultSummary>
+            </TestRun>
+            """);
+        GateStatsReader.ReadGateAttempts(fixture.OrchestratorDirectory, null, DefaultLast, out var before);
+        Assert.Equal(1, before);
+
+        Reduce(attempt);
+        RemoveTrx(attempt);
+        var attemptStats = Assert.Single(GateStatsReader.ReadGateAttempts(
+            fixture.OrchestratorDirectory, null, DefaultLast, out var after));
+        Assert.Equal(1, after);
+        Assert.Equal(0, attemptStats.Classes["Example.Other"]);
+    }
+
+    [Theory]
+    [InlineData("Skipped")]
+    [InlineData("NotExecuted")]
+    public void SkippedOnlyClassSurvivesReclamation(string outcome)
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var attempt = WriteAttempt(fixture);
+        const string skippedClass = "Example.SkippedTests";
+        WriteTrx(Path.Combine(attempt.GoalDirectory, attempt.TestResultPaths[0]), outcome, 0, skippedClass);
+        var before = Assert.Single(GateStatsReader.ReadGateAttempts(fixture.OrchestratorDirectory, null, DefaultLast, out var priorSkipped));
+        Assert.Equal(0, priorSkipped);
+        Assert.Equal(0, before.Classes[skippedClass]);
+        Assert.Equal(3, before.Classes[TestClass]);
+
+        Reduce(attempt);
+        RemoveTrx(attempt);
+        var view = Assert.IsType<FinishedAttemptSummaryReader.AttemptView>(
+            FinishedAttemptSummaryReader.TryRead(attempt.GoalDirectory, AttemptId));
+        Assert.All(view.Trx.Values, entry =>
+        {
+            Assert.NotNull(entry.FatalTestIdentities);
+            Assert.Empty(entry.FatalTestIdentities);
+        });
+        var slow = view.Trx[attempt.TestResultPaths[1]];
+        Assert.NotNull(slow.SkippedOnlyClasses);
+        Assert.Empty(slow.SkippedOnlyClasses);
+        var after = Assert.Single(GateStatsReader.ReadGateAttempts(fixture.OrchestratorDirectory, null, DefaultLast, out var skipped));
+        Assert.Equal(priorSkipped, skipped);
+        Assert.Equal(before.Classes.OrderBy(pair => pair.Key), after.Classes.OrderBy(pair => pair.Key));
     }
 
     [Theory]
@@ -508,7 +631,7 @@ public sealed class FinishedAttemptSummaryReaderTests
 
     private static void WriteTrx(string path, string outcome, int? seconds, string className = TestClass)
     {
-        var executed = outcome == "NotExecuted" ? 0 : 1;
+        var executed = outcome is "NotExecuted" or "Skipped" ? 0 : 1;
         var passed = outcome == "Passed" ? 1 : 0;
         var failed = outcome == "Failed" ? 1 : 0;
         var timeout = outcome == "Timeout" ? 1 : 0;

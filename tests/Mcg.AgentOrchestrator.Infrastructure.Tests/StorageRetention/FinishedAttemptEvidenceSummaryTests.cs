@@ -10,6 +10,35 @@ public sealed class FinishedAttemptEvidenceSummaryTests
     private static readonly string FailureMessage = new string('x', 5000) + " end of failure";
 
     [Xunit.Fact]
+    public void WriterRecordsFatalIdentitiesAndSkippedOnlyClasses()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var attempt = WriteAttempt(fixture, "final", 1, 5);
+        WriteAged(attempt.Trx, """
+            <TestRun>
+              <Results>
+                <UnitTestResult testId="a" testName="Fails" outcome="Failed" />
+                <UnitTestResult testName="Example.Fatal.Slow" outcome="Timeout" />
+                <UnitTestResult testName="Example.Fatal.Throws" outcome="Error" />
+                <UnitTestResult testName="Example.Fatal.Skip" outcome="Skipped" />
+                <UnitTestResult testName="Example.Only.Skip" outcome="NotExecuted" />
+                <UnitTestResult testName="Example.Mixed.Skip" outcome="Skipped" />
+                <UnitTestResult testName="Example.Mixed.Pass" outcome="Passed" duration="00:00:00" />
+              </Results>
+              <TestDefinitions><UnitTest id="a"><TestMethod className="Example.Fatal" name="Fails" /></UnitTest></TestDefinitions>
+              <ResultSummary><Counters total="7" executed="4" failed="1" timeout="1" error="1" /></ResultSummary>
+            </TestRun>
+            """, 5);
+
+        using var summary = SeedSummary(attempt);
+        Assert.Equal(1, summary.RootElement.GetProperty("schemaVersion").GetInt32());
+        var entry = TrxEntry(summary.RootElement, attempt.Trx);
+        Assert.Equal(new[] { "Example.Fatal.Fails", "Example.Fatal.Slow", "Example.Fatal.Throws" },
+            entry.GetProperty("fatalTestIdentities").Deserialize<string[]>());
+        Assert.Equal(new[] { "Example.Only" }, entry.GetProperty("skippedOnlyClasses").Deserialize<string[]>());
+    }
+
+    [Xunit.Fact]
     public void WriterPreservesFullFailureCountersDurationsAndLanePlan()
     {
         using var fixture = new RetentionReclaimFixture();
