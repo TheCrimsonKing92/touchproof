@@ -18,13 +18,16 @@ internal static class GoalTargetImpactPlanScope
     {
         observe?.Invoke("build");
         var worktreePath = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
-        var candidateSha = ReadCandidateHead(worktreePath, readHead);
+        var candidateSha = ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-head-read",
+            () => ReadCandidateHead(worktreePath, readHead));
         RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null;
-        var changedFiles = worktreePath is null
-            ? Array.Empty<string>()
-            : GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktreePath, integrationBranch, out revisions);
-        var candidate = memo is not null && worktreePath is not null && candidateSha is not null
-            ? TickTestImpactPlanMemo.Candidate.Read(worktreePath, integrationBranch) : null;
+        var changedFiles = ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-changed-files",
+            () => worktreePath is null
+                ? Array.Empty<string>()
+                : GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktreePath, integrationBranch, out revisions));
+        var candidate = ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-memo-candidate",
+            () => memo is not null && worktreePath is not null && candidateSha is not null
+                ? TickTestImpactPlanMemo.Candidate.Read(worktreePath, integrationBranch) : null);
         Func<RepositoryChangeSummary, string, RepositoryTestImpactPlan>? plan = candidate is not null && candidate.Head == candidateSha
             ? (summary, _) => memo!.Plan(candidate, summary) : null;
         var evidenceDirectory = orchestratorDirectory ?? targetHome?.ProjectHomeDirectory ??
@@ -41,15 +44,21 @@ internal static class GoalTargetImpactPlanScope
         string? orchestratorDirectory, Goal? goal, Func<RepositoryChangeSummary, string, RepositoryTestImpactPlan>? rawPlanner = null,
         Action<string>? observe = null)
     {
-        var changeSummary = RepositoryChangeClassifier.Classify(changedFiles);
-        var boundedPlan = ReverseDependencyBreadthBound.Apply(
-            Plan(changeSummary, repositoryRoot, targetHome, rawPlanner), changeSummary.Files.Select(file => file.Path));
-        var plan = ReverseDependencyEvidenceCostGate.Apply(boundedPlan, selections =>
-        {
-            observe?.Invoke("cost-history");
-            return ReverseDependencyEvidenceCostHistory.Read(repositoryRoot, orchestratorDirectory, selections, changedFiles, targetHome?.ProjectHomeDirectory);
-        });
-        return PreReviewEvidenceContextBuilder.Build(candidateSha, changeSummary, plan, goal: goal, worktreePath: repositoryRoot);
+        var changeSummary = ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-classify",
+            () => RepositoryChangeClassifier.Classify(changedFiles));
+        var rawPlan = ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-plan",
+            () => Plan(changeSummary, repositoryRoot, targetHome, rawPlanner));
+        var boundedPlan = ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-breadth-bound",
+            () => ReverseDependencyBreadthBound.Apply(rawPlan, changeSummary.Files.Select(file => file.Path)));
+        var plan = ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-cost-gate",
+            () => ReverseDependencyEvidenceCostGate.Apply(boundedPlan, selections =>
+            {
+                observe?.Invoke("cost-history");
+                return ReverseDependencyEvidenceCostHistory.Read(repositoryRoot, orchestratorDirectory, selections,
+                    changedFiles, targetHome?.ProjectHomeDirectory);
+            }));
+        return ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-build",
+            () => PreReviewEvidenceContextBuilder.Build(candidateSha, changeSummary, plan, goal: goal, worktreePath: repositoryRoot));
     }
 
     internal static RepositoryTestImpactPlan Plan(

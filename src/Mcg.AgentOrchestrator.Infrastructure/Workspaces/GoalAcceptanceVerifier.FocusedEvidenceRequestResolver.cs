@@ -19,7 +19,7 @@ internal static partial class FocusedEvidenceRequestResolver
         out FocusedEvidenceCoverage coverage,
         out FocusedEvidenceRejection rejection,
         IClassDurationHistory? durationHistory = null,
-        bool excludeFullVerificationOnly = true)
+        bool excludeFullVerificationOnly = true, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
         checks = [];
         coverage = new FocusedEvidenceCoverage(TargetToChecks: []);
@@ -33,6 +33,8 @@ internal static partial class FocusedEvidenceRequestResolver
         if (RustNextestFocusedEvidence.Applies(engineSettings))
             return RustNextestFocusedEvidence.TryBuild(request, engineSettings, worktreePath,
                 out checks, out coverage, out rejection);
+
+        sourceIndex = FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex);
         var items = request.Split(';').Where(item => !string.IsNullOrWhiteSpace(item)).ToArray();
         if (items.Length == 0)
         {
@@ -76,7 +78,7 @@ internal static partial class FocusedEvidenceRequestResolver
                         project,
                         out filters,
                         out targetCount,
-                        out rejection))
+                        out rejection, sourceIndex))
                 {
                     return false;
                 }
@@ -101,7 +103,7 @@ internal static partial class FocusedEvidenceRequestResolver
                                 project,
                                 filter,
                                 out projectArms,
-                                out rejection))
+                                out rejection, sourceIndex))
                         {
                             return false;
                         }
@@ -124,7 +126,7 @@ internal static partial class FocusedEvidenceRequestResolver
         validated = FocusedEvidenceTraitExcludedSelection.Apply(
             worktreePath, engineSettings, validated, out var dropped, excludeFullVerificationOnly);
         validated = FocusedEvidenceTestlessClassSelection.Apply(worktreePath, validated, dropped, out dropped);
-        validated = FocusedEvidenceNestedProjectClassSelection.Apply(worktreePath, validated, dropped, out dropped);
+        validated = FocusedEvidenceNestedProjectClassSelection.Apply(worktreePath, validated, dropped, out dropped, sourceIndex);
         // Historical rule: more than four focused targets collapsed to one whole-project check per
         // project (and 18 Infrastructure lanes). It optimized process/check count and replaced the
         // earlier hard rejection of mappings over four targets; no filter-length or runner failure
@@ -212,7 +214,7 @@ internal static partial class FocusedEvidenceRequestResolver
                 $"{GoalAcceptanceVerifier.ProjectLabel(projectGroup.Key)}={reason}"));
         }
 
-        var budget = MeasureFocusedEvidenceBudget(worktreePath, validated, totalTargets);
+        var budget = MeasureFocusedEvidenceBudget(worktreePath, validated, totalTargets, sourceIndex);
         var manifestChecks = new FocusedEvidenceManifestChecks(engineSettings, worktreePath,
             AcceptanceClassDurationHistoryStore.ReadMaximumObservations(worktreePath));
         var built = planned.Select(item => manifestChecks.Create(
@@ -253,7 +255,7 @@ internal static partial class FocusedEvidenceRequestResolver
     private static string? ResolveExtractedFocusedEvidenceProject(
         string worktreePath,
         AcceptanceGateEngineSettings engineSettings,
-        FocusedEvidenceFilter filter)
+        FocusedEvidenceFilter filter, FocusedEvidenceSourceIndex sourceIndex)
     {
         var classNames = filter.Tokens
             .Where(token => token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method)
@@ -269,7 +271,7 @@ internal static partial class FocusedEvidenceRequestResolver
             .Select(invocation => NormalizePath(invocation.Project))
             .Where(project => IsExtractedInfrastructureProject(project!))
             .Where(project => classNames.All(className =>
-                FocusedEvidenceNestedProjectClassSelection.ProjectContainsClass(worktreePath, project!, className)))
+                FocusedEvidenceNestedProjectClassSelection.ProjectContainsClass(worktreePath, project!, className, sourceIndex)))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -282,8 +284,9 @@ internal static partial class FocusedEvidenceRequestResolver
         string umbrellaProject,
         FocusedEvidenceFilter filter,
         out IReadOnlyList<(string Project, FocusedEvidenceFilter Filter)> arms,
-        out FocusedEvidenceRejection rejection)
+        out FocusedEvidenceRejection rejection, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
+        sourceIndex = FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex);
         arms = [];
         rejection = new FocusedEvidenceRejection(
             FocusedEvidenceRejectionCode.UnresolvableSelection,
@@ -298,7 +301,7 @@ internal static partial class FocusedEvidenceRequestResolver
             var extractedProject = ResolveExtractedFocusedEvidenceProject(
                 worktreePath,
                 engineSettings,
-                filter);
+                filter, sourceIndex);
             arms = [(extractedProject ?? umbrellaProject, filter)];
             return true;
         }
@@ -315,7 +318,7 @@ internal static partial class FocusedEvidenceRequestResolver
                 .Where(project => FocusedEvidenceNestedProjectClassSelection.ProjectContainsClass(
                     worktreePath,
                     project!,
-                    token.ContainingClass))
+                    token.ContainingClass, sourceIndex))
                 .ToArray();
             if (matchingProjects.Length > 1)
             {
@@ -358,13 +361,8 @@ internal static partial class FocusedEvidenceRequestResolver
     internal static IReadOnlyList<string> FindFocusedEvidenceClassFiles(
         string worktreePath,
         string project,
-        string className)
-    {
-        return EnumerateFocusedEvidenceSourceFiles(worktreePath, project)
-            .Where(path => FocusedEvidenceDeclarationFactStore.Current.Read(path, worktreePath).Types
-                .Any(type => FocusedEvidenceParsedRootCache.FocusedEvidenceTypeMatches(type.Name, className)))
-            .ToArray();
-    }
+        string className, FocusedEvidenceSourceIndex? sourceIndex = null) =>
+        FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex).FindClassFiles(project, className);
 
     private static FocusedEvidenceRejection BuildFocusedEvidenceSourceDiscoveryRejection(
         string originalToken,
@@ -399,8 +397,9 @@ internal static partial class FocusedEvidenceRequestResolver
         string project,
         out IReadOnlyList<FocusedEvidenceFilter?> filters,
         out int targetCount,
-        out FocusedEvidenceRejection rejection)
+        out FocusedEvidenceRejection rejection, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
+        sourceIndex = FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex);
         filters = [null];
         targetCount = 0;
         rejection = new FocusedEvidenceRejection(
@@ -484,7 +483,7 @@ internal static partial class FocusedEvidenceRequestResolver
                     {
                         if (value.Contains('.') &&
                             TryResolveFocusedEvidenceSelection(worktreePath, project, original, value,
-                                out var excludedSelection, out _) &&
+                                out var excludedSelection, out _, sourceIndex) &&
                             excludedSelection.Kind == FocusedEvidenceTokenKind.Method)
                             throw new FocusedBooleanException(original, "method exclusions are not supported by focused class-exclusion tokens");
                         return new(original, $"FullyQualifiedName!~{value}",
@@ -507,7 +506,7 @@ internal static partial class FocusedEvidenceRequestResolver
             FocusedEvidenceFilterToken ResolvePositive(string original, string value)
             {
                 if (!TryResolveFocusedEvidenceSelection(worktreePath, project, original, value,
-                        out var selection, out var resolutionRejection))
+                        out var selection, out var resolutionRejection, sourceIndex))
                     throw new FocusedBooleanException(resolutionRejection);
                 resolvedCount++;
                 return selection;
@@ -526,18 +525,19 @@ internal static partial class FocusedEvidenceRequestResolver
         string originalToken,
         string value,
         out FocusedEvidenceFilterToken selection,
-        out FocusedEvidenceRejection rejection)
+        out FocusedEvidenceRejection rejection, FocusedEvidenceSourceIndex? sourceIndex = null)
     {
         selection = null!;
         rejection = new FocusedEvidenceRejection(
             FocusedEvidenceRejectionCode.UnresolvableSelection,
             originalToken,
             $"focused evidence selection '{originalToken}' could not be resolved");
+        sourceIndex = FocusedEvidenceSourceIndex.For(worktreePath, sourceIndex);
         var segments = value.Split('.');
         if (segments.Length == 1)
         {
             return FocusedEvidenceBareSelectorResolution.TryResolve(
-                () => EnumerateFocusedEvidenceSourceFiles(worktreePath, project),
+                () => sourceIndex.CompileItems(project),
                 project, originalToken, value, out selection, out rejection);
         }
 
@@ -545,7 +545,7 @@ internal static partial class FocusedEvidenceRequestResolver
         for (var classSegmentCount = 1; classSegmentCount <= segments.Length; classSegmentCount++)
         {
             var className = string.Join('.', segments.Take(classSegmentCount));
-            var classFiles = FindFocusedEvidenceClassFiles(worktreePath, project, className);
+            var classFiles = FindFocusedEvidenceClassFiles(worktreePath, project, className, sourceIndex);
             if (classFiles.Count == 0)
             {
                 continue;

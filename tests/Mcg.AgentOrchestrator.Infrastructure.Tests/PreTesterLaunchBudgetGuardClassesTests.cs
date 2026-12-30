@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
@@ -9,6 +10,10 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
     private const string ProjectName = "Mcg.AgentOrchestrator.Infrastructure.Tests";
     private const string BudgetClass = nameof(MultiRepositoryLandingRepairLaunchBudgetTests);
     private const string AppSource = "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.cs";
+    private const string RepairSource = "src/Mcg.AgentOrchestrator.App/Orchestration/MultiRepositoryLandingRepair.cs";
+    private const string SweepClass = nameof(CliCommandTestsTerminalSweepColdFacts);
+    private const string MergeClass = nameof(MergeTrainWorkspaceGitLaunchBudgetTests);
+    private const string EnsureClass = nameof(GoalWorktreeEnsureLaunchBudgetTests);
     private static readonly FindingEvidenceSelection BudgetSelection = new(ProjectName, BudgetClass);
     private static readonly string[] MandatoryClasses =
     [
@@ -30,38 +35,87 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ShippingSourceChangeSelectsEveryLaunchBudgetClassAndLogsFirstPath(bool includesDocumentation)
+    [InlineData(RepairSource, false, BudgetClass)]
+    [InlineData(RepairSource, true, BudgetClass)]
+    [InlineData("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/HeavyFixtureGitLaunchBoundCheck.cs", false,
+        nameof(HeavyFixtureGitLaunchReductionTests))]
+    [InlineData("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalWorktrees.MergeTrains.cs", false, MergeClass)]
+    [InlineData("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalWorktrees.Create.cs", false, EnsureClass)]
+    [InlineData("src/Mcg.AgentOrchestrator.App/Orchestration/TerminalGoalSweep.cs", false, SweepClass)]
+    [InlineData("src/Mcg.AgentOrchestrator.App/Orchestration/TERMINALGOALSWEEP.cs", false, SweepClass)]
+    [InlineData("src/Mcg.AgentOrchestrator.Execution/Processes/GitCli.cs", false,
+        BudgetClass, MergeClass, EnsureClass, SweepClass)]
+    [InlineData("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalWorktrees.GitOps.cs", false,
+        MergeClass, EnsureClass, SweepClass)]
+    public void ShippingSourceChangeSelectsMatchingClasses(string path, bool includesDocumentation, params string[] expected)
     {
-        string[] paths = ["src/Mcg.AgentOrchestrator.Infrastructure/Other.cs", AppSource];
+        string[] paths = ["src/Mcg.AgentOrchestrator.Infrastructure/Other.cs", path];
         var guards = Select(includesDocumentation ? ["README.md", .. paths] : paths);
 
-        AssertRegisteredLaunchBudgetSelections(guards);
+        AssertRegisteredLaunchBudgetSelections(guards, path, expected);
     }
 
     [Fact]
-    public void ResumeKeepsLaunchBudgetClassWhenPriorAttemptOmittedIt()
+    public void UnlistedShippingSourceChangeSelectsNoLaunchBudgetClass()
+    {
+        Assert.DoesNotContain(GuardClassCallPaths.LaunchBudget.Values,
+            paths => paths.Contains(AppSource, StringComparer.OrdinalIgnoreCase));
+        var guards = Select([AppSource]);
+        Assert.DoesNotContain(guards.Selections, selection =>
+            PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass));
+        Assert.Empty(LaunchBudgetLines());
+        var result = PreTesterLaunchBudgetGuardClasses.Select(_root, [AppSource]);
+        Assert.Empty(result.Selections);
+        Assert.Null(result.TriggerPath);
+    }
+
+    [Theory]
+    [InlineData(RepairSource, true)]
+    [InlineData(AppSource, false)]
+    public void ResumeKeepsLaunchBudgetClassWhenPriorAttemptOmittedIt(string source, bool matches)
     {
         // Also select the class as a changed-file guard, whose resume filter would otherwise drop it.
         File.WriteAllText(Path.Combine(_root, TestSource(BudgetClass)), $$"""
             public class {{BudgetClass}}
             {
-                [Fact] public void ReadsSource() => File.ReadAllText("{{AppSource}}");
+                [Fact] public void ReadsSource() => File.ReadAllText("{{source}}");
             }
             """);
         string[] prior = [$"{ProjectName}:OtherTests"];
-        var guards = Select([AppSource], prior);
+        var guards = Select([source], prior);
 
-        Assert.Contains($"PRE_TESTER_GUARD_SELECTED class={BudgetClass} kind=read path={AppSource}", _lines);
-        AssertRegisteredLaunchBudgetSelections(guards);
+        Assert.Contains($"PRE_TESTER_GUARD_SELECTED class={BudgetClass} kind=read path={source}", _lines);
         var retained = guards.RetainStartedSelections(guards.Selections, prior,
             ConductorDriver.FormatFindingEvidenceSelection);
-        Assert.Contains(BudgetSelection, retained);
+        if (matches)
+        {
+            AssertRegisteredLaunchBudgetSelections(guards, source, BudgetClass);
+            Assert.Contains(BudgetSelection, retained);
+        }
+        else
+        {
+            Assert.Empty(LaunchBudgetLines());
+            Assert.DoesNotContain(BudgetSelection, retained);
+        }
     }
 
     [Fact]
-    public void Goal52a3a67cChangedPathsSelectEveryRegisteredLaunchBudgetClass()
+    public void ResumedUnlistedShippingChangeKeepsRecordedReverseDependencyBlock()
+    {
+        var recorded = new FindingEvidenceSelection("Infrastructure.Tests", "RecordedDependencyTests");
+        var prior = new PreTesterEvidenceEntry("started", "sha", "receipt",
+            [ConductorDriver.FormatFindingEvidenceSelection(recorded)], [], null, []);
+        var guards = Select([AppSource], prior.Selections);
+        var resumed = guards.Augment(new([], []), new AcceptanceGateEngineSettings(), prior,
+            ConductorDriver.FormatFindingEvidenceSelection);
+
+        Assert.Contains(recorded, resumed.Selections);
+        Assert.DoesNotContain(resumed.Selections, selection =>
+            PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass));
+    }
+
+    [Fact]
+    public void Goal52a3a67cChangedPathsSelectLandingRepairAndTerminalSweep()
     {
         var guards = Select([
             AppSource,
@@ -70,7 +124,8 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalWorktrees.CandidateIdentity.cs"
         ]);
 
-        AssertRegisteredLaunchBudgetSelections(guards);
+        AssertRegisteredLaunchBudgetSelections(guards,
+            "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorTickStepLedger.cs", BudgetClass, SweepClass);
     }
 
     [Fact]
@@ -95,12 +150,15 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
 
     private static string TestSource(string name) => $"tests/{ProjectName}/{name}.cs";
 
-    private void AssertRegisteredLaunchBudgetSelections(PreTesterGuardSelections guards)
+    private void AssertRegisteredLaunchBudgetSelections(PreTesterGuardSelections guards, string trigger,
+        params string[] expected)
     {
         var names = PreTesterLaunchBudgetGuardClasses.Entries.Select(entry => entry.TestClass).ToArray();
         Assert.All(MandatoryClasses, name => Assert.Contains(name, names));
-        Assert.All(names, name => Assert.Contains(new FindingEvidenceSelection(ProjectName, name), guards.Selections));
-        Assert.Equal(names.Select(name => $"PRE_TESTER_GUARD_SELECTED class={name} kind=launch-budget path={AppSource}")
+        Assert.Equal(expected.Order(StringComparer.Ordinal).Select(name => new FindingEvidenceSelection(ProjectName, name)),
+            guards.Selections.Where(selection => PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass))
+                .OrderBy(selection => selection.TestClass, StringComparer.Ordinal));
+        Assert.Equal(expected.Select(name => $"PRE_TESTER_GUARD_SELECTED class={name} kind=launch-budget path={trigger}")
                 .Order(StringComparer.Ordinal), LaunchBudgetLines().Order(StringComparer.Ordinal));
     }
 

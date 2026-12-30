@@ -43,7 +43,7 @@ public sealed class PlannerOutputContractNonCitationSpanTests : WorkerDispatchTe
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData("manifest.md")]
+    [Xunit.InlineData("missing-manifest.md")]
     [Xunit.InlineData("...absent.txt")]
     public void MissingTargetAfterTemplate_KeepsMissingCitationDiagnostic(string citation)
     {

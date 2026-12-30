@@ -1042,6 +1042,11 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
+            if (!hasExplicitDirectory && !isFullyQualifiedCitation && WorkerContextFileNames.All.Contains(citedPath))
+            {
+                continue;
+            }
+
             if (!hasExplicitDirectory && citedPath.StartsWith('.') &&
                 !citedPath.StartsWith("...", StringComparison.Ordinal) && citedPath.IndexOf('.', 1) >= 0 &&
                 trackedFiles.Value is { } trackedPaths &&
@@ -1735,6 +1740,7 @@ internal static partial class PlannerOutputContract
             if (declarations.Contains(candidate) || markedInPlan(candidate) ||
                 !isNewFile && (!checkUnmarked || !CitedFilePath().IsMatch(match.Groups["citation"].Value.Trim())) ||
                 path.IndexOfAny(['*', '?', '[', ']']) >= 0 || BracePlaceholder().IsMatch(path) ||
+                !hasDirectory && WorkerContextFileNames.All.Contains(path) ||
                 File.Exists(candidate) || Directory.Exists(candidate) ||
                 CandidatePathSuffixes.Any(suffix => PathExistsWithExactCasing(candidate + suffix, workingDirectory)) ||
                 PlannerTestProjectPathResolver.ExistsUnderTestProject(workingDirectory, path, candidate, hasDirectory, PathExistsWithExactCasing) ||
