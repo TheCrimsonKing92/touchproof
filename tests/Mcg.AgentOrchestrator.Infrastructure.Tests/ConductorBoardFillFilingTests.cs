@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class ConductorBoardFillFilingTests
 {
@@ -297,6 +298,88 @@ public sealed class ConductorBoardFillFilingTests
     }
 
     [Fact]
+    public void Closing_item_during_board_read_prevents_intake()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.BeforeBoard = () => h.Drafts.Item = h.Drafts.Item with { Status = BacklogItemStatus.Done };
+
+        var attempt = h.Host.AttemptFiling(draft.Id);
+
+        Assert.Equal("refused", attempt.Result);
+        Assert.Equal("not-fileable:backlog-changed", attempt.Reason);
+        Assert.True(attempt.Terminal);
+        Assert.Empty(h.Intake.Requests);
+    }
+
+    [Fact]
+    public void Editing_open_item_during_board_read_prevents_intake()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.BeforeBoard = () => h.Drafts.Item = h.Drafts.Item with { UpdatedAt = h.Drafts.Item.UpdatedAt.AddMinutes(1) };
+
+        var attempt = h.Host.AttemptFiling(draft.Id);
+
+        Assert.Equal(BacklogItemStatus.Open, h.Drafts.Item.Status);
+        Assert.NotEqual(draft.ChangeStamp, BoardFillReadyItemSelector.ChangeStamp(h.Drafts.Item));
+        Assert.Equal("refused", attempt.Result);
+        Assert.Equal("not-fileable:backlog-changed", attempt.Reason);
+        Assert.True(attempt.Terminal);
+        Assert.Empty(h.Intake.Requests);
+    }
+
+    [Fact]
+    public void Prerequisite_added_during_board_read_prevents_intake()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.BeforeBoard = () => h.AddPrerequisite("Running");
+
+        var attempt = h.Host.AttemptFiling(draft.Id);
+
+        Assert.Equal(draft.ChangeStamp, BoardFillReadyItemSelector.ChangeStamp(h.Drafts.Item));
+        Assert.Equal("refused", attempt.Result);
+        Assert.Equal("not-fileable:dependency-changed", attempt.Reason);
+        Assert.True(attempt.Terminal);
+        Assert.Empty(h.Intake.Requests);
+    }
+
+    [Fact]
+    public void Final_readiness_fault_refuses_retryably_without_intake()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.BeforeBoard = () => h.Readiness = _ => throw new IOException("Cannot refresh goals");
+
+        var attempt = h.Host.AttemptFiling(draft.Id);
+
+        Assert.Equal(2, h.ReadinessCalls);
+        Assert.Equal("refused", attempt.Result);
+        Assert.Equal("dependency-readiness-unavailable", attempt.Reason);
+        Assert.False(attempt.Terminal);
+        Assert.Empty(h.Intake.Requests);
+    }
+
+    [Fact]
+    public void Closing_item_inside_intake_fails_request_before_goal_creation()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.Intake.BeforeCommit = () => h.Drafts.Item = h.Drafts.Item with { Status = BacklogItemStatus.Done };
+
+        var attempt = h.Host.AttemptFiling(draft.Id);
+
+        var request = Assert.Single(h.Intake.Requests);
+        Assert.Empty(h.Intake.Goals);
+        Assert.Equal((GoalIntakeRequestStates.Failed, "BOARD_FILL_BACKLOG_CHANGED"), h.Intake.Receipts[request.RequestKey]);
+        Assert.Equal("failed", attempt.Intake!.Kind);
+        Assert.Equal("refused", attempt.Result);
+        Assert.Equal("not-fileable:backlog-changed", attempt.Reason);
+        Assert.True(attempt.Terminal);
+    }
+
+    [Fact]
     public void Readiness_evaluation_failure_refuses_retryably_without_intake()
     {
         using var h = new BoardFillFilingTestFixture();
@@ -324,7 +407,7 @@ public sealed class ConductorBoardFillFilingTests
 
         Assert.Equal("filed", attempt.Result);
         Assert.Single(h.Intake.Requests);
-        Assert.Equal(1, h.ReadinessCalls);
+        Assert.Equal(2, h.ReadinessCalls);
     }
 
     [Fact]

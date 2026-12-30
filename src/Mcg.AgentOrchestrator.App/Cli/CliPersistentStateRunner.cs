@@ -53,12 +53,12 @@ internal static partial class CliPersistentStateRunner
         bool skipReadOnlyRoute = false,
         ConductorLoopLeaseController? startupLoopLease = null,
         Func<AgentOrchestratorKernel, Action<AgentOrchestratorKernel>, CliExecutionContext>? createLifecycleContext = null,
-        bool allowTerminalSourceClaimTakeover = false)
+        bool allowTerminalSourceClaimTakeover = false, BoardFillItemPrecondition? boardFillItem = null)
     {
         CliCommandHelp.ValidateGoalCreationOptions(args);
         if (CliKeyedGoalCreationSubmission.IsCommand(args))
             return CliKeyedGoalCreationSubmission.Submit(args, stateRepository, workspace, agents, ref currentGoal,
-                operatorIntentSubmissionSource, allowTerminalSourceClaimTakeover);
+                operatorIntentSubmissionSource, allowTerminalSourceClaimTakeover, boardFillItem);
         if (CliArgumentParser.IsAskGoal(args))
             return CliAskGoalCommand.Execute(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal);
         if (!skipReadOnlyRoute && CliReadOnlyCommandRunner.TryExecute(args, stateRepository, workspace, providers, ref agents, ref workerProfiles, ref currentGoal, out var readOnlyResult))

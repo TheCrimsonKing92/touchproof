@@ -10,6 +10,7 @@ internal interface IBoardFillGoalIntake
     // Positive durable evidence only: a pending attempt alone does not authorize bypassing admission.
     string? FindCreatedGoal(string requestKey);
     bool HasPendingCreation(string requestKey) => false;
+    string? CommitRefusal(string requestKey) => null;
     BoardFillIntakeResult File(BoardFillIntakeRequest request, CancellationToken token);
     BoardFillIntakeResult Depend(string goalId, string dependencyGoalId, CancellationToken token);
 }
@@ -24,11 +25,27 @@ internal sealed record RevertedLandingIntakeSource(string GoalId, string Objecti
     SourceBacklogCoverage? Coverage);
 
 internal sealed record BoardFillIntakeRequest(string DraftId, string BriefPath, string BacklogItemId,
-    string Coverage = "full")
+    string Coverage = "full", BoardFillItemPrecondition? CommitPrecondition = null)
 {
     internal string RequestKey => "board-fill-" + DraftId;
     internal IReadOnlyList<string> Arguments => ["goal", "--brief-file", BriefPath,
         "--backlog-item", BacklogItemId, "--backlog-coverage", Coverage, "--request-key", RequestKey];
+}
+
+internal static class BoardFillCommitFailure
+{
+    private static readonly Dictionary<string, string> Codes = new(StringComparer.Ordinal)
+    {
+        ["not-fileable:backlog-missing"] = "BOARD_FILL_BACKLOG_MISSING",
+        ["not-fileable:owner-gated"] = "BOARD_FILL_OWNER_GATED",
+        ["not-fileable:backlog-changed"] = "BOARD_FILL_BACKLOG_CHANGED",
+        ["not-fileable:dependency-changed"] = "BOARD_FILL_DEPENDENCY_CHANGED"
+    };
+
+    internal static string Code(string reason) => Codes[reason];
+    internal static string? Refusal(GoalIntakeRequestRecord? receipt) =>
+        receipt is { State: GoalIntakeRequestStates.Failed, FailureCode: { } code }
+            ? Codes.SingleOrDefault(pair => pair.Value == code).Key : null;
 }
 
 internal sealed record BoardFillIntakeResult(string Kind, string? GoalId, string Stdout, string Stderr,

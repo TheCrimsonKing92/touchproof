@@ -6,6 +6,31 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorBoardFillHost
 {
+    private static string? ItemRefusal(BoardFillItemPrecondition expected, IReadOnlyList<BacklogItem> items,
+        Func<IReadOnlyList<BacklogItem>, Func<BacklogItem, BacklogReadiness>>? readiness,
+        ref string phase, out BacklogItem? item, bool created = false, string? draftPath = null, bool admission = false)
+    {
+        item = items.SingleOrDefault(row => row.Id == expected.BacklogItemId);
+        if (item is null) return "not-fileable:backlog-missing";
+        if (BoardFillReadyItemSelector.IsOwnerGated(item)) return "not-fileable:owner-gated";
+        if (!created && (item.Status != BacklogItemStatus.Open || BoardFillReadyItemSelector.ChangeStamp(item) != expected.ChangeStamp))
+            return "not-fileable:backlog-changed";
+        if (admission && !System.IO.File.Exists(draftPath)) return "not-fileable:draft-missing";
+        if (!created && readiness is not null)
+        {
+            phase = "dependency-readiness";
+            if (!readiness(items)(item).Eligible) return "not-fileable:dependency-changed";
+        }
+        return null;
+    }
+
+    internal static string? CheckBoardFillCommit(BoardFillItemPrecondition expected,
+        IReadOnlyList<BacklogItem> items, Func<IReadOnlyList<BacklogItem>, Func<BacklogItem, BacklogReadiness>>? readiness)
+    {
+        var phase = "backlog-recheck";
+        return ItemRefusal(expected, items, readiness, ref phase, out _);
+    }
+
     // This phase is read-only. A fault here supplies no evidence that intake failed or a goal was created.
     private BoardFillFilingAttempt? FilingAdmission(BoardFillDraftRound draft, BoardFillFilingAttempt attempt,
         bool completed, CancellationToken token, out bool revalidated)
@@ -26,23 +51,20 @@ internal sealed partial class ConductorBoardFillHost
             // Also check after a retryable refusal: cancellation or a policy change during recovery
             // must not erase the ability to replay a goal that was committed before a crash.
             var created = _filingSeams.Intake.FindCreatedGoal(attempt.RequestKey) is not null;
+            // A queued creation can finish between ticks. Its refusal survives subsequent edits to the item.
+            if (!created && _filingSeams.Intake.CommitRefusal(attempt.RequestKey) is { } rejection)
+                return Refuse(rejection, true);
             phase = "fileability";
             if (draft.StaleHead) return Refuse("stale-head", true);
             if (draft.Outcome != "draft" || draft.Assessment?.Fileable != true)
                 return Refuse("not-fileable:" + string.Join(',', draft.Assessment?.FailingReasons ?? ["unassessed"]), true);
             var items = _backlog();
-            var item = items.SingleOrDefault(row => row.Id == draft.BacklogItemId);
-            if (item is null) return Refuse("not-fileable:backlog-missing", true);
-            if (BoardFillReadyItemSelector.IsOwnerGated(item)) return Refuse("not-fileable:owner-gated", true);
-            if (!created && (item.Status != BacklogItemStatus.Open || BoardFillReadyItemSelector.ChangeStamp(item) != draft.ChangeStamp))
-                return Refuse("not-fileable:backlog-changed", true);
-            if (draft.DraftPath is null || !System.IO.File.Exists(draft.DraftPath))
-                return Refuse("not-fileable:draft-missing", true);
+            var expected = new BoardFillItemPrecondition(draft.BacklogItemId, draft.ChangeStamp);
+            var reason = ItemRefusal(expected, items, _filingSeams.Readiness, ref phase, out var item,
+                created, draft.DraftPath, admission: true);
+            if (reason is not null) return Refuse(reason, true);
             if (!created)
             {
-                phase = "dependency-readiness";
-                if (_filingSeams.Readiness is { } readiness && !readiness(items)(item).Eligible)
-                    return Refuse("not-fileable:dependency-changed", true);
                 phase = "main-head";
                 var head = _filingSeams.MainHead();
                 if (string.IsNullOrWhiteSpace(head)) return Refuse("main-head-unavailable");
@@ -63,7 +85,7 @@ internal sealed partial class ConductorBoardFillHost
             phase = "epic-membership";
             var members = _epicMembership.Read(items, _utcNow());
             if (members is null) return Refuse("epic-membership-unavailable");
-            if (!members.Contains(item.Id))
+            if (!members.Contains(item!.Id))
             {
                 _epicMembership.Ask(item, _utcNow());
                 // End this attempt, preserving the draft for the next successful membership observation.
@@ -72,7 +94,11 @@ internal sealed partial class ConductorBoardFillHost
             // Policy can change while the read seams run. Check again at the mutation boundary.
             token.ThrowIfCancellationRequested();
             phase = "policy";
-            return _policy().BoardFillMode != ConductorBoardFillMode.File ? Refuse("mode-changed") : null;
+            if (_policy().BoardFillMode != ConductorBoardFillMode.File) return Refuse("mode-changed");
+            if (created) return null;
+            phase = "backlog-recheck";
+            reason = ItemRefusal(expected, _backlog(), _filingSeams.Readiness, ref phase, out _);
+            return reason is null ? null : Refuse(reason, true);
         }
         catch (OperationCanceledException exception)
         {

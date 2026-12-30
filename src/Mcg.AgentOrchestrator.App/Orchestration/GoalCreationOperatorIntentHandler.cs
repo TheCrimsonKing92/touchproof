@@ -66,6 +66,17 @@ internal sealed class GoalCreationOperatorIntentHandler(
                 var scope = GoalCreationLoadScope.ForPreparedGoal(prepared.Snapshot, sourceItem);
                 var preparedGoalId = new GoalId(prepared.Snapshot.Id);
 
+                // The queued intent can outlive its filing host. Read before the write transaction
+                // so readiness cannot see the claim that this creation is about to acquire.
+                if (payload.BoardFillItem is { } expected)
+                {
+                    var refusal = ConductorBoardFillHost.CheckBoardFillCommit(expected,
+                        BoardFillBacklogSnapshot.Read(workspace.BacklogStorePath), ConductorBoardFillHost.FilingReadiness(workspace));
+                    if (refusal is not null)
+                        throw new ConstructionFailedException(
+                            new InvalidOperationException($"{BoardFillCommitFailure.Code(refusal)} {refusal}"));
+                }
+
                 (receipt, replayed) = _repository.TransactGoalCreationWithOutboxAsync<(
                     GoalIntakeRequestRecord Receipt, bool Replayed)>(scope, (kernel, _) =>
                 {
