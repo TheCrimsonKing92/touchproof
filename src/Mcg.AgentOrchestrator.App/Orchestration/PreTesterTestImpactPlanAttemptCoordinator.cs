@@ -24,6 +24,22 @@ internal sealed class PreTesterTestImpactPlanAttemptCoordinator(
     private sealed record Attempt(Guid LaunchId, AttemptKey Key, SpawnProcessIdentity? Owner = null,
         string Outcome = "running", string? Detail = null);
 
+    internal string AttemptDirectory(AttemptKey key) => Path.Combine(root, key.Hash);
+
+    internal sealed record AttemptSnapshot(string Outcome, Guid LaunchId, AttemptKey Key,
+        SpawnProcessIdentity? Owner, string? Detail, string Fingerprint);
+
+    internal static AttemptSnapshot? ReadSnapshot(string directory)
+    {
+        var attempt = Read<Attempt>(Path.Combine(directory, MetadataFile));
+        if (attempt is null)
+            return null;
+
+        var fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(attempt)));
+        return new(attempt.Outcome, attempt.LaunchId, attempt.Key, attempt.Owner, attempt.Detail, fingerprint);
+    }
+
     internal enum State { Pending, Completed, Failed }
     internal sealed record Observation(State Status, string Detail, StoredResult? Result = null);
 
