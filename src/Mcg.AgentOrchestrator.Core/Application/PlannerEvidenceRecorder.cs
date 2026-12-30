@@ -323,6 +323,5 @@ internal static class PlannerRoundRecovery
         TaskStatusTransitionRecorder.Record(eventWriter, goal.Id, task.SetStatus(WorkTaskStatus.Assigned), TaskStatusTransitionRecorder.GoalLifecycleRestoreTaskAfterHumanInputObsoletePlanner);
         var progress = new ProgressEvent(goal.Id, task.Id, ProgressKind.TaskNote, note, clock.UtcNow);
         goal.Append(progress);
-        eventWriter.AppendTimelineEvent(progress);
     }
 }

@@ -797,7 +797,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         try
         {
             await WriteSnapshotAsync(conn, kernel, telemetry, terminalGoals, cancellationToken);
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -914,7 +914,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                 }
             }
 
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -1267,7 +1267,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             if (shouldSave)
                 await WriteSnapshotAsync(conn, kernel, telemetry, terminalGoals, cancellationToken);
 
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -1326,7 +1326,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             }
 
             _beforeOutboxCommit?.Invoke();
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken);
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -2931,6 +2931,12 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             GateTestObligations = MergePlannerGateObligations(stored.GateTestObligations, current.GateTestObligations),
             CriterionEvidenceObligations = obligationMerge.Obligations,
             Timeline = MergeTimeline(baseline.Timeline, stored.Timeline, current.Timeline, preserveTimelineOrder),
+            // A full-load merge can interleave pending entries with stored history.
+            // Keep the live batch so publication counts occurrences across the merge.
+            AcknowledgeTimeline = current.AcknowledgeTimeline,
+            CapturedPendingTimeline = current.CapturedPendingTimeline,
+            RegisterCommittedProjection = current.RegisterCommittedProjection,
+            TimelineDeliveryFailed = current.TimelineDeliveryFailed,
             DependsOn = PickStoreOwnedList(baseline.DependsOn, stored.DependsOn, current.DependsOn),
             // Slice-batch ownership is immutable aggregate intake metadata. Operator/store changes win
             // over a stale conductor tick exactly like the other store-owned snapshot fields.
@@ -3842,8 +3848,11 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             }
 
             var updatedAt = DateTimeOffset.UtcNow.ToString("O");
+            var register = snapshot.RegisterCommittedProjection;
+            var deliveryId = register is null ? null : Guid.NewGuid().ToString("N");
             telemetry.AddWrite(await UpsertGoalRowAsync(conn, snapshot, updatedAt,
-                versionSql: "$version", terminalGoals, cancellationToken, currentVersion + 1));
+                versionSql: "$version", terminalGoals, cancellationToken, currentVersion + 1,
+                outboxMessages: outboxMessages, deliveryId: deliveryId));
             telemetry.AddWrite(await UpsertModelFitHistoryRowsAsync(conn, snapshot, cancellationToken));
             if (humanInputRequests is not null)
             {
@@ -3873,7 +3882,13 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                     await InsertOutboxMessageAsync(conn, message, cancellationToken);
             }
             beforeCommit?.Invoke();
-            await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken, deferProjection: register is not null,
+                deliveryFailed: snapshot.TimelineDeliveryFailed);
+            register?.Invoke(() =>
+            {
+                using var delivery = OpenConnection();
+                DrainTimeline(delivery, deliveryId);
+            });
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -3914,7 +3929,9 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         Dictionary<string, GoalStatus> terminalGoals,
         CancellationToken cancellationToken,
         int? version = null,
-        bool skipUnchanged = false)
+        bool skipUnchanged = false,
+        IReadOnlyList<OrchestratorStateOutboxMessage>? outboxMessages = null,
+        string? deliveryId = null)
     {
         if (goal.IsMetadataOnly)
         {
@@ -3929,7 +3946,11 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             goal = CompleteTickSnapshot(goal, existing, version - 1);
         }
 
-        var timeline = await new GoalTimelineStore(SerializerOptions).WriteAsync(conn, goal, cancellationToken);
+        var timelineStore = new GoalTimelineStore(SerializerOptions);
+        var (preparedGoal, additions) = await timelineStore.PrepareAsync(conn, goal, cancellationToken);
+        goal = preparedGoal;
+        await QueueTimelineAsync(conn, additions, goal.AcknowledgeTimeline, cancellationToken, outboxMessages, deliveryId);
+        var timeline = await timelineStore.WriteAsync(conn, goal, cancellationToken);
         using var measurement = GoalSnapshotByteAccounting.PrepareWriteMeasurement();
         var prepared = TaskHistoryStore.PrepareWrite(goal, timeline.MarkerCount, measurement);
         var json = prepared.Document;
@@ -4069,6 +4090,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         if (commandTimeoutSeconds is { } timeout)
             cmd.CommandTimeout = timeout;
         await cmd.ExecuteNonQueryAsync(cancellationToken);
+        if (sql == "ROLLBACK") TimelineAcknowledgements.Remove(conn);
     }
 
     private static JsonSerializerOptions CreateSerializerOptions()

@@ -359,7 +359,11 @@ public sealed record OrchestratorStateOutboxMessage(
     string Id,
     string Kind,
     string PayloadJson,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt)
+{
+    // During the save, this message owns delivery of the matching timeline addition.
+    internal ProgressEvent? TimelineEntry { get; init; }
+}
 
 public enum OrchestratorStateOutboxStatus
 {

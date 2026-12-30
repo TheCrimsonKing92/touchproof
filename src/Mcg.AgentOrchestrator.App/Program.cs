@@ -761,7 +761,10 @@ try
     }
     stateRepository = StartupSqliteRetry.Run(workspace.SqliteStatePath, "state-repository-open", () => defersStateUpgrade
         ? SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
-        : new SqliteOrchestratorStateRepository(workspace.SqliteStatePath));
+        : new SqliteOrchestratorStateRepository(workspace.SqliteStatePath)
+        {
+            TimelineCommitted = GoalLifecycleChangeSink.Create(workspace)
+        });
     (currentGoal, stateHydrated) = await StartupSqliteRetry.RunAsync(workspace.SqliteStatePath, "state-hydration",
         () => CliReadOnlyStartupHydration.PrepareStartupAsync(startupArgs, stateRepository));
     if (initializesWorkerTracking && !CliReadOnlyCommandRunner.IsReadOnlyCommand(startupArgs) &&

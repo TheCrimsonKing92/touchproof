@@ -52,7 +52,6 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
         {
             Kernel.ReportTaskProgress(goal.Id, task.Id, WorkTaskStatus.Failed, "fixture seed");
         }
-        foreach (var entry in goal.Timeline) _writer.AppendTimelineEvent(entry);
         Kernel.SetEventWriter(_writer);
         _repository.SaveAsync(Kernel).GetAwaiter().GetResult();
         foreach (var snapshot in Kernel.ExportSnapshot().Goals) _baselines[snapshot.Id] = snapshot;

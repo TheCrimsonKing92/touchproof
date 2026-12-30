@@ -143,9 +143,6 @@ public sealed class StoppedGoalTaskClosureScenarioTests : CliCommandTestBase
             await repository.SaveAsync(kernel);
             var initial = kernel.GetGoal(goal.Id).Timeline;
             var path = Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{goal.Id.Value}.jsonl");
-            var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-            foreach (var entry in initial)
-                writer.AppendTimelineEvent(entry);
             AssertSynchronized(initial, path);
 
             var selector = goal.Id.Value[..8];

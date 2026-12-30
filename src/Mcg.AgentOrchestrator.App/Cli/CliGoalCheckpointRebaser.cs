@@ -11,6 +11,15 @@ internal static class CliGoalCheckpointRebaser
         ArgumentNullException.ThrowIfNull(checkpoint);
         ArgumentNullException.ThrowIfNull(result);
 
+        var id = new GoalId(result.GoalId);
+        if (checkpoint.RefreshState.TerminalWrites.ContainsKey(id))
+        {
+            if (result.Disposition is GoalSnapshotSaveDisposition.Saved or GoalSnapshotSaveDisposition.Merged ||
+                (result.Disposition == GoalSnapshotSaveDisposition.Skipped && result.PersistedSnapshot is not null))
+                checkpoint.RefreshState.CompleteTerminalWrite(id);
+            return false;
+        }
+
         if (result.Disposition is GoalSnapshotSaveDisposition.Saved or GoalSnapshotSaveDisposition.Merged)
             checkpoint.ReleaseDispatchStartRecovery(new GoalId(result.GoalId));
 
@@ -23,16 +32,20 @@ internal static class CliGoalCheckpointRebaser
         // A merge/skip means the store, not the submitted tick snapshot, is authoritative. Keeping
         // the old aggregate alive lets the following tick repeat a side effect for a task that the
         // merged row has already advanced (for example, redispatching a manually verified Tester).
+        var persisted = result.PersistedSnapshot with { CapturedPendingTimeline = [] };
         if (result.PersistedHumanInputRequests is null)
         {
-            checkpoint.ReplaceGoalWithSnapshot(result.PersistedSnapshot);
+            checkpoint.ReplaceGoalWithSnapshot(persisted);
         }
         else
         {
             checkpoint.ReplaceGoalStateWithSnapshot(
-                result.PersistedSnapshot,
+                persisted,
                 result.PersistedHumanInputRequests);
         }
+        // The runner evicts terminal aggregates immediately after applying durable outcomes.
+        if (result.Disposition == GoalSnapshotSaveDisposition.Skipped)
+            checkpoint.RefreshState.TryStageEviction(persisted, checkpoint.GetGoal(id));
         return true;
     }
 }

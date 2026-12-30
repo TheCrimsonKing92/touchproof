@@ -32,8 +32,6 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
         GoalWorktrees.Ensure(root, goal.Id);
         var taskId = goal.Tasks.Single().Id;
         var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-        foreach (var entry in goal.Timeline)
-            writer.AppendTimelineEvent(entry);
         repository.SaveAsync(kernel).GetAwaiter().GetResult();
         ConductorDriverTestHelpers.SeedCheckpointCodexSignIn(repository);
         var baselines = kernel.ExportSnapshot().Goals.ToDictionary(snapshot => snapshot.Id, StringComparer.Ordinal);
@@ -119,11 +117,12 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
     public void GenuineDuplicateWithoutRejectionStillReportsRepeated()
     {
         var (kernel, goal) = SimpleGoal();
-        var writer = new GoalLifecycleEventWriter(ConductorDriverFixture.CreateTempDirectory());
-        foreach (var entry in goal.Timeline)
-            writer.AppendTimelineEvent(entry);
+        var workspace = OrchestratorWorkspace.ForDirectory(ConductorDriverFixture.CreateTempDirectory());
+        var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
+        var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
         kernel.SetEventWriter(writer);
         DispatchTask(kernel, goal, goal.Tasks.Single());
+        repository.SaveAsync(kernel).GetAwaiter().GetResult();
         var dispatch = goal.Timeline.Single(entry => entry.Kind == ProgressKind.TaskDispatchRecorded);
         writer.AppendTimelineEvent(dispatch with { OccurredAt = dispatch.OccurredAt.AddTicks(1) });
 

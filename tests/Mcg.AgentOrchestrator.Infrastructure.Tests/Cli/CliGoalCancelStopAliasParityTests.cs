@@ -121,6 +121,7 @@ public sealed class CliGoalCancelStopAliasParityTests : CliGoalParkTestSupport
         StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         await repository.SaveAsync(kernel);
+        File.Delete(EventPath(workspace, alias.GoalId));
         return (alias, new ParkSeed(workspace, repository, alias.GoalId, alias.TaskIds));
     }
 

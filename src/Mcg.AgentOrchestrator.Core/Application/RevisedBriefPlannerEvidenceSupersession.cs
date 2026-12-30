@@ -23,7 +23,6 @@ internal static class RevisedBriefPlannerEvidenceSupersession
             $"requests={string.Join(',', ids.Select(id => id.Value))} reason={eligible[0].BriefSupersession!.Reason}",
             at, HumanInputSuperseded: new HumanInputSupersededPayload([]));
         goal.Append(progress);
-        eventWriter.AppendTimelineEvent(progress);
         return ids;
     }
 }

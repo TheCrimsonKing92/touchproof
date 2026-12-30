@@ -27,7 +27,7 @@ internal abstract record SoloRepairAttributionEvent(SoloRepairAttributionPair Pa
         SoloRepairAttributionRequest? Request = null, SoloRepairCheckReceipt? Receipt = null) : SoloRepairAttributionEvent(Pair, Tick);
 }
 
-internal enum SoloRepairAttributionAcceptance { Classified, MovedPairPass, ExactReplacement }
+internal enum SoloRepairAttributionAcceptance { Classified, MovedPairPass, ExactReplacement, UnmovedPairRetirement }
 internal enum SoloRepairAttributionState { Absent, AttributionWaiting, ProofUnresolved, Superseded, AttributionAccepted, AttributionEscalated, Withdrawn }
 internal enum SoloRepairAttributionRejection { None, AlreadyTerminal, InvalidOutcome }
 

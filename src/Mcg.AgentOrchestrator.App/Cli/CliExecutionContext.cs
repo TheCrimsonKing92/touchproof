@@ -117,7 +117,19 @@ public IReadOnlyList<GoalSnapshotCheckpointResult> CheckpointGoals(
     if (checkpointGoalKernel is not null)
         return checkpointGoalKernel(checkpointKernel, changedGoalIds);
 
-    persistGoalKernel?.Invoke(checkpointKernel, changedGoalIds);
+    if (persistGoalKernel is not null)
+    {
+        // Legacy callbacks report success by returning and provide no snapshot acknowledgements.
+        var requested = changedGoalIds.ToHashSet();
+        var batches = checkpointKernel.Goals
+            .Where(goal => requested.Contains(goal.Id))
+            .Select(goal => (Goal: goal, Entries: goal.PendingTimeline))
+            .Where(batch => batch.Entries.Count > 0)
+            .ToArray();
+        persistGoalKernel(checkpointKernel, changedGoalIds);
+        foreach (var batch in batches)
+            batch.Goal.AcknowledgeTimeline(batch.Entries);
+    }
     return changedGoalIds.Select(goalId => new GoalSnapshotCheckpointResult(
         goalId.Value,
         GoalSnapshotCheckpointDisposition.Durable,

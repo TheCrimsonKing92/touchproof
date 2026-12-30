@@ -136,7 +136,7 @@ public sealed class SoloRepairFindingRecheckReplayTests
     [Fact]
     public void HoldIfUnprepared_EscalatedAttribution_PreservesOperatorHold()
     {
-        using var scenario = new Scenario { Scope = FindingScope([]) };
+        using var scenario = new Scenario { Scope = FindingScope(["SoloTests"]) };
         scenario.Retain(scenario.Finding(scenario.Candidate, "current"));
         scenario.Advance(pass: Guid.NewGuid());
         Assert.Single(scenario.Launches);

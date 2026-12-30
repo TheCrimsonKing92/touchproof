@@ -53,12 +53,12 @@ internal static partial class CliPersistentStateRunner
         bool skipReadOnlyRoute = false,
         ConductorLoopLeaseController? startupLoopLease = null,
         Func<AgentOrchestratorKernel, Action<AgentOrchestratorKernel>, CliExecutionContext>? createLifecycleContext = null,
-        bool allowTerminalSourceClaimTakeover = false)
+        bool allowTerminalSourceClaimTakeover = false, BoardFillItemPrecondition? boardFillItem = null)
     {
         CliCommandHelp.ValidateGoalCreationOptions(args);
         if (CliKeyedGoalCreationSubmission.IsCommand(args))
             return CliKeyedGoalCreationSubmission.Submit(args, stateRepository, workspace, agents, ref currentGoal,
-                operatorIntentSubmissionSource, allowTerminalSourceClaimTakeover);
+                operatorIntentSubmissionSource, allowTerminalSourceClaimTakeover, boardFillItem);
         if (CliArgumentParser.IsAskGoal(args))
             return CliAskGoalCommand.Execute(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal);
         if (!skipReadOnlyRoute && CliReadOnlyCommandRunner.TryExecute(args, stateRepository, workspace, providers, ref agents, ref workerProfiles, ref currentGoal, out var readOnlyResult))
@@ -893,7 +893,7 @@ internal static partial class CliPersistentStateRunner
         currentGoal = loopCurrentGoal;
 
         void Persist(AgentOrchestratorKernel checkpoint) =>
-            PersistGoals(checkpoint, checkpoint.Goals.Select(goal => goal.Id).ToArray());
+            PersistGoals(checkpoint, checkpoint.Goals.Select(goal => goal.Id).Concat(checkpoint.RefreshState.TerminalWrites.Keys).ToArray());
 
         void PersistGoals(AgentOrchestratorKernel checkpoint, IReadOnlyCollection<GoalId> changedGoalIds)
         {
@@ -1027,7 +1027,7 @@ internal static partial class CliPersistentStateRunner
         // A successful handoff has transferred the lease and authority to the successor. All incumbent
         // tick state was persisted before handoff; do not write once the successor owns the loop.
         if (conductLoopLease.IsHeld && !CliShadowStartCommand.IsNoDispatch(args))
-            _ = CheckpointGoals(kernel, kernel.Goals.Select(goal => goal.Id).ToArray());
+            _ = CheckpointGoals(kernel, kernel.Goals.Select(goal => goal.Id).Concat(kernel.RefreshState.TerminalWrites.Keys).ToArray());
         currentGoal = loopCurrentGoal;
         return shouldSave;
     }
@@ -1157,6 +1157,11 @@ internal static partial class CliPersistentStateRunner
                 group => (IReadOnlyList<HumanInputRequestSnapshot>)group.ToArray(),
                 StringComparer.Ordinal);
         var requests = new List<GoalSnapshotSaveRequest>(changedGoalIds.Count);
+        foreach (var (id, write) in checkpoint.RefreshState.TerminalWrites)
+        {
+            if (changed.Contains(id.Value))
+                requests.Add(new GoalSnapshotSaveRequest(write.Baseline, write.Current));
+        }
         var holds = new List<GoalSnapshotCheckpointResult>();
         foreach (var goal in checkpointSnapshot.Goals.Where(goal => changed.Contains(goal.Id)))
         {
@@ -1456,7 +1461,6 @@ internal static partial class CliPersistentStateRunner
             stateRepository, startupKernel, workspace, watchGoalId,
             cleanupContext.Hooks, openWorkGoalIds));
         observeSweepKernel?.Invoke(sweepKernel);
-        var sweepTimelineBaseline = TerminalGoalSweepLifecycleEvents.Capture(sweepKernel);
         var sweepCheckpoint = new CliOwnedGoalCheckpoint(stateRepository, sweepKernel);
         var sweep = heartbeat.Run(ConductorStartupHeartbeat.Phases.TerminalSweep, () => StartupTerminalSweep.Run(
             sweepKernel, workspace, watchGoalId, cleanupContext.Hooks, deferCompletedGoalAttentionResolution: true));
@@ -1475,9 +1479,6 @@ internal static partial class CliPersistentStateRunner
         heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepPersistence, () =>
         {
             PersistSweepChanges(sweepKernel, sweepCheckpoint, workspace.OrchestratorDirectory);
-            TerminalGoalSweepLifecycleEvents.Publish(
-                sweepKernel, sweepTimelineBaseline, sweep.Goals.Select(goal => goal.GoalId),
-                new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch), Console.WriteLine);
             reloadLoopKernel();
         });
         heartbeat.Run(ConductorStartupHeartbeat.Phases.OrphanWorktreeSweep, () => cleanupContext.Scheduler.SweepIfDue(workspace.ExecutionDirectory, sweepKernel, "conductor-startup"));
@@ -2107,14 +2108,12 @@ internal static partial class CliPersistentStateRunner
 
         var reconcileStarted = System.Diagnostics.Stopwatch.StartNew();
         cleanupContext ??= WorktreeCleanupContext.Load(attentionStoreDirectory: workspace.OrchestratorDirectory);
-        var targetSweepBaseline = TerminalGoalSweepLifecycleEvents.Capture(kernel);
         var targetSweep = TerminalGoalSweep.Run(
             kernel,
             workspace.ExecutionDirectory, workspace.IntegrationBranch,
             goalId,
             cleanupHooks: cleanupContext.Hooks,
             workspace: workspace);
-        var targetSweepTimelineEnd = TerminalGoalSweepLifecycleEvents.Capture(kernel);
         reconcileStarted.Stop();
         TerminalGoalSweepTextView.PrintTerminalGoalSweep(targetSweep);
         TerminalGoalSweepAttention.Surface(kernel, targetSweep, workspace.OrchestratorDirectory, goalId);
@@ -2133,9 +2132,6 @@ internal static partial class CliPersistentStateRunner
         var acceptanceFinalStatePersisted = false;
         var acceptanceGuardAborted = false;
         var criticalCheckpointRejected = false;
-        void PublishSweepEvents() => TerminalGoalSweepLifecycleEvents.Publish(
-            kernel, targetSweepBaseline, targetSweep.Goals.Select(goal => goal.GoalId),
-            new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch), Console.WriteLine, targetSweepTimelineEnd);
 
         void Persist(AgentOrchestratorKernel checkpoint) => checkpoints.Persist(checkpoint);
 
@@ -2252,7 +2248,6 @@ internal static partial class CliPersistentStateRunner
                 // later notes are replaced by Finalize's earlier snapshot.
                 PersistIfTargetGoalChangedSinceLoad(kernel);
                 currentGoal = kernel.GetGoal(goalId);
-                PublishSweepEvents();
             }
             return shouldSave;
         }
@@ -2278,9 +2273,6 @@ internal static partial class CliPersistentStateRunner
         {
             PersistIfTargetGoalChangedSinceLoad(kernel);
         }
-        if (!criticalCheckpointRejected)
-            PublishSweepEvents();
-
         return shouldSave;
 
         void PersistIfTargetGoalChangedSinceLoad(AgentOrchestratorKernel checkpoint)

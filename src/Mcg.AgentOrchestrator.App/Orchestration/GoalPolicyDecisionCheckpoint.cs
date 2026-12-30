@@ -20,70 +20,52 @@ internal static class GoalPolicyDecisionCheckpoint
         Action<string> emitProgress)
     {
         if (checkpointGoalTick is null || goalIds.Count == 0) return true;
-        // End-of-tick checkpoints include decisions staged before the tick. Keep the
-        // aggregates until the outcome tells us whether their timelines were discarded.
-        Dictionary<string, Goal>? checkpointGoals = null;
-        if (decisions is null)
+        bool HasPending(GoalId id) => kernel.RefreshState.TerminalWrites.ContainsKey(id) ||
+            kernel.Goals.Any(goal => goal.Id == id && goal.PendingTimeline.Count > 0);
+
+        // A rejected snapshot loses its mutations on rebase. This checkpoint still owns
+        // the decisions it observed, including those on goals evicted by the save callback.
+        var pending = (decisions ?? kernel.Goals.Where(goal => goalIds.Contains(goal.Id))
+                .SelectMany(goal => goal.PendingTimeline)
+                .Where(entry => entry.Kind == ProgressKind.GoalPolicyDecision).ToArray())
+            .GroupBy(entry => entry.GoalId).ToDictionary(group => group.Key, group => group.ToArray());
+
+        IReadOnlyList<GoalSnapshotCheckpointResult> Save(IReadOnlyCollection<GoalId> ids)
         {
-            var requested = goalIds.ToHashSet();
-            checkpointGoals = kernel.Goals.Where(goal => requested.Contains(goal.Id))
-                .ToDictionary(goal => goal.Id.Value, StringComparer.Ordinal);
+            var results = checkpointGoalTick(kernel, ids);
+            foreach (var result in results)
+            {
+                if (!result.IsDurable || result.SaveResult is not
+                    { Disposition: GoalSnapshotSaveDisposition.Skipped, PersistedSnapshot: { } stored })
+                    continue;
+
+                var id = new GoalId(result.GoalId);
+                if (!pending.TryGetValue(id, out var entries)) continue;
+
+                var tracked = kernel.Goals.FirstOrDefault(goal => goal.Id == id);
+                var current = tracked ?? Goal.FromSnapshot(stored with { CapturedPendingTimeline = [] });
+                var known = current.Timeline.Select(StateLogEntry.FromProgressEvent).ToHashSet();
+                foreach (var entry in entries)
+                    if (known.Add(StateLogEntry.FromProgressEvent(entry)))
+                        current.Append(entry);
+                if (tracked is null)
+                    kernel.RefreshState.TryStageEviction(stored, current);
+            }
+            return results;
         }
 
-        var outcomes = checkpointGoalTick(kernel, goalIds);
+        var outcomes = Save(goalIds);
         var durable = applyOutcomes(outcomes, goalIds);
-        decisions ??= CaptureSkippedDecisions(outcomes, checkpointGoals!).ToArray();
-        var missing = MissingDecisions(outcomes, decisions);
-        if (missing.Length == 0) return durable.Count == goalIds.Count;
+        var retry = outcomes.Where(outcome => outcome.IsDurable &&
+                outcome.SaveResult?.Disposition == GoalSnapshotSaveDisposition.Skipped)
+            .Select(outcome => new GoalId(outcome.GoalId))
+            .Where(HasPending).ToArray();
+        if (retry.Length == 0) return durable.Count == goalIds.Count;
 
-        // Durable includes a Skipped merge. Rebase may have removed these events from
-        // memory, so retry the original events once against the new authoritative baseline.
-        var retryIds = missing.Select(decision => decision.GoalId).Distinct().ToArray();
-        foreach (var decision in missing)
-        {
-            if (!kernel.Goals.Any(goal => goal.Id == decision.GoalId))
-            {
-                var saved = outcomes.Single(outcome => outcome.GoalId == decision.GoalId.Value).SaveResult!;
-                kernel.ReplaceGoalStateWithSnapshot(saved.PersistedSnapshot!, saved.PersistedHumanInputRequests ?? []);
-            }
-            LoggedGoalPolicyDecisionRestorer.Restore(kernel, decision);
-        }
-        var retryOutcomes = checkpointGoalTick(kernel, retryIds);
-        var retryDurable = applyOutcomes(retryOutcomes, retryIds);
-        var stillMissing = MissingDecisions(retryOutcomes, missing);
-        foreach (var decision in stillMissing)
-            emitProgress($"POLICY_DECISION_CHECKPOINT_MISSING goal={decision.GoalId.Value} disposition=not-stored");
-        return durable.Count == goalIds.Count && retryDurable.Count == retryIds.Length && stillMissing.Length == 0;
+        var retried = applyOutcomes(Save(retry), retry);
+        var remaining = retry.Where(HasPending).ToArray();
+        foreach (var id in remaining)
+            emitProgress($"Goal {id.Value} still has pending timeline entries after checkpoint retry.");
+        return durable.Count == goalIds.Count && retried.Count == retry.Length && remaining.Length == 0;
     }
-
-    private static IEnumerable<ProgressEvent> CaptureSkippedDecisions(
-        IReadOnlyList<GoalSnapshotCheckpointResult> outcomes, Dictionary<string, Goal> checkpointGoals)
-    {
-        foreach (var outcome in outcomes)
-        {
-            if (!outcome.IsDurable ||
-                outcome.SaveResult is not { Disposition: GoalSnapshotSaveDisposition.Skipped, PersistedSnapshot: not null } ||
-                !checkpointGoals.TryGetValue(outcome.GoalId, out var original))
-                continue;
-
-            // Deferred rows already belong to the store. Inspect only the in-memory
-            // rows submitted to the checkpoint, without loading the stored timeline.
-            foreach (var entry in original.ToSnapshot(includeDeferredRows: false).Timeline)
-            {
-                if (entry.Kind != ProgressKind.GoalPolicyDecision || entry.TaskId is not null) continue;
-                yield return new ProgressEvent(
-                    original.Id, null, entry.Kind, entry.Message, entry.OccurredAt, entry.RequeueSkipped,
-                    entry.OperatorGates, entry.OperatorIntentApplied, entry.HumanInputSuperseded, entry.TickOutcome,
-                    entry.Failure, entry.OperatorIntentCreatedAt, entry.PreTesterEvidence, entry.FindingEvidenceRequest,
-                    entry.PreReviewMappingSuppression, entry.TaskRetryCause, entry.ProviderUnavailableHold);
-            }
-        }
-    }
-
-    private static ProgressEvent[] MissingDecisions(
-        IReadOnlyList<GoalSnapshotCheckpointResult> outcomes, IReadOnlyList<ProgressEvent> decisions) =>
-        decisions.Where(decision => outcomes.Any(outcome => outcome.GoalId == decision.GoalId.Value &&
-            outcome.IsDurable && outcome.SaveResult?.PersistedSnapshot is { } stored &&
-            !stored.Timeline.Any(entry => entry.Kind == decision.Kind && entry.TaskId is null &&
-                entry.OccurredAt == decision.OccurredAt && entry.Message == decision.Message))).ToArray();
 }

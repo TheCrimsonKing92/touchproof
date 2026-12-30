@@ -115,7 +115,8 @@ internal sealed partial class ConductorBoardFillHost
             {
                 var path = Path.GetFullPath(draft.DraftPath!);
                 var coverage = AuthorBriefDraftService.BacklogCoverage(File.ReadAllText(path));
-                intake = _filingSeams!.Intake.File(new(draft.Id, path, draft.BacklogItemId, coverage), token);
+                intake = _filingSeams!.Intake.File(new(draft.Id, path, draft.BacklogItemId, coverage,
+                    new(draft.BacklogItemId, draft.ChangeStamp)), token);
             }
             catch (Exception exception)
             {
@@ -124,6 +125,9 @@ internal sealed partial class ConductorBoardFillHost
             }
             if (intake.IsPending)
                 return attempt;
+            if (intake.Kind == "failed" && intake.Reason.StartsWith("not-fileable:", StringComparison.Ordinal))
+                return Finish(attempt with { Result = "refused", Reason = intake.Reason, Intake = intake,
+                    Stdout = intake.Stdout, Stderr = intake.Stderr, ExitCode = intake.ExitCode, Terminal = true });
             if (intake.Kind is not ("filed" or "replayed") || string.IsNullOrWhiteSpace(intake.GoalId) || intake.ExitCode != 0)
                 return Finish(attempt with { Result = "failed", Reason = intake.Reason == "ok" ? "intake-failed" : intake.Reason,
                     GoalId = intake.GoalId, Stdout = intake.Stdout, Stderr = intake.Stderr, ExitCode = intake.ExitCode, Terminal = true });

@@ -9,4 +9,7 @@ public sealed record GoalCreationOperatorIntentPayload(
     IReadOnlyList<string> CreationArguments,
     int? BriefFileValueIndex,
     IReadOnlyList<AgentDefinition> Agents,
-    bool AllowTerminalSourceClaimTakeover);
+    bool AllowTerminalSourceClaimTakeover,
+    BoardFillItemPrecondition? BoardFillItem = null);
+
+public sealed record BoardFillItemPrecondition(string BacklogItemId, DateTimeOffset ChangeStamp);

@@ -7,27 +7,28 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class TerminalGoalSweepGoalEventsTests : CliCommandTestBase
 {
     [Xunit.Fact]
-    public void FailedEventAppendWarnsWithoutUndoingTerminalTaskClosure()
+    public async Task FailedEventAppendWarnsWithoutUndoingTerminalTaskClosure()
     {
         var root = CreateTempDirectory();
         var workspace = CreateRefinedWorkspace(root);
-        Directory.CreateDirectory(Path.GetDirectoryName(workspace.GoalLifecycleEventsDirectory)!);
-        File.WriteAllText(workspace.GoalLifecycleEventsDirectory, "blocks directory creation");
         var kernel = new AgentOrchestratorKernel();
         var task = new TaskSpec(TaskId.New(), "Stale work", AgentRole.Developer);
         var goal = kernel.CreateGoal("Superseded stale work", [task]);
         kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
         kernel = WithGoalStatus(kernel, goal.Id, GoalStatus.Superseded);
-        var repository = new InMemoryTransactionalStateRepository(kernel);
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(kernel);
+        var eventsPath = Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{goal.Id.Value}.jsonl");
+        using var blocked = File.Open(eventsPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var providers = new InMemoryModelProviderRegistry([]);
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = goal;
 
-        var output = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
+        var output = CaptureConsoleError(() => CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
             ["conduct", "--loop", "--max-iterations", "0"],
-            repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
-        var persisted = repository.LoadGoalAsync(goal.Id).GetAwaiter().GetResult()!;
+            repository, workspace, ref agents, providers, ref profiles, ref currentGoal)));
+        var persisted = (await repository.LoadGoalAsync(goal.Id))!;
 
         Xunit.Assert.Equal(GoalStatus.Superseded, persisted.Status);
         Xunit.Assert.Equal(WorkTaskStatus.Cancelled, persisted.Tasks.Single().Status);
@@ -36,7 +37,7 @@ public sealed class TerminalGoalSweepGoalEventsTests : CliCommandTestBase
     }
 
     [Xunit.Fact]
-    public void StartupSweepPersistsFailedGoalReopenDecisionToGoalJsonl()
+    public async Task StartupSweepPersistsFailedGoalReopenDecisionToGoalJsonl()
     {
         var root = CreateAcceptanceRepository();
         var workspace = CreateRefinedWorkspace(root);
@@ -46,7 +47,8 @@ public sealed class TerminalGoalSweepGoalEventsTests : CliCommandTestBase
         kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
         kernel = WithGoalStatus(kernel, goal.Id, GoalStatus.Failed);
         CommitGoalWork(root, goal.Id, "src/failed-goal-work.txt", "unmerged goal work");
-        var repository = new InMemoryTransactionalStateRepository(kernel);
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(kernel);
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var providers = new InMemoryModelProviderRegistry([]);
         var profiles = WorkerProfileCatalog.Default();
@@ -56,7 +58,7 @@ public sealed class TerminalGoalSweepGoalEventsTests : CliCommandTestBase
             ["conduct", goal.Id.Value[..8], "--loop", "--max-iterations", "1"],
             repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
-        var persisted = repository.LoadAsync().GetAwaiter().GetResult().GetGoal(goal.Id);
+        var persisted = (await repository.LoadAsync()).GetGoal(goal.Id);
         Xunit.Assert.Equal(GoalStatus.Active, persisted.Status);
         var eventsPath = Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{goal.Id.Value}.jsonl");
         Xunit.Assert.True(File.Exists(eventsPath));
@@ -75,7 +77,7 @@ public sealed class TerminalGoalSweepGoalEventsTests : CliCommandTestBase
     }
 
     [Xunit.Fact]
-    public void StartupSweepPersistsTerminalTaskClosureEventsToGoalJsonl()
+    public async Task StartupSweepPersistsTerminalTaskClosureEventsToGoalJsonl()
     {
         var root = CreateTempDirectory();
         var workspace = CreateRefinedWorkspace(root);
@@ -86,7 +88,8 @@ public sealed class TerminalGoalSweepGoalEventsTests : CliCommandTestBase
         kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
         kernel.ReportTaskProgress(goal.Id, failedTask.Id, WorkTaskStatus.Failed, "Earlier failure");
         kernel = WithGoalStatus(kernel, goal.Id, GoalStatus.Superseded);
-        var repository = new InMemoryTransactionalStateRepository(kernel);
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(kernel);
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var providers = new InMemoryModelProviderRegistry([]);
         var profiles = WorkerProfileCatalog.Default();

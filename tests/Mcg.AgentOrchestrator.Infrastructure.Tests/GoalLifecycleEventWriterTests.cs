@@ -39,6 +39,38 @@ public sealed class GoalLifecycleEventWriterTests
         finally { DeleteDirectory(root); }
     }
 
+    // A single kernel operation can interleave timeline entries and immediate lifecycle
+    // notifications. Checkpoint before each notification so this reader sees both in order.
+    private sealed class CheckpointingWriter(IGoalLifecycleEventWriter inner, Action save) : IGoalLifecycleEventWriter
+    {
+        public void AppendGoalStatusTransition(GoalId goalId, GoalStatus from, GoalStatus to, string site)
+        {
+            save();
+            inner.AppendGoalStatusTransition(goalId, from, to, site);
+        }
+
+        public void AppendTaskStatusTransition(GoalId goalId, TaskId taskId, WorkTaskStatus from, WorkTaskStatus to, string site)
+        {
+            save();
+            inner.AppendTaskStatusTransition(goalId, taskId, from, to, site);
+        }
+
+        public void AppendGoalCreated(GoalId goalId, string objective) => inner.AppendGoalCreated(goalId, objective);
+        public void AppendClarificationNeeded(GoalId goalId, string clarificationId) => inner.AppendClarificationNeeded(goalId, clarificationId);
+        public void AppendStaleClarificationDetected(GoalId goalId, IReadOnlyList<string> keys, string command) => inner.AppendStaleClarificationDetected(goalId, keys, command);
+        public void AppendTaskDispatched(GoalId goalId, TaskId taskId, AgentRole role, string workerName) => inner.AppendTaskDispatched(goalId, taskId, role, workerName);
+        public void AppendWorkerProgress(GoalId goalId, long stdoutBytes, long stderrBytes, DateTimeOffset lastProgressAt) => inner.AppendWorkerProgress(goalId, stdoutBytes, stderrBytes, lastProgressAt);
+        public void AppendAcceptanceResult(GoalId goalId, bool pass, IReadOnlyList<string> failures) => inner.AppendAcceptanceResult(goalId, pass, failures);
+        public void AppendAcceptanceCriterionWaived(GoalId goalId, string criterion, string actor, DateTimeOffset recordedAt, string reason, string hash) => inner.AppendAcceptanceCriterionWaived(goalId, criterion, actor, recordedAt, reason, hash);
+        public void AppendGoalLanded(GoalId goalId, string integrationBranch, string goalBranch) => inner.AppendGoalLanded(goalId, integrationBranch, goalBranch);
+        public void AppendGoalLandedFromAncestry(GoalId goalId, string goalBranch, string branchTip, string mainSha) => inner.AppendGoalLandedFromAncestry(goalId, goalBranch, branchTip, mainSha);
+        public void AppendGoalLandedFromMergeEvidence(GoalId goalId, string goalBranch, string integrateSha, string mainSha) => inner.AppendGoalLandedFromMergeEvidence(goalId, goalBranch, integrateSha, mainSha);
+        public void AppendGoalEscalated(GoalId goalId, GoalLifecycleState state, string reason, string source) => inner.AppendGoalEscalated(goalId, state, reason, source);
+        public void AppendCleanedUp(GoalId goalId) => inner.AppendCleanedUp(goalId);
+        public void AppendProgressiveReviewGlanceReceipt(GoalId goalId, TaskId taskId, string trigger, string inputsHash, string verdict, string note, int inputTokens, int outputTokens, int totalTokens, TimeSpan wallTime, string? model, string? profile) => inner.AppendProgressiveReviewGlanceReceipt(goalId, taskId, trigger, inputsHash, verdict, note, inputTokens, outputTokens, totalTokens, wallTime, model, profile);
+        public void AppendProgressiveReviewGlanceSummary(GoalId goalId, int totalGlances, int onTrack, int concern, int fundamentalMisdirection, int invalid, int totalTokens) => inner.AppendProgressiveReviewGlanceSummary(goalId, totalGlances, onTrack, concern, fundamentalMisdirection, invalid, totalTokens);
+    }
+
     [Xunit.Fact]
     public void KernelTimelineEventsWriteAppendOnlyJsonlInOrder()
     {
@@ -48,11 +80,13 @@ public sealed class GoalLifecycleEventWriterTests
             var workspace = OrchestratorWorkspace.ForDirectory(root);
             var kernel = new AgentOrchestratorKernel(new TestClock(new DateTimeOffset(2026, 7, 8, 1, 2, 3, TimeSpan.Zero)));
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-            kernel.SetEventWriter(writer);
+            var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+            kernel.SetEventWriter(new CheckpointingWriter(writer, () => repository.SaveAsync(kernel).GetAwaiter().GetResult()));
 
             var goal = kernel.CreateGoal(
                 "Event stream goal",
                 [new TaskSpec(TaskId.New(), "Implement event stream", AgentRole.Developer)]);
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
             kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
             var task = goal.Tasks[0];
             kernel.RecordTaskDispatch(
@@ -71,12 +105,14 @@ public sealed class GoalLifecycleEventWriterTests
                     DateTimeOffset.UtcNow,
                     WorkerResultPresent: true));
             kernel.CompleteGoal(goal.Id, "verified");
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
             writer.AppendGoalLanded(goal.Id, LandingExecutor.IntegrationBranchName, GoalWorktrees.BranchName(goal.Id));
             kernel.RequestHumanInput(
                 goal.Id,
                 task.Id,
                 "Record prospective acceptance evidence.",
                 kind: HumanWaitKind.ProspectiveAcceptanceEvidence);
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
 
             var path = Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{goal.Id.Value}.jsonl");
             var lines = File.ReadAllLines(path);
@@ -206,7 +242,7 @@ public sealed class GoalLifecycleEventWriterTests
         {
             InitializeRepository(root);
             var workspace = OrchestratorWorkspace.ForDirectory(root);
-            _ = CreateMigratedStateRepository(workspace.SqliteStatePath);
+            var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
             var kernel = new AgentOrchestratorKernel();
             kernel.SetEventWriter(writer);
@@ -271,6 +307,7 @@ public sealed class GoalLifecycleEventWriterTests
                 WorkerProfileCatalog.Default());
 
             var escalation = driver.AdvanceOnce(escalatedGoal, ConductorAutonomyPolicy.Manual);
+            repository.SaveAsync(kernel).GetAwaiter().GetResult();
 
             Xunit.Assert.IsType<ConductorAdvanceOutcome.Escalated>(escalation.Outcome);
             Xunit.Assert.Contains("GoalEscalated", EventTypes(workspace, escalatedGoal.Id));

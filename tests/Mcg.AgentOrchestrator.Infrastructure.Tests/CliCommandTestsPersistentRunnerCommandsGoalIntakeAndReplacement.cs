@@ -528,7 +528,6 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
-
         InvalidOperationException error;
         using (GoalCreationSideEffectDelivery.UseBeforeStateCommit(_ =>
         {
@@ -536,6 +535,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
             var competing = competingKernel.CreateGoal("Competing intake winner");
             competingKernel.SetGoalSourceBacklogItemLink(competing.Id, item.Id, SourceBacklogCoverage.Full);
             repository.SaveAsync(competingKernel).GetAwaiter().GetResult();
+            File.Delete(Path.Combine(workspace.GoalLifecycleEventsDirectory, $"{competing.Id.Value}.jsonl"));
         }))
         {
             error = Xunit.Assert.Throws<InvalidOperationException>(() => CaptureConsole(() =>
@@ -576,12 +576,12 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                 new ModelProfile("clarifying-refiner", "fake-model", ModelCapability.Text, SubscriptionMode.ApiKey),
                 Name: ModelFunctionPurposes.SpecRefiner)
         ]));
-        var repository = new InMemoryTransactionalStateRepository(new AgentOrchestratorKernel());
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(new AgentOrchestratorKernel());
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var providers = new InMemoryModelProviderRegistry([new ClarifyingGoalRefinerProvider()]);
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
-
         var output = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
             ["goal", "Create a goal whose ambiguous API contract needs an operator decision", "--epic", SeedCreationEpic(workspace)],
             repository,

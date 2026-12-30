@@ -6,7 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 /// Holds conductor dispatch projections until their critical snapshot checkpoint commits.
 /// Other lifecycle events retain their existing emission points.
 /// </summary>
-internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWriter inner) : IGoalLifecycleEventWriter
+internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWriter inner)
+    : IGoalLifecycleEventWriter
 {
     private readonly object _sync = new();
     private readonly Dictionary<GoalId, DispatchHold> _holds = [];
@@ -54,7 +55,12 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
         lock (_sync)
         {
             if (_holds.TryGetValue(goalId, out var hold))
+            {
+                var goal = hold.Kernel.Goals.FirstOrDefault(current => current.Id == goalId);
+                foreach (var entry in hold.Pending)
+                    goal?.RemoveStagedProgress(entry);
                 hold.Pending.Clear();
+            }
         }
     }
 

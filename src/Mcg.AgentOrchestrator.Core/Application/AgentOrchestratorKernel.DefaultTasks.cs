@@ -68,7 +68,6 @@ public sealed partial class AgentOrchestratorKernel
             _clock.UtcNow,
             payload);
         goal.Append(progressEvent);
-        _eventWriter.AppendTimelineEvent(progressEvent);
         return true;
     }
 
