@@ -34,7 +34,7 @@ public sealed class ConductorDriverTestsIncompleteScopeRetryContext
         try
         {
             var trxPath = Path.Combine(root, "candidate.trx");
-            ActionableRedFailureTrx.WriteFailureTrx(trxPath, TestIdentity);
+            ActionableRedFailureTrx.WriteFailureTrx(trxPath, IncompleteScopeRetryRecovery.TestIdentity);
             var result = RunRecovery(ClosingAccount + "\n" + ResultBlock,
                 receipts: [
                     (Receipt("newest", CandidateSha, trxPath), new DateTimeOffset(2026, 9, 27, 12, 0, 0, TimeSpan.Zero)),
@@ -45,7 +45,7 @@ public sealed class ConductorDriverTestsIncompleteScopeRetryContext
             Assert.Equal(4, result.Feedback.Count);
             Assert.StartsWith("Candidate failure detail:", result.Feedback[3], StringComparison.Ordinal);
             Assert.Contains("Candidate failure detail (receipt newest):", result.Feedback[3], StringComparison.Ordinal);
-            Assert.Contains("[FAIL] " + TestIdentity + " (Failed)", result.Feedback[3], StringComparison.Ordinal);
+            Assert.Contains("[FAIL] " + IncompleteScopeRetryRecovery.TestIdentity + " (Failed)", result.Feedback[3], StringComparison.Ordinal);
             Assert.Contains("fatal: synthetic too big", result.Feedback[3], StringComparison.Ordinal);
             Assert.Contains("fatal: synthetic too big", result.BriefSection, StringComparison.Ordinal);
             Assert.DoesNotContain("receipt earlier", result.Feedback[3], StringComparison.Ordinal);
@@ -71,7 +71,7 @@ public sealed class ConductorDriverTestsIncompleteScopeRetryContext
         try
         {
             var trxPath = Path.Combine(root, "candidate.trx");
-            ActionableRedFailureTrx.WriteFailureTrx(trxPath, TestIdentity);
+            ActionableRedFailureTrx.WriteFailureTrx(trxPath, IncompleteScopeRetryRecovery.TestIdentity);
             var sameTime = new DateTimeOffset(2026, 9, 27, 12, 0, 0, TimeSpan.Zero);
             var result = RunRecovery(ClosingAccount + "\n" + ResultBlock,
                 receipts: [
