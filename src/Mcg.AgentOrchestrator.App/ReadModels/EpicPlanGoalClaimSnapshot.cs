@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
@@ -31,7 +32,11 @@ internal sealed record EpicPlanGoalClaims(IReadOnlyDictionary<string, EpicPlanSo
         var delivered = linked.Concat(owner is null ? [] : new[] { owner })
             .Where(goal => goal.Status == nameof(GoalStatus.Completed)).DistinctBy(goal => goal.Id)
             .OrderBy(goal => goal.Id, StringComparer.Ordinal).ToArray();
-        return new(source.Status, ownerId, coverage, resolution, owner, linked, delivered);
+        var notDraftedCondition = source.Status == BacklogItemStatus.Open
+            ? BoardFillReadyItemSelector.IneligibleCondition(source,
+                linked.Any(goal => !EpicPlanSourceFacts.IsTerminal(goal.Status)))
+            : null;
+        return new(source.Status, ownerId, coverage, resolution, owner, linked, delivered, notDraftedCondition);
     }
 }
 

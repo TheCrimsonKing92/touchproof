@@ -13,6 +13,55 @@ public sealed class EpicPlanSourceFactsTests : CliCommandTestBase
 
     private readonly string root = CreateTempDirectory();
 
+    [Fact]
+    public async Task Open_owner_gated_slice_names_not_drafted_condition_in_both_views()
+    {
+        var (line, cli, console) = await ReadSliceViews("Requires owner decision", BacklogItemStatus.Open);
+        Assert.EndsWith("; not drafted: owner-gated", line);
+        Assert.Contains(line, cli);
+        Assert.Contains("  " + line, console);
+    }
+
+    [Theory]
+    [InlineData(BacklogItemStatus.Open)]
+    [InlineData(BacklogItemStatus.Done)]
+    public async Task Eligible_open_and_done_items_render_no_not_drafted_clause(BacklogItemStatus status)
+    {
+        var (line, cli, console) = await ReadSliceViews("", status);
+        Assert.DoesNotContain("not drafted", line);
+        Assert.DoesNotContain("not drafted", cli);
+        Assert.DoesNotContain(console, row => row.Contains("not drafted", StringComparison.Ordinal));
+        Assert.Contains(line, cli);
+        Assert.Contains("  " + line, console);
+    }
+
+    private async Task<(string Line, string Cli, IReadOnlyList<string> ConsoleLines)> ReadSliceViews(
+        string body, BacklogItemStatus status)
+    {
+        var workspace = CreateRefinedWorkspace(root);
+        var backlog = new BacklogStore(workspace.BacklogStorePath);
+        var source = await backlog.AddAsync("Umbrella scope", body);
+        var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
+        var epic = await portfolio.AddEpicAsync("Plan");
+        await portfolio.AssignBacklogItemToEpicAsync(source.Id, epic.Id);
+        await new EpicPlanStore(workspace.PortfolioStorePath).AddSliceAsync(epic.Id, source.Id);
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Delivered increment");
+        kernel.SetGoalSourceBacklogItemLink(goal.Id, source.Id, SourceBacklogCoverage.Slice);
+        kernel = WithStatus(kernel, goal.Id, GoalStatus.Completed);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel);
+        await PersistClaim(workspace, source.Id, goal.Id.Value, SourceBacklogCoverage.Slice);
+        await portfolio.AssignGoalToEpicAsync(goal.Id.Value, epic.Id);
+        if (status == BacklogItemStatus.Done) await backlog.CloseAsync(source.Id);
+
+        var view = EpicPlanStatusReader.Load(workspace, [epic])[epic.Id];
+        var facts = Assert.IsType<EpicPlanSourceFacts>(Assert.Single(view.Items).SourceFacts);
+        Assert.Equal(status, facts.SourceStatus);
+        var cli = ExecuteCliAndCapture(["epic-plan", epic.Id], new AgentOrchestratorKernel(), workspace);
+        var console = OwnerConsoleEpicPlanFormatter.Lines(new(epic, [], [], [], [], view), 1000);
+        return (facts.Render(), cli, console);
+    }
+
     [Theory]
     [InlineData("Slice", "Open", "RemainingScope", false)]
     [InlineData("Full", "Open", "ReconciliationRequired", false)]
