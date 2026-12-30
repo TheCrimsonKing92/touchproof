@@ -17,7 +17,14 @@ public sealed class PlannerOutputContractTests : WorkerDispatchTestSupport
     {
         var plan = ReadCanonicalArchivedFixture(
             E5c18520FixtureName,
-            "86A0C693C22296BC7E6517EB7A36384B99057288E057237278F364B3B65844F1");
+            "86A0C693C22296BC7E6517EB7A36384B99057288E057237278F364B3B65844F1")
+            .Replace("## Integration seams", """
+                ## New files
+                - `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorAcceptanceOwnershipTests.cs` (new file)
+                - `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorAcceptanceHandoffProcessTests.cs` (new file)
+
+                ## Integration seams
+                """, StringComparison.Ordinal);
 
         var succeeded = PlannerOutputContract.TryValidate(
             plan,

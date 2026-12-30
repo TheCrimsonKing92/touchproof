@@ -560,7 +560,8 @@ public sealed class TaskIntentDispatchAdmissionTests
         var planPath = Path.Combine(seed.Root, "plan.txt");
         var plan = File.ReadAllText(Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(),
             "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Fixtures", "PlannerOutputContract",
-            "658501ce-f6708f44-20260805012800.out.txt")).ReplaceLineEndings("\n");
+            "658501ce-f6708f44-20260805012800.out.txt")).ReplaceLineEndings("\n")
+            .Replace("## Integration seams", "## New files\n- `docs/negative-controls/658501ce.md` (new file)\n\n## Integration seams", StringComparison.Ordinal);
         // The disposable workspace has no Git index, so cite the fixture by its explicit path.
         File.WriteAllText(Path.Combine(seed.Root, "Admission.cs"), "// Task intent admission fixture.");
         var targetStart = plan.IndexOf("## Target seams and symbols", StringComparison.Ordinal);

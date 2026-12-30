@@ -459,17 +459,19 @@ internal static partial class PlannerOutputContract
         out string plan,
         out string diagnostic,
         IReadOnlyList<string>? acceptanceCriteria = null) =>
-        TryValidate(text, out plan, out diagnostic, out _, acceptanceCriteria, normalizedTargetEvidence: null);
+        TryValidate(text, out plan, out diagnostic, out _, out _, acceptanceCriteria, normalizedTargetEvidence: null);
 
     private static bool TryValidate(
         string text,
         out string plan,
         out string diagnostic,
         out string prefix,
+        out string newFiles,
         IReadOnlyList<string>? acceptanceCriteria,
         Func<string, string, bool>? normalizedTargetEvidence)
     {
         prefix = string.Empty;
+        newFiles = string.Empty;
         plan = string.Empty;
         diagnostic = string.Empty;
         var normalized = MarkdownHeadingNormalizer.SeparateInlineAtxHeadings(text);
@@ -502,6 +504,23 @@ internal static partial class PlannerOutputContract
                 externalHeading.Index + externalHeading.Length));
         }
 
+        var newFilesHeading = NewFilesHeading().Match(normalized);
+        if (newFilesHeading.Success && newFilesHeading.NextMatch().Success)
+        {
+            diagnostic = "duplicate section 'new files'";
+            return false;
+        }
+
+        if (newFilesHeading.Success)
+        {
+            sections.Add(("new files", newFilesHeading.Index, newFilesHeading.Index + newFilesHeading.Length));
+        }
+        else if (acceptanceCriteria is not null)
+        {
+            diagnostic = "missing required section 'new files'";
+            return false;
+        }
+
         sections.Sort((left, right) => left.Start.CompareTo(right.Start));
         for (var index = 0; index < sections.Count; index++)
         {
@@ -509,6 +528,19 @@ internal static partial class PlannerOutputContract
             var end = index + 1 < sections.Count ? sections[index + 1].Start : FindPlanEnd(normalized, section.BodyStart);
             var body = normalized[section.BodyStart..end].Trim();
             var heading = normalized[section.Start..section.BodyStart].Trim();
+            if (section.Label == "new files")
+            {
+                newFiles = body;
+                if (!ValidNewFilesBody(body))
+                {
+                    diagnostic = BuildSectionFailureDiagnostic(section.Label, heading, body,
+                        "List each backticked path with (new file), or state that no files are created.");
+                    return false;
+                }
+
+                continue;
+            }
+
             if (body.Length < 40)
             {
                 diagnostic = BuildSectionFailureDiagnostic(
@@ -570,20 +602,18 @@ internal static partial class PlannerOutputContract
     {
         var trackedFiles = new Lazy<string[]?>(() => ReadTrackedCitationPaths(readTrackedIndex?.Invoke() ??
             GitCli.RunWithRawUtf8Output(workingDirectory, "ls-files", "-z")));
-        if (!TryValidate(text, out plan, out diagnostic, out var prefix, acceptanceCriteria, revalidateDurablePlan
+        if (!TryValidate(text, out plan, out diagnostic, out var prefix, out var newFiles, acceptanceCriteria, revalidateDurablePlan
                 ? (body, normalized) => HasNormalizedTargetEvidence(body, normalized, trackedFiles)
                 : null))
         {
             return false;
         }
 
-        if (prefix.Length > 0 && !TryValidatePrefix(prefix, workingDirectory, trackedFiles, out diagnostic))
-        {
-            return false;
-        }
-
-        if (!TryResolveCitedPaths(plan, workingDirectory, trackedFiles, revalidateDurablePlan, acceptanceCriteria,
-                out var resolvedPlan, out diagnostic))
+        var declarations = EnumerateExplicitCitations(newFiles, workingDirectory, includeBareNames: true)
+            .Select(entry => entry.Candidate)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!TryResolveCitedPaths(plan, workingDirectory, trackedFiles, declarations, revalidateDurablePlan, acceptanceCriteria,
+                out var resolvedPlan, out diagnostic, prefix: prefix))
         {
             return false;
         }
@@ -594,7 +624,7 @@ internal static partial class PlannerOutputContract
 
     // Promoted artifacts retain the digest of the plan checked against the Planner's checkout.
     internal static bool TryValidatePromotedPlan(string text, out string diagnostic) =>
-        TryValidate(text, out _, out diagnostic, out _, acceptanceCriteria: null, normalizedTargetEvidence:
+        TryValidate(text, out _, out diagnostic, out _, out _, acceptanceCriteria: null, normalizedTargetEvidence:
             (body, normalized) => HasNormalizedTargetEvidence(body, normalized, trackedFiles: null));
 
     private static bool TryValidateCriterionMappings(
@@ -835,12 +865,14 @@ internal static partial class PlannerOutputContract
         string plan,
         string workingDirectory,
         Lazy<string[]?> trackedFiles,
+        HashSet<string> declarations,
         bool revalidateDurablePlan,
         IReadOnlyList<string>? acceptanceCriteria,
         out string resolvedPlan,
         out string diagnostic,
         (int Start, HashSet<int> FailedCitations)? repairLine = null,
-        PlannerMissingNewFileCitationList? missingCitations = null)
+        PlannerMissingNewFileCitationList? missingCitations = null,
+        string prefix = "")
     {
         resolvedPlan = plan;
         diagnostic = string.Empty;
@@ -919,6 +951,13 @@ internal static partial class PlannerOutputContract
         }
 
         var planWide = PlannerPlanWideNewFilePaths.Collect(targetSection, resolvedTargets, IsMarkedAsNewFile);
+        string? UniqueMarkedPath(string name) =>
+            planWide.UniquePathForFileName(name) ?? UniqueDeclaration(declarations, name);
+
+        var prefixPaths = MissingPrefixPaths(prefix, workingDirectory, trackedFiles, declarations, UniqueMarkedPath,
+            acceptanceCriteria is not null, candidate => planWide.Contains(candidate) ||
+                precedingCitations.TryGetValue(Path.GetFileName(candidate), out var matches) &&
+                matches.Any(item => item.IsNewFile && string.Equals(item.Path, candidate, StringComparison.OrdinalIgnoreCase)));
         foreach (var target in resolvedTargets)
         {
             var (citationIndex, match, lineStart, citation, citedPath, candidate, candidateCasingRoot,
@@ -936,7 +975,7 @@ internal static partial class PlannerOutputContract
                 (citationGroup.Length - citationGroup.Value.TrimStart().Length);
             var inheritedNewFileMarker = false;
             if (!hasExplicitDirectory && !isFullyQualifiedCitation && !fromPreceding &&
-                planWide.UniquePathForFileName(citedPath) is { } markedPath &&
+                UniqueMarkedPath(citedPath) is { } markedPath &&
                 !File.Exists(candidate) && !Directory.Exists(candidate) &&
                 (trackedFiles.Value is not { } repositoryPaths ||
                  ResolveRepositoryFilesByName(repositoryPaths, citedPath).Length == 0))
@@ -948,6 +987,7 @@ internal static partial class PlannerOutputContract
 
             inheritedNewFileMarker = inheritedNewFileMarker ||
                 markedTargetPaths.Contains(candidate) ||
+                declarations.Contains(candidate) ||
                 planWide.Contains(candidate) ||
                 precedingCitations.TryGetValue(Path.GetFileName(candidate), out var priorMatches) &&
                 priorMatches.Any(item =>
@@ -1052,7 +1092,7 @@ internal static partial class PlannerOutputContract
 
                     // Compare the same citation slots before and after replacing the ambiguous path.
                     var originalFailures = new HashSet<int>();
-                    TryResolveCitedPaths(plan, workingDirectory, trackedFiles, revalidateDurablePlan,
+                    TryResolveCitedPaths(plan, workingDirectory, trackedFiles, declarations, revalidateDurablePlan,
                         acceptanceCriteria, out _, out _, repairLine: (lineStart, originalFailures));
                     var usable = matches.Where(path =>
                     {
@@ -1065,7 +1105,7 @@ internal static partial class PlannerOutputContract
                             plan.AsSpan(citationStart + citedPath.Length));
                         var repairedFailures = new HashSet<int>();
                         return TryValidate(repairedPlan, out _, out _, acceptanceCriteria) &&
-                            TryResolveCitedPaths(repairedPlan, workingDirectory, trackedFiles, revalidateDurablePlan,
+                            TryResolveCitedPaths(repairedPlan, workingDirectory, trackedFiles, declarations, revalidateDurablePlan,
                                 acceptanceCriteria, out _, out _, repairLine: (lineStart, repairedFailures)) &&
                             repairedFailures.IsSubsetOf(originalFailures);
                     }).Take(2).ToArray();
@@ -1195,6 +1235,17 @@ internal static partial class PlannerOutputContract
             return false;
         }
 
+        if (prefixPaths.Count > 0)
+        {
+            var paths = string.Join(", ", prefixPaths.Select(entry => QuoteDiagnosticPath(entry.Path)));
+            diagnostic = prefixPaths.Any(entry => entry.Marked)
+                ? $"New-file markers before the first required section are ignored: {paths}. "
+                : $"Unmarked new-file citations before the first required section: {paths}. ";
+            diagnostic += "Mark each path as a new file inside the plan sections or list it under ## New files. " +
+                NewFileCitationMarkerRule.AcceptedMarkersSentence;
+            return false;
+        }
+
         foreach (var substitution in substitutions.OrderByDescending(item => item.Start))
         {
             resolvedPlan = resolvedPlan[..substitution.Start] +
@@ -1223,12 +1274,20 @@ internal static partial class PlannerOutputContract
         string OtherMissingCitations(string firstCandidate)
         {
             var paths = PlannerMissingNewFileCitationList.Collect(firstCandidate, list =>
-                TryResolveCitedPaths(plan, workingDirectory, trackedFiles, revalidateDurablePlan,
-                    acceptanceCriteria, out _, out _, missingCitations: list));
-            return paths.Count == 0
+            {
+                foreach (var (candidate, path, _) in prefixPaths)
+                    list.Add(candidate, path);
+
+                TryResolveCitedPaths(plan, workingDirectory, trackedFiles, declarations, revalidateDurablePlan,
+                    acceptanceCriteria, out _, out _, missingCitations: list);
+            });
+            var markerNote = prefixPaths.Any(entry => entry.Marked)
+                ? Environment.NewLine + "New-file markers before the first required section are ignored."
+                : string.Empty;
+            return markerNote + (paths.Count == 0
                 ? string.Empty
                 : Environment.NewLine + "Other unmarked new-file citations: " +
-                    string.Join(", ", paths.Select(path => $"'{path}'"));
+                    string.Join(", ", paths.Select(path => $"'{path}'")));
         }
 
         bool RecordRepairFailure(int citationIndex)
@@ -1626,34 +1685,79 @@ internal static partial class PlannerOutputContract
         return true;
     }
 
-    private static bool TryValidatePrefix(
+    private static bool ValidNewFilesBody(string body)
+    {
+        if (NoFilesCreated().IsMatch(body))
+            return !body.Contains('`') && !body.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Any(word => CitedFilePath().IsMatch(word.TrimEnd('.', ',', ';')));
+
+        var citations = BacktickedCitation().Matches(body);
+        return citations.Count > 0 && citations.All(match =>
+        {
+            var citation = match.Groups["citation"].Value.Trim();
+            var path = NormalizeCitedPath(citation);
+            return path is not null && path == citation && path.IndexOfAny(['*', '?']) < 0 &&
+                !BracePlaceholder().IsMatch(path) && IsMarkedAsNewFile(body, match);
+        });
+    }
+
+    [GeneratedRegex(@"(?im)^[ \t]{0,3}##[ \t]+new[ \t]+files[ \t]*\r?$")]
+    private static partial Regex NewFilesHeading();
+
+    [GeneratedRegex(@"(?i)\b(?:no (?:new )?files?(?: (?:are|is|will be|to be))? (?:created|added)|(?:create|add) no (?:new )?files|no new files|none)\b")]
+    private static partial Regex NoFilesCreated();
+
+    private static string? UniqueDeclaration(HashSet<string> declarations, string name)
+    {
+        var matches = declarations
+            .Where(path => string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private static List<(string Candidate, string Path, bool Marked)> MissingPrefixPaths(
         string prefix,
         string workingDirectory,
         Lazy<string[]?> trackedFiles,
-        out string diagnostic)
+        HashSet<string> declarations,
+        Func<string, string?> uniqueMarkedPath,
+        bool checkUnmarked,
+        Func<string, bool> markedInPlan)
     {
-        var missing = new List<string>();
+        var missing = new List<(string Candidate, string Path, bool Marked)>();
+        if (prefix.Length == 0)
+            return missing;
+
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (path, candidate, isNewFile) in EnumerateExplicitCitations(prefix, workingDirectory))
+        foreach (var (path, candidate, isNewFile, match) in EnumerateExplicitCitations(prefix, workingDirectory, includeBareNames: true))
         {
-            if (!isNewFile || path.IndexOfAny(['*', '?', '[', ']']) >= 0 || BracePlaceholder().IsMatch(path) ||
-                File.Exists(candidate) || Directory.Exists(candidate))
+            var hasDirectory = path.Contains('/') || path.Contains('\\');
+            if (declarations.Contains(candidate) || markedInPlan(candidate) ||
+                !isNewFile && (!checkUnmarked || !CitedFilePath().IsMatch(match.Groups["citation"].Value.Trim())) ||
+                path.IndexOfAny(['*', '?', '[', ']']) >= 0 || BracePlaceholder().IsMatch(path) ||
+                File.Exists(candidate) || Directory.Exists(candidate) ||
+                CandidatePathSuffixes.Any(suffix => PathExistsWithExactCasing(candidate + suffix, workingDirectory)) ||
+                PlannerTestProjectPathResolver.ExistsUnderTestProject(workingDirectory, path, candidate, hasDirectory, PathExistsWithExactCasing) ||
+                PlannerSearchPatternMention.IsSearchPatternMention(prefix, match.Index) ||
+                PlannerFixturePathMarker.IsMarkedFixturePath(prefix, match.Index + match.Length, path, candidate, hasDirectory) ||
+                PlannerStringValueMarker.IsMarkedStringValue(prefix, match.Index + match.Length, path, candidate) ||
+                IsRuntimeJsonArtifactMention(path))
             {
                 continue;
             }
 
             var relative = Path.GetRelativePath(workingDirectory, candidate).Replace('\\', '/');
+            if (!hasDirectory && (uniqueMarkedPath(path) is not null ||
+                trackedFiles.Value is { } tracked && ResolveRepositoryFilesByName(tracked, path).Length > 0))
+                continue;
+
             if (seen.Add(relative) && trackedFiles.Value?.Contains(relative, StringComparer.OrdinalIgnoreCase) != true)
             {
-                missing.Add(QuoteDiagnosticPath(path));
+                missing.Add((candidate, path, isNewFile));
             }
         }
 
-        diagnostic = missing.Count == 0
-            ? string.Empty
-            : $"New-file markers before the first required section are ignored: {string.Join(", ", missing)}. " +
-              "Mark each path as a new file inside the plan sections. " + NewFileCitationMarkerRule.AcceptedMarkersSentence;
-        return missing.Count == 0;
+        return missing;
     }
 
     private static Dictionary<string, List<(string Path, bool IsNewFile)>> CollectExplicitCitations(
@@ -1661,7 +1765,7 @@ internal static partial class PlannerOutputContract
         string workingDirectory)
     {
         var citations = new Dictionary<string, List<(string Path, bool IsNewFile)>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (_, candidate, isNewFile) in EnumerateExplicitCitations(text, workingDirectory))
+        foreach (var (_, candidate, isNewFile, _) in EnumerateExplicitCitations(text, workingDirectory))
         {
             var fileName = Path.GetFileName(candidate);
             if (!citations.TryGetValue(fileName, out var matches))
@@ -1676,15 +1780,16 @@ internal static partial class PlannerOutputContract
         return citations;
     }
 
-    private static IEnumerable<(string Path, string Candidate, bool IsNewFile)> EnumerateExplicitCitations(
+    private static IEnumerable<(string Path, string Candidate, bool IsNewFile, Match Match)> EnumerateExplicitCitations(
         string text,
-        string workingDirectory)
+        string workingDirectory,
+        bool includeBareNames = false)
     {
         foreach (Match match in BacktickedCitation().Matches(text))
         {
             var citedPath = NormalizeCitedPath(match.Groups["citation"].Value.Trim());
             if (citedPath is null ||
-                (!citedPath.Contains('/') && !citedPath.Contains('\\')))
+                (!includeBareNames && !citedPath.Contains('/') && !citedPath.Contains('\\')))
             {
                 continue;
             }
@@ -1698,7 +1803,7 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
-            yield return (citedPath, candidate, IsMarkedAsNewFile(text, match));
+            yield return (citedPath, candidate, IsMarkedAsNewFile(text, match), match);
         }
     }
 

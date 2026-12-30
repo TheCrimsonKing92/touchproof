@@ -60,7 +60,7 @@ public sealed class AgentOutputDirectivesPlannerLineRulesTests
             "Planner: print the complete decision-changing plan in stdout before WORKER_RESULT; stdout is authoritative. ",
             "Artifacts are optional fallbacks if stdout parsing fails; a summary or private model-home file path alone is invalid. ",
             "Use these exact substantive headings: ## Premise validity; ## Acceptance criteria mapping; ## Target seams and symbols; ",
-            "## Ownership and lifecycle; ## External and edge contracts; ## Integration seams; ## Verification commands and classes; ## Risks and stop conditions. ",
+            "## Ownership and lifecycle; ## External and edge contracts; ## New files; ## Integration seams; ## Verification commands and classes; ## Risks and stop conditions. ",
             "Map every numbered acceptance criterion, and state valid/invalid premise evidence, backticked file/symbol citations, the owner/lifecycle decision, external and unhappy-path contracts, integration sequence, ",
             "For every criterion mapping use `disposition=planned; plan=<mapping>` or `disposition=undecidable; would-settle=<evidence>; required-source=<producer/store>; unavailable-because=<reason>`. ",
             "An undecidable criterion does not block other criteria and requires `blockers: none` when no operator action is needed. ",
