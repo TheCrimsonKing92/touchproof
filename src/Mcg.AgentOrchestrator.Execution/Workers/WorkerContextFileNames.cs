@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -31,5 +32,12 @@ internal static class WorkerContextFileNames
         ContextBudget, SelectedSkills, SourceSurvey,
         DiffSummary, SubscriptionPreflight, Digest,
         Manifest, ContextPackage, ArtifactRegistry,
+        LinkedBacklogRecordEvidence.FileName,
+        OrchestratorWorktreeGitExclude.HandoffFileName,
+        CriteriaSelfCheckPromptContext.FileName,
+        WorkerStandingRules.ContextFileName,
+        WorkerStandingRules.PlannerContextFileName,
+        WorkerSandboxPreparer.MarkerFileName,
+        WorkerSandboxPreparer.ReceiptFileName,
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 }

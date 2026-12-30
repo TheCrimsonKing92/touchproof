@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each validation uses an isolated worktree and a stubbed index.
@@ -29,8 +30,16 @@ public sealed class PlannerOutputContractContextFileCitationTests : WorkerDispat
     public void AllHoldsExactlyTheWriterContextFileNames()
     {
         var names = WorkerContextFileNames.All;
-        Xunit.Assert.Equal(18, names.Count);
-        Xunit.Assert.True(names.SetEquals(ExpectedNames));
+        Xunit.Assert.Equal(25, names.Count);
+        Xunit.Assert.True(names.SetEquals(ExpectedNames.Concat([
+            LinkedBacklogRecordEvidence.FileName,
+            OrchestratorWorktreeGitExclude.HandoffFileName,
+            CriteriaSelfCheckPromptContext.FileName,
+            WorkerStandingRules.ContextFileName,
+            WorkerStandingRules.PlannerContextFileName,
+            WorkerSandboxPreparer.MarkerFileName,
+            WorkerSandboxPreparer.ReceiptFileName,
+        ])));
         Xunit.Assert.True(names.Contains("PRIOR-GOAL-EVIDENCE.MD"));
     }
 
@@ -47,6 +56,17 @@ public sealed class PlannerOutputContractContextFileCitationTests : WorkerDispat
     public void AcceptsContextFileCitedInResearchPrefix()
     {
         Xunit.Assert.True(Validate(CreateTempDirectory(), "prior-goal-evidence.md", true, out var diagnostic), diagnostic);
+    }
+
+    [Xunit.Fact]
+    public void AcceptsHandoffAndLinkedBacklogNamesInResearchPrefix()
+    {
+        var root = CreateTempDirectory();
+        File.WriteAllText(Path.Combine(root, "seed.txt"), "Seed");
+        var plan = "## Prior goal evidence\nInspect `linked-backlog-record.md` and `.orchestrator-handoff.md`.\n\n"
+            + PlannerContractPlanFixture();
+        Xunit.Assert.True(PlannerOutputContract.TryValidatePlan(plan, root, out _, out var diagnostic,
+            ["Check the paths."], readTrackedIndex: () => new GitCli.GitResult(0, string.Empty, string.Empty)), diagnostic);
     }
 
     [Xunit.Fact]
