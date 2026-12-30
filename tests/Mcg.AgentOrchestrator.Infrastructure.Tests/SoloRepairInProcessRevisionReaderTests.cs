@@ -61,7 +61,7 @@ public sealed class SoloRepairInProcessRevisionReaderTests
         Git(repo, "repack", "-adq");
         Git(repo, "prune-packed");
         var expected = ReadGitPair(worktree);
-        Assert.False(GitMetadataLookup.TryAnswerRead(worktree, ["rev-parse", "main^{commit}"],
+        Assert.True(GitMetadataLookup.TryAnswerRead(worktree, ["rev-parse", "main^{commit}"],
             Environment.GetEnvironmentVariable, out _));
 
         using var launches = new Recording();
