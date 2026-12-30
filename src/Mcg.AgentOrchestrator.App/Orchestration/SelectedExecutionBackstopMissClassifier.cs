@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Core;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class SelectedExecutionBackstopMissClassifier
@@ -14,12 +16,11 @@ internal static class SelectedExecutionBackstopMissClassifier
         var isMiss = false;
         foreach (var identity in failingTests)
         {
-            var test = identity.Trim();
-            var arguments = test.IndexOf('(');
-            if (arguments >= 0) test = test[..arguments];
-            var method = test.LastIndexOf('.');
+            var test = TestIdentity.Parse(identity.Trim());
             // Keep namespace and generic spelling: a lossy match cannot establish a miss.
-            if (method > 0 && skipped.Contains(test[..method].Replace('+', '.'))) isMiss = true;
+            var key = string.Join(".", test.NestedClassChain.Prepend(test.OuterClass));
+            if (test.Namespace.Length > 0) key = test.Namespace + "." + key;
+            if (test.Method.Length > 0 && key.Length > 0 && skipped.Contains(key)) isMiss = true;
             else unmatched.Add(identity);
         }
         return (isMiss, unmatched, isMiss ? [] : landings.Where(landing => landing.RecordUnreadable).ToArray());
