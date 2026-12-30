@@ -96,9 +96,12 @@ internal static class ConductorLandingBlockerRecorder
                     ? NextActions.TryGetValue(typed.DiscriminatingEvidence, out var action)
                         ? action : (Actor: "unmapped", Verb: "unmapped")
                     : (Actor: ownerNext.Actor, Verb: ownerNext.Verb);
+                var identity = kind + ":" + held.StableIdentity;
+                var sameTypedIdentity = held.StableIdentity is not null &&
+                    current.LandingBlocker is { } prior && prior.Kind == kind && prior.Identity == identity;
                 changed = current.ObserveLandingBlocker(new GoalLandingBlocker(
                     kind, held.Reason.Replace('\r', ' ').Replace('\n', ' '),
-                    kind + ":" + (held.StableIdentity ?? ""), observedAt, next.Actor, next.Verb));
+                    identity, observedAt, next.Actor, next.Verb)) && !sameTypedIdentity;
             }
             else if (outcome is ConductorAdvanceOutcome.Escalated escalated
                 && (escalated.State == GoalLifecycleState.Verified || current.Status == GoalStatus.Verified)

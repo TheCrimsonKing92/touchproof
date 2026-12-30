@@ -340,6 +340,7 @@ internal sealed partial class ConductorBatchLoop
         var reapedGoals = new HashSet<string>(StringComparer.Ordinal);
         var retryCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var lastGoalDisposition = new Dictionary<string, string>(StringComparer.Ordinal);
+        var heldJournal = new HeldDecisionJournal();
         var unscopedDispatchableTicks = new Dictionary<string, int>(StringComparer.Ordinal);
         var goalProjectionCache = new GoalProjectionCache();
         var clampedRechecks = new HashSet<RetryDiagnosticKey>();
@@ -741,19 +742,18 @@ internal sealed partial class ConductorBatchLoop
                     kernel.HumanInputRequests, _utcNow());
             var goalProgressLine = FormatGoalProgressLine(label, result.Outcome, slotIndex, authorEligible);
             pass.ProgressFields[goalProgressLine] = GoalProgressEventFields.From(goal.Id.Value, result.Outcome, slotIndex, authorEligible);
-            if (!AdmissionFactsPendingAdmission.IsPending(result) && ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(
-                goal.Id.Value,
-                goalProgressLine,
-                lastGoalDisposition,
-                pass.ChangedGoalLines,
-                ShouldAlwaysEmitDisposition(result.Outcome))))
+            var disposition = AdmissionFactsPendingAdmission.IsPending(result) ? default :
+                ConductorTickStepLedger.Measure("walk-disposition", () => heldJournal.Record(goal.Id.Value, result.Outcome,
+                    goalProgressLine, lastGoalDisposition, pass.ChangedGoalLines, ShouldAlwaysEmitDisposition(result.Outcome)));
+            if (disposition.DisplayChanged)
             {
                 if (!result.IsHeld)
                     pass.ChangedGoalIds.Add(goal.Id);
                 Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {label} [{policy.Name}] → {ConductorOutcomeText.Format(result.Outcome)}");
+            }
+            if (disposition.Journal)
                 ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {pass.Tick}: {ConductorOutcomeText.Format(result.Outcome)}",
                     VerifiedAcceptanceEscalationDecision.BuildTickOutcomePayload(result.Outcome)));
-            }
 
             if (result.WasExecuted)        { pass.Advanced++; }
             else if (result.IsHeld)        { pass.Held++; }

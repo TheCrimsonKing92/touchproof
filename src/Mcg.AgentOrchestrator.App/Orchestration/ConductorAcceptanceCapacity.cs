@@ -16,10 +16,22 @@ internal static class ConductorAcceptanceCapacity
                 !TrainEjectionReport.TryGetCohortMemberHold(driver, goal.Id, out var detail, sweep: false))
                 continue;
 
-            results[goal.Id.Value] = new ParallelLandingOutcome(
-                ConductorBatchLoop.CohortMemberHeld(goal, policy, detail), SlotIndex: null);
+            var result = ConductorBatchLoop.CohortMemberHeld(goal, policy, detail);
+            var held = (ConductorAdvanceOutcome.Held)result.Outcome;
+            results[goal.Id.Value] = new ParallelLandingOutcome(result with
+            {
+                Outcome = held with { StableIdentity = driver.GetCohortGateHoldIdentity(goal.Id) }
+            }, SlotIndex: null);
             emit($"ACCEPTANCE_COHORT tick={tick} goal={goal.Id.Value[..8]} result=held {detail}");
         }
+    }
+
+    internal static string? CohortGateHoldIdentity(IEnumerable<KeyValuePair<string, CohortGateRun>> runs, GoalId goalId)
+    {
+        foreach (var (key, run) in runs)
+            if (run.MemberGoalIds.Contains(goalId.Value))
+                return $"cohort-gate-inflight:{key}:{run.PairFingerprint}:{run.StartedAt.UtcTicks}";
+        return null;
     }
 
     internal static ConductorAcceptanceCapacitySnapshot CaptureActive(

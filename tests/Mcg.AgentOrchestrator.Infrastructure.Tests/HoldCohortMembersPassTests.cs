@@ -129,6 +129,9 @@ public sealed class HoldCohortMembersPassTests
             ConductorBatchLoop.HoldCohortMembers([fixture.Goals[0], fixture.Goals[4], fixture.Goals[2]],
                 results, fixture.Driver, ConductorAutonomyPolicy.Conservative, 7, lines);
 
+            var identity = fixture.Driver.GetCohortGateHoldIdentity(fixture.Goals[0].Id);
+            Assert.NotNull(identity);
+            Assert.StartsWith("cohort-gate-inflight:", identity);
             Assert.Equal(2, results.Count);
             Assert.Equal(new ParallelLandingOutcome(new ConductorAdvanceResult(
                 "00000000000000000000000000000001", "00000000", "Conservative",
@@ -137,7 +140,7 @@ public sealed class HoldCohortMembersPassTests
                     "owner=00000000000000000000000000000001+00000000000000000000000000000002 " +
                     "fingerprint=00000000000000000000000000000001:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:" +
                     "00000000000000000000000000000002:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:" +
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa elapsed_ms=180000")
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa elapsed_ms=180000", identity)
                 { Owner = ConductorHoldOwner.BackgroundAttempt }), null), results[fixture.Goals[0].Id.Value]);
             Assert.Equal(waiting with
             {

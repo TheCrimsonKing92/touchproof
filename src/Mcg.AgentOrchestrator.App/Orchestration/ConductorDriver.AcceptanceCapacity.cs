@@ -13,8 +13,8 @@ internal sealed record ConductorAcceptanceCapacitySnapshot(
 
 internal sealed partial class ConductorDriver
 {
-    internal ConductorAcceptanceCapacitySnapshot GetActiveAcceptanceCohortCapacity() =>
-        ConductorAcceptanceCapacity.CaptureActive(_cohortGateRuns);
+    internal ConductorAcceptanceCapacitySnapshot GetActiveAcceptanceCohortCapacity() => ConductorAcceptanceCapacity.CaptureActive(_cohortGateRuns);
+    internal string? GetCohortGateHoldIdentity(Core.GoalId goalId) => ConductorAcceptanceCapacity.CohortGateHoldIdentity(_cohortGateRuns, goalId);
 
     internal IEnumerable<string> GetUnsettledGroupedGateIdentities(string? onlyGoalId) =>
         ConductorAcceptanceCapacity.GetUnsettledGroupedGateIdentities(_cohortGateRuns, _groupedGateAttempts, onlyGoalId);
