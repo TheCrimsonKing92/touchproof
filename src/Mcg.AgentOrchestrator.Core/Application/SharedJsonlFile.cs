@@ -79,22 +79,20 @@ public static class SharedJsonlFile
     private static void AppendPayload(string path, string payload, Action<int>? retryObserver)
     {
         var bytes = Utf8WithoutBom.GetBytes(payload);
-        using var stream = OpenAppendStream(path, retryObserver);
+        using var stream = OpenWithShareRetry(
+            path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete, retryObserver, bufferSize: 1);
         stream.Write(bytes);
     }
 
-    private static FileStream OpenAppendStream(string path, Action<int>? retryObserver)
+    internal static FileStream OpenWithShareRetry(
+        string path, FileMode mode, FileAccess access, FileShare share,
+        Action<int>? retryObserver = null, int bufferSize = 4096)
     {
         for (var retry = 0; ; retry++)
         {
             try
             {
-                return new FileStream(
-                    path,
-                    FileMode.Append,
-                    FileAccess.Write,
-                    FileShare.Read | FileShare.Delete,
-                    bufferSize: 1);
+                return new FileStream(path, mode, access, share, bufferSize);
             }
             catch (IOException ex) when (IsShareViolation(ex) && retry < MaximumShareViolationRetries)
             {

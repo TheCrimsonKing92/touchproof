@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -62,6 +63,48 @@ public sealed class GoalLifecycleEventWriterSharedCursorTests : IDisposable
         Assert.Equal("ClarificationNeeded", appended["eventType"]!.GetValue<string>());
         Assert.Equal(1, appended["cursor"]!.GetValue<int>());
         Assert.Null(reader.ReadLine());
+    }
+
+    [Fact]
+    public void JournalAppendRetriesTransientExclusiveHandle()
+    {
+        Writer().AppendGoalCreated(_goal, "created");
+        var original = File.ReadAllLines(EventPath).Single();
+        var entry = new JsonObject
+        {
+            ["eventType"] = "ClarificationNeeded",
+            ["goalId"] = _goal.Value,
+            ["deliveryId"] = "transient-delivery"
+        };
+        using var holder = File.Open(EventPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var appendThread = Thread.CurrentThread;
+        var sawViolation = false;
+
+        // Release at the failed open, before the journal can retry or propagate the exception.
+        void ReleaseOnViolation(object? sender, FirstChanceExceptionEventArgs args)
+        {
+            if (Thread.CurrentThread == appendThread && args.Exception is IOException error &&
+                (error.HResult & 0xFFFF) is 32 or 33)
+            {
+                sawViolation = true;
+                holder.Dispose();
+            }
+        }
+
+        AppDomain.CurrentDomain.FirstChanceException += ReleaseOnViolation;
+        try
+        {
+            Assert.True(GoalEventsJournal.Append(EventPath, entry));
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= ReleaseOnViolation;
+        }
+
+        Assert.True(sawViolation);
+        Assert.False(GoalEventsJournal.Append(EventPath, entry));
+        Assert.Equal(new[] { 0, 1 }, Cursors());
+        Assert.Equal(new[] { original, entry.ToJsonString() }, File.ReadAllLines(EventPath));
     }
 
     [Theory]

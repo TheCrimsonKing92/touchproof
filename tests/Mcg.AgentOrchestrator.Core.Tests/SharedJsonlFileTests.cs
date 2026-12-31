@@ -3,6 +3,56 @@ using Mcg.AgentOrchestrator.Core;
 public sealed class SharedJsonlFileTests
 {
     [Xunit.Fact]
+    public void OpenWithShareRetry_ReleasedHandleReturnsUsableStream()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var path = CreateJournalPath(root);
+            using var holder = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var retries = new List<int>();
+            using var stream = SharedJsonlFile.OpenWithShareRetry(
+                path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, retry =>
+                {
+                    retries.Add(retry);
+                    holder.Dispose();
+                });
+
+            Assert.Equal(new[] { 1 }, retries);
+            stream.WriteByte(42);
+            stream.Position = 0;
+            Assert.Equal(42, stream.ReadByte());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Xunit.Fact]
+    public void OpenWithShareRetry_PersistentViolationThrowsAfterRetryLimit()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var path = CreateJournalPath(root);
+            using var holder = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var retries = new List<int>();
+
+            Assert.Throws<IOException>(() =>
+            {
+                using var stream = SharedJsonlFile.OpenWithShareRetry(
+                    path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, retries.Add);
+            });
+            Assert.Equal(Enumerable.Range(1, SharedJsonlFile.MaximumShareViolationRetries), retries);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Xunit.Fact]
     public void TryAppendLine_MissingParentDirectory_CreatesDirectoryAndAppends()
     {
         var root = CreateTempDirectory();
