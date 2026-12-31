@@ -78,13 +78,16 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
     private readonly Dictionary<int, DateTimeOffset> _launched = [];
     private readonly Action<int>? _leaseRetryDelay;
     private readonly Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? _liveGateHolders;
+    private readonly Func<IReadOnlyList<SpawnRegistryEntry>>? _activeWorkers;
     internal const int LeaseOpenAttempts = 40;
 
     internal SystemConductorSupervisorHandoffSeam(string directory, Action<int>? leaseRetryDelay = null,
-        Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders = null)
+        Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders = null,
+        Func<IReadOnlyList<SpawnRegistryEntry>>? activeWorkers = null)
     {
         _leaseRetryDelay = leaseRetryDelay;
         _liveGateHolders = liveGateHolders;
+        _activeWorkers = activeWorkers;
         _directory = directory;
         _leasePath = Path.Combine(directory, "conduct-supervisor.lock");
         IncomingRecordPath = Environment.GetEnvironmentVariable(InboundEnvironmentVariable);
@@ -232,10 +235,11 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
             catch (OperationCanceledException)
             {
                 var forcedStop = !process.HasExited;
-                if (forcedStop && OperatingSystem.IsWindows() && _liveGateHolders is not null)
+                if (forcedStop && OperatingSystem.IsWindows() &&
+                    (_liveGateHolders is not null || _activeWorkers is not null))
                 {
                     return MissingExitCode(ConductorForcedStop.Stop(process.Id, child.Process.StartedAt,
-                        () => process.Kill(), () => process.WaitForExit(5000), _liveGateHolders), forcedStop);
+                        () => process.Kill(), () => process.WaitForExit(5000), _liveGateHolders, _activeWorkers), forcedStop);
                 }
                 if (forcedStop)
                     process.Kill(entireProcessTree: true);
@@ -309,13 +313,24 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
 internal static class ConductorForcedStop
 {
     internal static bool Stop(int conductorPid, DateTimeOffset conductorStartedAt, Action killConductor,
-        Func<bool> confirmExit, Func<IReadOnlyList<AcceptanceHolderLeaseRecord>> liveGateHolders)
+        Func<bool> confirmExit, Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders,
+        Func<IReadOnlyList<SpawnRegistryEntry>>? activeWorkers = null)
     {
         var initial = WindowsNativeProcessInspection.ReadIdentityBoundDescendants(conductorPid);
         killConductor();
         var terminated = confirmExit();
 
-        var holders = liveGateHolders();
+        var holders = liveGateHolders?.Invoke() ?? [];
+        IReadOnlyList<SpawnRegistryEntry> workers;
+        try
+        {
+            workers = activeWorkers?.Invoke() ?? [];
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[conduct supervisor] Worker snapshot failed: {ex.Message}");
+            workers = [];
+        }
         var parents = new Dictionary<int, DateTimeOffset> { [conductorPid] = conductorStartedAt };
         var known = new Dictionary<int, ProcessInspectionRecord>(initial.Records);
         var attempted = new HashSet<(int, DateTimeOffset)>();
@@ -332,6 +347,7 @@ internal static class ConductorForcedStop
                 known[item.ProcessId] = item;
 
             var protectedIds = ProtectedGateProcesses(known, holders);
+            protectedIds.UnionWith(ProtectedWorkerProcesses(known, workers));
             var attemptedAny = false;
             foreach (var item in known.Values)
             {
@@ -344,6 +360,49 @@ internal static class ConductorForcedStop
             }
             if (!attemptedAny) return terminated;
         }
+    }
+
+    private static HashSet<int> ProtectedWorkerProcesses(Dictionary<int, ProcessInspectionRecord> descendants,
+        IReadOnlyList<SpawnRegistryEntry> workers)
+    {
+        var protectedIds = new HashSet<int>();
+        var pending = new Queue<ProcessInspectionRecord>();
+        foreach (var worker in workers)
+        {
+            if (worker.ReleasedAt is not null || !IsWorkerOwner(worker.OwnerId) ||
+                worker.ProcessStartedAt == default || string.IsNullOrWhiteSpace(worker.ImagePath) ||
+                AcceptanceHolderIdentity.Classify(worker.ProcessId, worker.ProcessStartedAt, worker.ImagePath) !=
+                    SpawnTrackedProcessStatus.LiveMatch)
+                continue;
+
+            // Only conductor descendants are kill candidates. Bind the observed root to the
+            // verified registration before following any parent links.
+            var identity = new SpawnProcessIdentity(worker.ProcessId, worker.ProcessStartedAt, worker.ImagePath);
+            if (descendants.TryGetValue(worker.ProcessId, out var root) && Matches(root, identity) &&
+                protectedIds.Add(root.ProcessId))
+                pending.Enqueue(root);
+        }
+
+        if (pending.Count == 0) return protectedIds;
+        var children = descendants.Values.ToLookup(process => process.ParentProcessId);
+        while (pending.TryDequeue(out var parent))
+        {
+            foreach (var child in children[parent.ProcessId])
+            {
+                if (ProcessTreeEdgeEligibility.Evaluate(parent.ProcessId, parent.StartedAt, child).Decision ==
+                    ProcessTreeEdgeDecision.Eligible && protectedIds.Add(child.ProcessId))
+                    pending.Enqueue(child);
+            }
+        }
+        return protectedIds;
+    }
+
+    private static bool IsWorkerOwner(string ownerId)
+    {
+        // Planner samples append a suffix to the goal:task owner.
+        var parts = ownerId.Split(':', 3);
+        return parts.Length >= 2 && Guid.TryParseExact(parts[0], "N", out _) &&
+            Guid.TryParseExact(parts[1], "N", out _);
     }
 
     private static HashSet<int> ProtectedGateProcesses(Dictionary<int, ProcessInspectionRecord> descendants,

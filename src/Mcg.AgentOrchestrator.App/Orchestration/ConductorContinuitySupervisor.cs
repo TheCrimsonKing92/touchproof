@@ -1288,7 +1288,8 @@ internal sealed partial class ConductorContinuitySupervisor(
 
 internal sealed class SystemConductorSupervisorProcessHost(
     Func<ConductorSupervisorProcessRequest, ProcessStartInfo>? startInfoFactory = null,
-    Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders = null)
+    Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders = null,
+    Func<IReadOnlyList<SpawnRegistryEntry>>? activeWorkers = null)
     : IConductorSupervisorProcessHost
 {
     public async Task<ConductorSupervisorProcessResult> RunAsync(
@@ -1376,11 +1377,11 @@ internal sealed class SystemConductorSupervisorProcessHost(
             {
                 if (!terminationConfirmed)
                 {
-                    if (OperatingSystem.IsWindows() && liveGateHolders is not null &&
+                    if (OperatingSystem.IsWindows() && (liveGateHolders is not null || activeWorkers is not null) &&
                         processStartedAt is { } startedAt)
                     {
                         terminationConfirmed = ConductorForcedStop.Stop(process.Id, startedAt, () => process.Kill(),
-                            () => process.WaitForExit(5000), liveGateHolders);
+                            () => process.WaitForExit(5000), liveGateHolders, activeWorkers);
                     }
                     else
                     {

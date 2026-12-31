@@ -88,6 +88,100 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
         Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Custodian));
     }
 
+    [Fact]
+    public async Task ForcedStop_SparesRegisteredWorkerAndDescendants()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var worker = WorkerEntry(tree.Holder);
+
+        StopWithWorker(tree, worker);
+
+        AssertWorkerSpared(tree);
+    }
+
+    [Theory]
+    [InlineData("start")]
+    [InlineData("image")]
+    [InlineData("released")]
+    [InlineData("owner")]
+    public async Task ForcedStop_RejectsInvalidWorker(string defect)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var worker = WorkerEntry(tree.Holder);
+        worker = defect switch
+        {
+            "start" => worker with { ProcessStartedAt = worker.ProcessStartedAt.AddTicks(-1) },
+            "image" => worker with { ImagePath = Path.Combine(Environment.SystemDirectory, "cmd.exe") },
+            "released" => worker with { ReleasedAt = DateTimeOffset.UtcNow },
+            "owner" => worker with { OwnerId = $"pid:{worker.ProcessId}" },
+            _ => throw new ArgumentOutOfRangeException(nameof(defect))
+        };
+
+        StopWithWorker(tree, worker);
+
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Conductor));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.NonGate));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Holder));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Custodian));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.UnassociatedChild));
+    }
+
+    [Fact]
+    public async Task ProcessHostCancellation_SparesRegisteredWorker()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        await CancelHostAsync(tree, supplySource: false, activeWorkers: () => [WorkerEntry(tree.Holder)]);
+        AssertWorkerSpared(tree);
+    }
+
+    [Fact]
+    public async Task ObserveChildCancellation_SparesRegisteredWorker()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var seam = new SystemConductorSupervisorHandoffSeam(Path.Combine(tree.Root, "continuity"),
+            activeWorkers: () => [WorkerEntry(tree.Holder)]);
+        using var cancellation = new CancellationTokenSource();
+        var child = new ConductorSupervisorActiveChild(
+            new(tree.Conductor.ProcessId, tree.Conductor.StartedAt),
+            Path.Combine(tree.Root, "exit.json"), Path.Combine(tree.Root, "out.log"),
+            Path.Combine(tree.Root, "err.log"), 1);
+        var observation = seam.ObserveChildAsync(child, cancellation.Token);
+        cancellation.Cancel();
+        var result = await observation.WaitAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(result.ForcedStop);
+        Assert.True(result.TerminationConfirmed);
+        AssertWorkerSpared(tree);
+    }
+
+    private static SpawnRegistryEntry WorkerEntry(SpawnProcessIdentity identity) =>
+        new(1, $"{Guid.NewGuid():N}:{Guid.NewGuid():N}", identity.ProcessId, identity.StartedAt,
+            identity.ImagePath, DateTimeOffset.UtcNow, null, null, null, null, null, SpawnRegistryLifecycle.Owned);
+
+    private static void StopWithWorker(StandInTree tree, SpawnRegistryEntry worker)
+    {
+        var conductor = tree.ConductorProcess;
+        Assert.True(ConductorForcedStop.Stop(conductor.Id, tree.Conductor.StartedAt,
+            () => TestOwnedProcessStop.StopRootIfSame(conductor, tree.Conductor, TimeSpan.FromSeconds(5)),
+            () => conductor.HasExited, () => [], () => [worker]));
+    }
+
+    private static void AssertWorkerSpared(StandInTree tree)
+    {
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Conductor));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.NonGate));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Holder));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Custodian));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.UnassociatedChild));
+    }
+
     private static void AssertGateSpared(StandInTree tree)
     {
         Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Conductor));
@@ -97,11 +191,13 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
         Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Custodian));
     }
 
-    private static async Task CancelHostAsync(StandInTree tree, bool supplySource)
+    private static async Task CancelHostAsync(StandInTree tree, bool supplySource,
+        Func<IReadOnlyList<SpawnRegistryEntry>>? activeWorkers = null)
     {
         AcceptanceHolderLease? lease = null;
         var host = new SystemConductorSupervisorProcessHost(_ => tree.ConductorStartInfo(),
-            liveGateHolders: supplySource ? () => AcceptanceHolderLease.LiveHolders(tree.Root, lease!) : null);
+            liveGateHolders: supplySource ? () => AcceptanceHolderLease.LiveHolders(tree.Root, lease!) : null,
+            activeWorkers: activeWorkers);
         using var cancellation = new CancellationTokenSource();
         var conductorPid = 0;
         var request = new ConductorSupervisorProcessRequest([], Environment.SystemDirectory,
@@ -114,7 +210,8 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
             // RunAsync reports the pid before its first await.
             if (run.IsCompleted) await run;
             tree.AwaitReady(conductorPid);
-            (lease, _) = tree.ClaimGate(grouped: false);
+            if (activeWorkers is null)
+                (lease, _) = tree.ClaimGate(grouped: false);
         }
         finally
         {
@@ -196,6 +293,7 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
 
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), $"forced-stop-{Guid.NewGuid():N}");
         internal SpawnProcessIdentity Conductor => _standIns["conductor"].Identity;
+        internal Process ConductorProcess => _standIns["conductor"].Process;
         internal SpawnProcessIdentity Holder => _standIns["holder"].Identity;
         internal SpawnProcessIdentity Custodian => _standIns["custodian"].Identity;
         internal SpawnProcessIdentity NonGate => _standIns["non-gate"].Identity;
