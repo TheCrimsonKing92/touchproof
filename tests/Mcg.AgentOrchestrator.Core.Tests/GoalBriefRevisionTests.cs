@@ -75,6 +75,64 @@ public sealed class GoalBriefRevisionTests
     }
 
     [Xunit.Fact]
+    public void ReviseGoalBrief_PlannerMustReplan_ResetsExhaustedRetryBudget()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var planner = new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner);
+        var developer = new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer);
+        var goal = kernel.CreateGoal("Original brief", [planner, developer]);
+        kernel.ActivateGoal(goal.Id, DefaultAgents());
+        kernel.ReportTaskProgress(goal.Id, developer.Id, WorkTaskStatus.Failed, "Implementation failed.");
+        var maximum = Mcg.AgentOrchestrator.Core.Conductor.ConductorAutonomyPolicy.Permissive.MaxCriterionRetries;
+        for (var attempt = 0; attempt < maximum; attempt++)
+            kernel.RecordCriterionRetryFeedback(goal.Id, developer.Id, ["Criterion unmet"]);
+        Assert.True(maximum > 0);
+        Assert.Equal(maximum, goal.AutomaticAcceptanceRetryCount);
+        Assert.Equal(WorkTaskStatus.Assigned, planner.Status);
+
+        var result = kernel.ReviseGoalBrief(goal.Id, "Revised brief");
+
+        Assert.Equal(0, goal.AutomaticAcceptanceRetryCount);
+        Assert.Contains(planner.Id, result.NotYetStartedTaskIds);
+        Assert.Equal(WorkTaskStatus.Assigned, planner.Status);
+        Assert.Equal(WorkTaskStatus.Failed, developer.Status);
+    }
+
+    [Xunit.Fact]
+    public void ReviseGoalBrief_NoPlannerToReplan_KeepsRetryCount()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var tester = new TaskSpec(TaskId.New(), "Verify", AgentRole.Tester);
+        var goal = kernel.CreateGoal("Original brief", [tester]);
+        kernel.ActivateGoal(goal.Id, DefaultAgents());
+        kernel.RecordCriterionRetryFeedback(goal.Id, tester.Id, ["Criterion unmet"]);
+        Assert.Equal(1, goal.AutomaticAcceptanceRetryCount);
+
+        var result = kernel.ReviseGoalBrief(goal.Id, "Revised brief");
+
+        Assert.Contains(tester.Id, result.NotYetStartedTaskIds);
+        Assert.Equal(1, goal.AutomaticAcceptanceRetryCount);
+        Assert.DoesNotContain("retryBudgetReset=", goal.Timeline[^1].Message, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void ReviseGoalBrief_RetryBudgetReset_RecordsPreviousCount()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var planner = new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner);
+        var goal = kernel.CreateGoal("Original brief", [planner]);
+        kernel.RecordCriterionRetryFeedback(goal.Id, planner.Id, ["Criterion unmet"]);
+        Assert.Equal(1, goal.AutomaticAcceptanceRetryCount);
+
+        kernel.ReviseGoalBrief(goal.Id, "Revised brief", "Scope changed");
+
+        var revision = goal.Timeline[^1];
+        Assert.Equal(ProgressKind.GoalBriefRevised, revision.Kind);
+        Assert.StartsWith("Goal brief revised: v1 superseded by v2; notYetStarted=", revision.Message, StringComparison.Ordinal);
+        Assert.Contains("; retryBudgetReset=1. reason=Scope changed", revision.Message, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
     public void ReviseGoalBriefPreservesIdentityHistoryAnswersAndCompletedTaskSnapshot()
     {
         var clock = new FakeClock();

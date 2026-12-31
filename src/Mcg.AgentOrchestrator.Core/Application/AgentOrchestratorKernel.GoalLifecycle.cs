@@ -110,12 +110,9 @@ public sealed partial class AgentOrchestratorKernel
     }
 
     private GoalBriefRevisionResult ReviseGoalBriefCore(
-        GoalId goalId,
-        string newBrief,
-        string? reason,
+        GoalId goalId, string newBrief, string? reason,
         IReadOnlyList<GoalBriefAnswerSupersession>? answerSupersessions,
-        bool discardFailedRefinement,
-        bool allowUnchanged = false)
+        bool discardFailedRefinement, bool allowUnchanged = false)
     {
         var goal = GetGoal(goalId);
         var supersessions = answerSupersessions ?? [];
@@ -160,14 +157,17 @@ public sealed partial class AgentOrchestratorKernel
 
         var result = GoalBriefRevisionResult.Capture(goal, version, refinedCriteriaCount,
             refinedCriteriaCount.HasValue, closedPlannerEvidenceRequestIds);
+        var retryResetSuffix = string.Empty;
+        if (goal.Tasks.Any(t => t.RequiredRole == AgentRole.Planner && t.Status is WorkTaskStatus.Pending or WorkTaskStatus.Assigned))
+        {
+            retryResetSuffix = $"; retryBudgetReset={goal.AutomaticAcceptanceRetryCount}";
+            goal.ResetAutomaticAcceptanceRetryCount();
+        }
         var reasonSuffix = version.Reason is null ? string.Empty : $" reason={version.Reason}";
-        Append(
-            goal,
-            null,
-            ProgressKind.GoalBriefRevised,
+        Append(goal, null, ProgressKind.GoalBriefRevised,
             $"Goal brief revised: v{version.Version - 1} superseded by v{version.Version}; " +
             $"notYetStarted={result.NotYetStartedTaskIds.Count}; inFlight={result.InFlightTaskIds.Count}; " +
-            $"completed={result.CompletedTaskIds.Count}.{reasonSuffix}");
+            $"completed={result.CompletedTaskIds.Count}{retryResetSuffix}.{reasonSuffix}");
         return result;
     }
 
