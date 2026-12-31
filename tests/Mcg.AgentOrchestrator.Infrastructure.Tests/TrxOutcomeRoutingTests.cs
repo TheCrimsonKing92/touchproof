@@ -53,4 +53,48 @@ public sealed class TrxOutcomeRoutingTests
             directory.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ExtractorReportsEveryFatalOutcomeInFileOrder()
+    {
+        var directory = Directory.CreateTempSubdirectory("trx-routing-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "results.trx");
+            string[] outcomes = ["Failed", "Error", "Passed", "Timeout", "NotExecuted", "Aborted", "NotRunnable"];
+            var rows = outcomes.Select(outcome => $"""
+                <UnitTestResult testName="Sample.Tests.{outcome}Row" outcome="{outcome}">
+                  <Output><ErrorInfo>
+                    <Message>{outcome} message</Message>
+                    <StackTrace>at Sample.Tests.{outcome}Row() in {outcome}Row.cs:line 7
+                    at Sample.Tests.Run()</StackTrace>
+                  </ErrorInfo></Output>
+                </UnitTestResult>
+                """);
+            await File.WriteAllTextAsync(path, $"<TestRun><Results>{string.Concat(rows)}</Results></TestRun>");
+
+            var evidence = GoalAcceptanceVerifier.ExtractTrxFailureEvidence(path);
+            Assert.Equal(
+                [
+                    "[FAIL] Sample.Tests.FailedRow: Failed message",
+                    "[FAIL] Sample.Tests.ErrorRow: Error message",
+                    "[FAIL] Sample.Tests.TimeoutRow: Timeout message",
+                    "[FAIL] Sample.Tests.AbortedRow: Aborted message",
+                    "[FAIL] Sample.Tests.NotRunnableRow: NotRunnable message"
+                ],
+                evidence);
+            Assert.DoesNotContain(evidence, line => line.Contains("PassedRow", StringComparison.Ordinal));
+            Assert.DoesNotContain(evidence, line => line.Contains("NotExecutedRow", StringComparison.Ordinal));
+
+            using var stream = File.OpenRead(path);
+            var timeout = AcceptanceTrxOutcomeTaxonomy.ExtractTrxFailureEvidence(
+                stream, includeFirstStackFrame: true, testNameSubstring: "TimeoutRow");
+            Assert.Equal("[FAIL] Sample.Tests.TimeoutRow: Timeout message | at Sample.Tests.TimeoutRow() in TimeoutRow.cs:line 7",
+                Assert.Single(timeout));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 }

@@ -256,7 +256,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRunnerInvocationAn
         Assert.Equal(
             [
                 "[FAIL] Mcg.AgentOrchestrator.Infrastructure.Tests.RetryEvidenceTests.IncludesFailures: Assert.Contains() Failure: Sub-string not found",
-                "[FAIL] Mcg.AgentOrchestrator.Infrastructure.Tests.MtpShardTests.PreservesTheoryDisplayName(value: 42): Expected shard count to be 2, but found 1"
+                "[FAIL] Mcg.AgentOrchestrator.Infrastructure.Tests.MtpShardTests.PreservesTheoryDisplayName(value: 42): Expected shard count to be 2, but found 1",
+                "[FAIL] Mcg.AgentOrchestrator.Infrastructure.Tests.TimeoutTests.ReportsDuration: Test exceeded the 30 second partition timeout."
             ],
             evidence);
         Assert.DoesNotContain(evidence, line =>
