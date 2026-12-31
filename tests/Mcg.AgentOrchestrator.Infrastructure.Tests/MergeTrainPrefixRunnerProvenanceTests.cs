@@ -213,7 +213,16 @@ public sealed class MergeTrainPrefixRunnerProvenanceTests : AcceptanceCohortWork
             var source = Path.Combine(repo, "reported.trx");
             var runner = MergeTrainPrefixRunner.Create(workspace, new RefusingVerifier(source),
                 CreateIsolatedCleanupContext(repo).Hooks, GoalId.New(),
-                (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(repo));
+                (_, _) =>
+                {
+                    var root = Directory.CreateDirectory(Path.Combine(repo, ".reproduction-lease")).FullName;
+                    var artifacts = Path.Combine(root, "artifacts");
+                    var lockPath = Path.Combine(root, "build.lock");
+                    var environment = new DotnetBuildEnvironment("probe", root, artifacts, lockPath,
+                        ["--artifacts-path", artifacts], "probe", BuildPermitIndex: 0);
+                    return new DotnetBuildEnvironmentLease(environment,
+                        new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None));
+                });
 
             var result = runner([], main, [TestName], CancellationToken.None);
 
