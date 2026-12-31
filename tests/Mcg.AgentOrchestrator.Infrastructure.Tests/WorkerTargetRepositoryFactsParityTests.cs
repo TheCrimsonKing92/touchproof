@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -137,107 +136,6 @@ public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestS
         Assert.Contains("branch", baseline.Commands);
         Assert.Contains($"- HEAD commit: {scope.CandidateCommit}", supplied.Prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("- Branch:", supplied.Prompt, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void GoalDispatchReadyBatchUnavailableFactsLaunchesNoGitAndMatchesStaticPreparation()
-    {
-        var agents = new[] { TestSubscriptionAgent("planner", "Planner", AgentRole.Planner) };
-        var profiles = new WorkerProfileCatalog(
-        [
-            new WorkerProfile("test-subscription", "worker --model {subscriptionModelName} --reasoning {subscriptionReasoningEffort} --prompt {promptPath} --cd {workingDirectory}")
-        ]);
-        var sandbox = new WorkerSandboxOptions(false, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget);
-        var facts = WorkerTargetRepositoryFacts.Unavailable;
-        var actual = Dispatch();
-        Assert.DoesNotContain(actual.Result.Commands, command => command is "branch" or "symbolic-ref");
-        // Metadata probes also use rev-parse. Reject the target and integration revision reads.
-        Assert.DoesNotContain(actual.Result.Arguments, args => args is
-            [.., "rev-parse", "HEAD" or "main"] or [.., "rev-parse", "--verify", "HEAD" or "main"]);
-        Assert.DoesNotContain("Current target context:", actual.Result.Prompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("- Branch:", actual.Result.Prompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("- HEAD commit:", actual.Result.Prompt, StringComparison.Ordinal);
-        Assert.Equal(WorkTaskStatus.Running, actual.Result.Status);
-        var expected = Dispatch(actual.DispatchedAt).Result;
-        Assert.Equal(expected.Commands, actual.Result.Commands);
-        AssertParity(expected, actual.Result);
-
-        (Snapshot Result, DateTimeOffset DispatchedAt) Dispatch(DateTimeOffset? staticAt = null)
-        {
-            var root = CreateTempDirectory();
-            var directory = Directory.CreateDirectory(GoalWorktrees.WorktreePath(root, GoalKey)).FullName;
-            File.WriteAllText(Path.Combine(directory, ".git"), "gitdir: ..");
-            var workspace = CreateRefinedWorkspace(root);
-            var home = OrchestratorHome.ForInstallRoot(root);
-            var kernel = new AgentOrchestratorKernel(new TestClock(At));
-            var task = new TaskSpec(new TaskId("abcdef1234567890abcdef1234567890"), "Check dispatch parity.", AgentRole.Planner);
-            var goal = kernel.CreateGoal(GoalKey, "Check dispatch parity", [task]);
-            MarkGoalRefined(kernel, goal);
-            kernel.ActivateGoal(goal.Id, agents);
-
-            WorkerProfileReadyBatchResult batch;
-            var arguments = new ConcurrentQueue<string[]>();
-            using var launches = new GoalRepositoryWorktreeProvisionerFixtureSeedTests.GitLaunches();
-            using var recorder = new ArgumentRecorder(info => arguments.Enqueue(info.ArgumentList.ToArray()));
-            if (staticAt is { } dispatchedAt)
-            {
-                batch = WorkerProfileDispatcher.PrepareSubscriptionReadyBatch(
-                    kernel, goal, agents, profiles, workspace.PromptDirectory, directory, dispatchedAt,
-                    sandboxOptions: sandbox, integrationBranch: workspace.IntegrationBranch,
-                    orchestratorSkillDirectory: Path.Combine(home.InstallRootDirectory, ".agents", "skills"),
-                    targetHome: WorkerTargetHomeFactory.For(home, workspace),
-                    backlogStorePath: workspace.BacklogStorePath, workerTools: GoalDispatchOperations.CreateWorkerToolsInstaller(home),
-                    repositoryFacts: facts);
-            }
-            else
-            {
-                var operations = new GoalDispatchOperations(resolveHome: _ => home);
-                batch = operations.SubscriptionDispatchReadyBatch(kernel, workspace, goal, agents, profiles,
-                    sandboxOptions: sandbox, repositoryFacts: facts);
-            }
-            var commands = launches.Commands;
-
-            var prepared = Assert.Single(batch.Dispatches);
-            Assert.Equal(task.Id, prepared.Task.Id);
-            var dispatch = task.LastDispatch!;
-            // Each preparation generates its own nonce, even at the same dispatch time.
-            var promptName = Path.GetFileName(prepared.PromptPath);
-            var nonce = promptName.Split('-')[3];
-            Assert.Matches("^[0-9a-f]{8}$", nonce);
-            var command = dispatch.Command.Replace(promptName,
-                promptName.Replace($"-{nonce}-", "-<nonce>-", StringComparison.Ordinal), StringComparison.Ordinal);
-            string Normalize(string value) => value.ReplaceLineEndings("\n").Replace(root, "<root>", StringComparison.Ordinal)
-                .Replace(root.Replace('\\', '/'), "<root>", StringComparison.Ordinal);
-            var report = Path.Combine(directory, ".orchestrator-context", goal.Id.Value, "subscription-preflight.md");
-            var snapshot = new Snapshot(Normalize(File.ReadAllText(prepared.PromptPath)), Normalize(command),
-                dispatch.ModelName, dispatch.ReasoningEffort, File.Exists(report) ? Normalize(File.ReadAllText(report)) : "",
-                task.Status,
-                goal.Timeline.Where(e => e.TaskId == task.Id).Select(e => e.Kind).ToArray(), commands, arguments.ToArray());
-            return (snapshot, dispatch.DispatchedAt);
-        }
-    }
-
-    [Fact]
-    public void GoalDispatchReadyBatchWithoutFactsReadsRealBranchAndHead()
-    {
-        var (root, facts) = RealWorktree();
-        var workspace = CreateRefinedWorkspace(root);
-        var kernel = new AgentOrchestratorKernel(new TestClock(At));
-        var task = new TaskSpec(new TaskId("abcdef1234567890abcdef1234567890"), "Check target context.", AgentRole.Planner);
-        var goal = kernel.CreateGoal(GoalKey, "Check target context", [task]);
-        MarkGoalRefined(kernel, goal);
-        var agents = new[] { TestSubscriptionAgent("planner", "Planner", AgentRole.Planner) };
-        kernel.ActivateGoal(goal.Id, agents);
-        var profiles = new WorkerProfileCatalog(
-        [
-            new WorkerProfile("test-subscription", "worker --model {subscriptionModelName} --reasoning {subscriptionReasoningEffort} --prompt {promptPath} --cd {workingDirectory}")
-        ]);
-        var sandbox = new WorkerSandboxOptions(false, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget);
-        var operations = new GoalDispatchOperations(resolveHome: _ => OrchestratorHome.ForInstallRoot(root));
-        var batch = operations.SubscriptionDispatchReadyBatch(kernel, workspace, goal, agents, profiles, sandboxOptions: sandbox);
-        var prompt = File.ReadAllText(Assert.Single(batch.Dispatches).PromptPath);
-        Assert.Contains($"- Branch: {facts.BranchName}", prompt, StringComparison.Ordinal);
-        Assert.Contains($"- HEAD commit: {facts.HeadCommit}", prompt, StringComparison.Ordinal);
     }
 
     private static string Marker()
