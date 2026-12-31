@@ -77,7 +77,8 @@ internal static class AuthorScopeGrantEligibility
         MissingCitation,
         NewFileUncited,
         RepositoryUnavailable,
-        UnnamedReversedExpectation
+        UnnamedReversedExpectation,
+        CeilingRaise
     }
 
     internal sealed record Reason(ReasonCode Code, string Path, string Detail)
@@ -163,7 +164,7 @@ internal static class AuthorScopeGrantEligibility
                 ? RequestSymbols(change.Current).Where(symbol => !NamesSymbol(change.Proposed, symbol)).ToArray()
                 : Array.Empty<string>();
             var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, symbols, omittedSymbols,
-                amendment ? null : goal);
+                amendment ? null : goal, purpose);
             if (checkedPaths.Length == 0)
                 return new(AmendmentFork, "", [], "not-scope-only");
             if (checkedPaths.FirstOrDefault(path => path.Grounding != null)?.Grounding is { } grounding)
@@ -274,7 +275,7 @@ internal static class AuthorScopeGrantEligibility
 
     private static Result[] EvaluatePaths(string checkout, string brief, string[] paths, string question,
         (string Path, bool Bare)[]? rewritePaths = null, string[]? supplySymbols = null, string[]? omittedSymbols = null,
-        Goal? workerGoal = null)
+        Goal? workerGoal = null, string? purpose = null)
     {
         try
         {
@@ -311,7 +312,7 @@ internal static class AuthorScopeGrantEligibility
             var grounds = workerGoal is null ? null : AttributedFailureScopeGrounds.Read(workerGoal, revision, question);
             var evidence = grounds is null ? null : new AttributedFailureScopeGrounds.Evidence(root, revision, grounds);
             return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path,
-                supplySymbols, omittedSymbols, evidence)).ToArray();
+                supplySymbols, omittedSymbols, evidence, purpose)).ToArray();
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
@@ -322,7 +323,8 @@ internal static class AuthorScopeGrantEligibility
 
     private static Result CheckPath(string root, string revision, string[] metadata,
         LandingExecutor.LoadedLandingDenylist denylist, string[] scope, (CanonicalPath Path, int Line)[] citations,
-        string requested, string[]? supplySymbols, string[]? omittedSymbols, AttributedFailureScopeGrounds.Evidence? evidence)
+        string requested, string[]? supplySymbols, string[]? omittedSymbols, AttributedFailureScopeGrounds.Evidence? evidence,
+        string? purpose)
     {
         var path = ReadCanonicalPath(root, requested);
         var canonical = path.Relative ?? path.Lexical ?? requested;
@@ -343,6 +345,8 @@ internal static class AuthorScopeGrantEligibility
             .Select(hit => hit.RuleId).Distinct(StringComparer.Ordinal).ToArray();
         if (rules.Length != 0)
             Reject(ReasonCode.Denylisted, string.Join(", ", rules));
+        if (identities.Any(identity => AuthorSourceSizeCeilingGrantPolicy.IsCeilingRaise(identity, purpose)))
+            Reject(ReasonCode.CeilingRaise, AuthorSourceSizeCeilingGrantPolicy.Detail);
         if (path.Relative is null)
             return new(requested, canonical, revision, false, null, denylist.Source, reasons);
 
