@@ -1,0 +1,68 @@
+using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+namespace Mcg.AgentOrchestrator.App.Orchestration;
+
+internal sealed class ReverseDependencyEvidenceAttemptReceiptMemo
+{
+    internal static ReverseDependencyEvidenceAttemptReceiptMemo Shared { get; } = new();
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly StringComparer Paths = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private readonly object sync = new();
+    private readonly Dictionary<string, Dictionary<string, Entry>> windows = new(Paths);
+
+    private sealed record Entry(DateTime AttemptWrite, ConductorParallelAcceptanceAttempt Metadata,
+        DateTime? ResultWrite = null, ConductorParallelAcceptanceRunArtifact? Result = null);
+
+    internal IReadOnlyList<ReverseDependencyEvidenceCostInputs.Attempt> ReadWindow(
+        string root, DateTimeOffset bound, Func<ConductorParallelAcceptanceAttempt, bool> qualifies)
+    {
+        root = Path.GetFullPath(root);
+        lock (sync)
+        {
+            windows.TryGetValue(root, out var previous);
+            var next = new Dictionary<string, Entry>(Paths);
+            var attempts = new List<ReverseDependencyEvidenceCostInputs.Attempt>();
+            foreach (var path in AttemptReceiptEnumerator.Enumerate(root, bound))
+            {
+                var write = File.GetLastWriteTimeUtc(path);
+                var entry = previous is not null && previous.TryGetValue(path, out var cached) && cached.AttemptWrite == write
+                    ? cached
+                    : new Entry(write, Parse<ConductorParallelAcceptanceAttempt>(path, "attempt"));
+                if (entry.Metadata.CompletedAt is null) continue;
+
+                if (qualifies(entry.Metadata))
+                {
+                    var resultPath = path[..^".attempt.json".Length] + ".result.json";
+                    entry = ReadResult(entry, resultPath);
+                    // Older completed attempts without attribution still belong to the denominator.
+                    attempts.Add(new(entry.Metadata, entry.Result));
+                    if (ResultWrite(resultPath) != entry.ResultWrite) continue;
+                }
+                if (File.GetLastWriteTimeUtc(path) == write)
+                    next[path] = entry;
+            }
+            // Publish only a complete scan. A failed enumeration cannot establish absence.
+            windows[root] = next;
+            return attempts;
+        }
+    }
+
+    private static Entry ReadResult(Entry entry, string path)
+    {
+        var write = ResultWrite(path);
+        if (entry.ResultWrite == write) return entry;
+        var result = write.HasValue ? Parse<ConductorParallelAcceptanceRunArtifact>(path, "result") : null;
+        return entry with { ResultWrite = write, Result = result };
+    }
+
+    private static DateTime? ResultWrite(string path) =>
+        File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
+
+    private static T Parse<T>(string path, string kind) where T : class =>
+        JsonSerializer.Deserialize<T>(SelectionFileReadProbe.ReadAllText(path), Json)
+            ?? throw new InvalidDataException($"Null {kind} receipt: {path}");
+}

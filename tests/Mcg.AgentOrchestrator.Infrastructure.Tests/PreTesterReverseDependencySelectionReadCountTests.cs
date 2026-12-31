@@ -69,8 +69,16 @@ public sealed class PreTesterReverseDependencySelectionReadCountTests(ITestOutpu
                 Assert.NotEmpty(measured);
                 output.WriteLine($"invocation={invocation} part={part} files_opened={measured.Length} bytes_read={measured.Sum(item => item.Bytes)}");
             }
-            Assert.Contains(reads, item => item.Part == "evaluate-cost-rule" && item.Path.EndsWith(".attempt.json"));
-            Assert.Contains(reads, item => item.Part == "evaluate-cost-rule" && item.Path.EndsWith(".result.json"));
+            if (invocation == 0)
+            {
+                Assert.Contains(reads, item => item.Part == "evaluate-cost-rule" && item.Path.EndsWith(".attempt.json"));
+                Assert.Contains(reads, item => item.Part == "evaluate-cost-rule" && item.Path.EndsWith(".result.json"));
+            }
+            else
+            {
+                Assert.DoesNotContain(reads, item => item.Part == "evaluate-cost-rule" &&
+                    (item.Path.EndsWith(".attempt.json") || item.Path.EndsWith(".result.json")));
+            }
             Assert.Contains(reads, item => item.Part == "evaluate-cost-rule" && item.Path.EndsWith("acceptance-class-duration-history.json"));
             var byPart = reads.GroupBy(item => item.Part).ToArray();
             Assert.Equal("read-selection", byPart.MaxBy(group => group.Count())!.Key);
