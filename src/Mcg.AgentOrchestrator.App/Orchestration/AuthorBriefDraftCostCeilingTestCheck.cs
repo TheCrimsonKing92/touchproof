@@ -11,7 +11,8 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         new(expression, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     private static readonly Regex Numbered = Pattern(@"^(\d+)[.)](?:\s+|$)");
-    private static readonly Regex Clauses = Pattern(@"[;!?]|\.(?:\s+|$)|\b(?:but|instead)\b|,\s+(?:and |then )");
+    private static readonly Regex Clauses = Pattern(
+        @"[;!?]|\.(?:\s+|$)|\b(?:but|instead)\b|,\s+(?:and |then )|\band (?:assert|add|pin|write|create|introduce)\b");
     private static readonly Regex Excluded = Pattern(
         @"^(?:(?:the |a |an )?(?:existing |previous |committed )?(?:\w*tests?|code|implementation|criterion|draft|author) )?" +
         @"(?:never|do not|does not|must not|should not|don't|avoid|without adding|no new|previously|historically|used to|currently|already|" +
@@ -26,9 +27,9 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         @"\b(?:raise|increase|bump|lift|loosen|tighten|edit|change|update|adjust|set|modify|lower|disable|remove|relax|rewrite|replace|amend|weaken)\b");
     private static readonly Regex Row = Pattern(
         @"\b(?:ceiling|ratchet|budget|cap)\b.{0,40}\b(?:rows?|entries|entry|constants?|enforcement|limits?)\b|" +
-        @"\bSourceSize(?:Ceiling|Ratchet)\w*|\bexisting\b.{0,30}\bceiling\b|\bsize ceiling\b|\bin the ratchet to \w");
+        @"\bSourceSize(?:Ceiling|Ratchet)\w*|\bexisting\b.{0,30}\bceiling\b|\bsize (?:ceiling|ratchet)\b|\bin the ratchet to \w");
     private static readonly Regex Description = Pattern(
-        @"^(?:delete|remove|retire)\b|^(?:the )?existing\b|,\s+which\b");
+        @"^(?:delete|remove|retire) (?:the |a |an )?(?:existing |old )?(?:\w*tests?|assertions?|pins?|constants?)\b|^(?:the )?existing\b|,\s+which\b");
     private static readonly Regex Preparation = Pattern(
         @"\b(?:(?:prepar|creat)(?:e[sd]?|ing)|provision(?:s|ed|ing)?)\b");
     private static readonly Regex Fixture = Pattern(@"\b(?:fixtures?|repos?|repositories|repository)\b");
@@ -41,10 +42,10 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
     // A runner name or CLI acronym only denotes an amount behind an explicit comparison.
     private const string Amount = @"(?:" + Count + @"|(?-i:[A-Z][A-Z_0-9]*|[A-Z][a-z]+[A-Z]\w*))";
     private static readonly Regex CountBefore = Pattern(
-        @"(?:\b" + Count + @"\s+(?:total |process |source |code )?|" +
+        @"(?:\b" + Count + @"\s+(?:total |process |source |code |cold |warm |fixture |test ){0,3}|" +
         Bound + @"\s*(?:of\s+)?" + Amount + @"\s+(?:\w+ ){0,3})$");
     private static readonly Regex CountAfter = Pattern(
-        @"^\s*(?:(?:is|are|stays?|remains?|(?:(?:do|does) not )?exceeds?|of|to|within|count of|total of)\s+)?(?:" + Count + @"\b|once\b|twice\b|" +
+        @"^\s*(?:(?:is|are|stays?|remains?|(?:(?:do|does|must|should) not )?exceeds?|of|to|within|count of|total of)\s+)?(?:" + Count + @"\b|once\b|twice\b|" +
         Bound + @"(?:\s+(?:of|is|to))?\s*" + Amount + @"\b)");
     private const string LimitNoun = @"(?:count|budget|ceiling|cap|upper bound)";
     private static readonly Regex LimitBefore = Pattern(@"\b" + LimitNoun + @" (?:on|for|of) $");
@@ -120,7 +121,8 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         if (Excluded.IsMatch(text)) return false;
         if (Edit.IsMatch(text) && Row.IsMatch(text)) return true;
         var description = Description.Match(text);
-        if (description.Success) text = text[..description.Index];
+        if (description.Success && !Request.IsMatch(text[..description.Index]))
+            text = text[..description.Index];
         if (!Assertion.IsMatch(text) && !(Artifact.IsMatch(text) && (Request.IsMatch(text) || text.StartsWith("Test ", StringComparison.OrdinalIgnoreCase))))
             return false;
 

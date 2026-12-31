@@ -39,6 +39,12 @@ public sealed class AuthorBriefDraftCostCeilingTestCheckTests
 
     [Theory]
     [InlineData("Assert at most 12 git starts.")]
+    [InlineData("Add `MergeTrainCohortWorkflowFixtureCostTests`, which asserts at most 12 git starts.")]
+    [InlineData("Write a test, which pins prepared repositories to at most 4.")]
+    [InlineData("Remove the duplicate fixture setup and assert at most 4 prepared repositories.")]
+    [InlineData("Remove the old test and add a test that pins 4 git starts.")]
+    [InlineData("Assert exactly 12 cold git starts.")]
+    [InlineData("Assert git starts must not exceed 12.")]
     [InlineData("Assert git starts are at most 12.")]
     [InlineData("Assert launches stay below 12.")]
     [InlineData("Add a test that fails when git starts exceed 12.")]
@@ -75,6 +81,7 @@ public sealed class AuthorBriefDraftCostCeilingTestCheckTests
 
     [Theory]
     [InlineData("Raise the existing size ceiling row.")]
+    [InlineData("Raise the size ratchet for `ConductorBatchLoop.cs` to 950.")]
     [InlineData("Edit the file size ceiling for `ConductorBatchLoop.cs`.")]
     [InlineData("Change the `SourceSizeRatchet` entry for `ConductorBatchLoop.cs`.")]
     [InlineData("Bump `ConductorBatchLoop.cs` in the ratchet to `MaxLines`.")]
