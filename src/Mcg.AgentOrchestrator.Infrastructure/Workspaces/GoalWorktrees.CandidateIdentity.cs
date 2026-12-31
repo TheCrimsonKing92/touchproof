@@ -154,17 +154,21 @@ public static partial class GoalWorktrees
         failureReason = string.Empty;
         var eligible = GitBaseClosureHashMemo.TryCreateKey(baseSha, changedFiles, out var key);
         if (eligible && memo.TryGet(key, out hash)) return true;
-        var tree = GitCli.Run(worktreePath, CandidateGitTimeoutMilliseconds, "ls-tree", "-r", "--full-tree", baseSha);
-        if (!IsUsable(tree))
-            return Fail("base-tree-unavailable", out failureReason);
-        var blobs = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var line in tree.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        var blobs = TryReadBaseBlobs(worktreePath, baseSha);
+        if (blobs is null)
         {
-            var tab = line.IndexOf('\t');
-            if (tab < 0) continue;
-            var metadata = line[..tab].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (metadata.Length == 3 && metadata[1] == "blob")
-                blobs[line[(tab + 1)..].TrimEnd('\r')] = metadata[2];
+            var tree = GitCli.Run(worktreePath, CandidateGitTimeoutMilliseconds, "ls-tree", "-r", "--full-tree", baseSha);
+            if (!IsUsable(tree))
+                return Fail("base-tree-unavailable", out failureReason);
+            blobs = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var line in tree.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var tab = line.IndexOf('\t');
+                if (tab < 0) continue;
+                var metadata = line[..tab].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (metadata.Length == 3 && metadata[1] == "blob")
+                    blobs[line[(tab + 1)..].TrimEnd('\r')] = metadata[2];
+            }
         }
         var projects = blobs.Keys.Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -214,6 +218,57 @@ public static partial class GoalWorktrees
         hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Concat(lines)))).ToLowerInvariant();
         if (eligible) memo.Store(key, hash);
         return true;
+    }
+
+    private static Dictionary<string, string>? TryReadBaseBlobs(string worktreePath, string baseSha)
+    {
+        if (baseSha.Length != 40 || !baseSha.All(char.IsAsciiHexDigitLower)) return null;
+        try
+        {
+            // A full commit id needs only the object format. Ref resolution also
+            // rejects unrelated settings such as core.hooksPath in ordinary clones.
+            var commonDirectory = Path.GetFullPath(".git", Path.GetFullPath(worktreePath));
+            if (Directory.Exists(commonDirectory) &&
+                !GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(commonDirectory, "commondir")))
+            {
+                if (!GitRevisionReader.HasOrdinaryDirectoryPath(commonDirectory) ||
+                    Environment.GetEnvironmentVariable("GIT_CONFIG_PARAMETERS") is not null ||
+                    Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT") is not null ||
+                    !GitRefStoreReader.HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"),
+                        out var idLength, worktreeConfigPath: Path.Combine(commonDirectory, "config.worktree"),
+                        policy: GitRefReadPolicy.LiteralRef) || idLength != baseSha.Length)
+                    return null;
+            }
+            else if (!GitRevisionReader.TryLocateRefStore(worktreePath, Environment.GetEnvironmentVariable,
+                         out _, out commonDirectory))
+                return null;
+
+            var objects = new MergeTrainGitObjectReader(commonDirectory);
+            using var reader = new GoalBranchObjectReader(worktreePath, objects.Read);
+            var blobs = new Dictionary<string, string>(StringComparer.Ordinal);
+            var pending = new Stack<(string Prefix, string Tree)>();
+            pending.Push((string.Empty, reader.ReadCommitTree(baseSha)));
+            while (pending.TryPop(out var directory))
+            {
+                // Git recognizes the empty tree even when it has no stored object.
+                if (directory.Tree == "4b825dc642cb6eb9a060e54bf8d69288fbee4904") continue;
+                foreach (var (name, entry) in reader.ReadTree(directory.Tree))
+                {
+                    if (entry.Mode == "160000") continue;
+                    // Preserve ls-tree's quoted path spelling for the closure hash.
+                    if (name.Any(c => c is < ' ' or > '~' or '"' or '\\')) return null;
+                    var path = directory.Prefix + name;
+                    if (entry.IsTree) pending.Push((path + "/", entry.Id));
+                    else blobs.Add(path, entry.Id);
+                }
+            }
+            return blobs;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     internal sealed class CandidateBlobBatchReader(string directory) : IDisposable
