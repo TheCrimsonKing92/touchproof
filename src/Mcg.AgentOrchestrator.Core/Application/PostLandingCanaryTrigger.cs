@@ -212,6 +212,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateShardWaiterMarkers",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateToolResolutionPreflight",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateWorktreeStatusReader",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateWorktreeTrackedPaths",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoPackageFocusedEvidence",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoTestJsonGateReceipt",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceBuildLockRemediation",
