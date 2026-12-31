@@ -11,19 +11,23 @@ internal static class OperatorAnswerTranscriptionHold
         if (projection is not GateReadyCandidateProjectionResult.Ready ready)
             return projection;
 
-        var held = requests.Where(request => request.GoalId == goal.Id &&
-                request.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
-                request.AnsweredAt is { } answeredAt &&
-                OperatorAnswerTranscriptionRoute.Qualifies(goal, request) &&
-                !HasTranscribed(OperatorAnswerTranscriptionRoute.LatestTarget(goal, request), answeredAt) &&
-                !CriterionClosed(goal, request, ready.Projection.BranchRevision))
-            .OrderBy(request => request.AnsweredAt)
-            .ThenBy(request => request.Id.Value, StringComparer.Ordinal)
-            .FirstOrDefault();
+        var held = SelectHeld(requests, goal, ready.Projection.BranchRevision);
         return held is null ? projection :
             new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.EvidenceTranscriptionPending)
                 { HoldRequestId = held.Id.Value };
     }
+
+    internal static HumanInputRequest? SelectHeld(IEnumerable<HumanInputRequest> requests, Goal goal,
+        string? candidate = null) =>
+        requests.Where(request => request.GoalId == goal.Id &&
+                request.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
+                request.AnsweredAt is { } answeredAt &&
+                OperatorAnswerTranscriptionRoute.Qualifies(goal, request) &&
+                !HasTranscribed(OperatorAnswerTranscriptionRoute.LatestTarget(goal, request), answeredAt) &&
+                !CriterionClosed(goal, request, candidate))
+            .OrderBy(request => request.AnsweredAt)
+            .ThenBy(request => request.Id.Value, StringComparer.Ordinal)
+            .FirstOrDefault();
 
     private static bool HasTranscribed(TaskSpec? target, DateTimeOffset answeredAt)
     {
@@ -35,7 +39,7 @@ internal static class OperatorAnswerTranscriptionHold
             target.RequiredRole == AgentRole.Developer && dispatch.DispatchedAt == answeredAt;
     }
 
-    private static bool CriterionClosed(Goal goal, HumanInputRequest request, string candidate)
+    private static bool CriterionClosed(Goal goal, HumanInputRequest request, string? candidate)
     {
         var number = request.PlannerIdentity?.CriterionIndex ?? request.PlannerEvidence?.CriterionIndex;
         if (number is not > 0 || goal.AuthoritativeRefinedSpecVersion is not { } version)
@@ -44,7 +48,13 @@ internal static class OperatorAnswerTranscriptionHold
         // A Developer-only criterion can lack a gate obligation from the start.
         bool Matches(CriterionEvidenceObligation item) =>
             item.CriterionVersion == version.Version && item.CriterionIndex == number.Value - 1;
-        return goal.CriterionEvidenceObligations.Any(Matches) &&
-            !goal.GetOutstandingCriterionEvidenceObligations(candidate).Any(Matches);
+        var obligation = goal.CriterionEvidenceObligations.FirstOrDefault(Matches);
+        if (obligation is null)
+            return false;
+
+        // Attention has no branch head. Use the obligation's bound revision for that read.
+        candidate ??= string.IsNullOrWhiteSpace(obligation.ExpectedCandidateSha)
+            ? obligation.CandidateSha : obligation.ExpectedCandidateSha;
+        return !goal.GetOutstandingCriterionEvidenceObligations(candidate).Any(Matches);
     }
 }

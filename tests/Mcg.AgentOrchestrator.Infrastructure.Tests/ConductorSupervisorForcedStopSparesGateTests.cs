@@ -161,6 +161,70 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
         AssertWorkerSpared(tree);
     }
 
+    [Fact]
+    public async Task StopPending_SparesRegisteredWorkerAndDescendants()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var seam = new SystemConductorSupervisorHandoffSeam(Path.Combine(tree.Root, "continuity"),
+            activeWorkers: () => [WorkerEntry(tree.Holder)]);
+
+        seam.StopPending(new(tree.Conductor.ProcessId, tree.Conductor.StartedAt));
+
+        AssertWorkerSpared(tree);
+    }
+
+    [Fact]
+    public async Task StopPending_SparesLiveHolderAndCustodian()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var (lease, _) = tree.ClaimGate(grouped: false);
+        var seam = new SystemConductorSupervisorHandoffSeam(Path.Combine(tree.Root, "continuity"),
+            liveGateHolders: () => AcceptanceHolderLease.LiveHolders(tree.Root, lease));
+
+        seam.StopPending(new(tree.Conductor.ProcessId, tree.Conductor.StartedAt));
+
+        AssertGateSpared(tree);
+    }
+
+    [Fact]
+    public async Task StopPending_WithoutSources_StopsWholeTree()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var seam = new SystemConductorSupervisorHandoffSeam(Path.Combine(tree.Root, "continuity"));
+
+        seam.StopPending(new(tree.Conductor.ProcessId, tree.Conductor.StartedAt));
+
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Conductor));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.NonGate));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Holder));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Custodian));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.UnassociatedChild));
+    }
+
+    [Fact]
+    public async Task StopPending_IdentityMismatch_LeavesProcessRunning()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var seam = new SystemConductorSupervisorHandoffSeam(Path.Combine(tree.Root, "continuity"),
+            activeWorkers: () => []);
+
+        seam.StopPending(new(tree.Conductor.ProcessId, tree.Conductor.StartedAt.AddTicks(-1)));
+
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Conductor));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.NonGate));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Holder));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Custodian));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.UnassociatedChild));
+    }
+
     private static SpawnRegistryEntry WorkerEntry(SpawnProcessIdentity identity) =>
         new(1, $"{Guid.NewGuid():N}:{Guid.NewGuid():N}", identity.ProcessId, identity.StartedAt,
             identity.ImagePath, DateTimeOffset.UtcNow, null, null, null, null, null, SpawnRegistryLifecycle.Owned);

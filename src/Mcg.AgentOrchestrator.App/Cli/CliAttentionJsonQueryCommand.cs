@@ -42,6 +42,6 @@ internal static class CliAttentionJsonQueryCommand
             context.ProviderHolds, goals: context.Goals, gateEvidence: compaction?.GateEvidence ?? context.GateEvidence,
             ownerQuestions: context.OwnerQuestions, postLandingDuties: context.PostLandingDuties,
             amendmentHolds: context.AmendmentHolds, unlinkedGoals: unlinkedGoals, costGoalOutcomes: costGoalOutcomes,
-            compaction: compaction);
+            compaction: compaction, evidenceTranscriptionHolds: context.EvidenceTranscriptionHolds);
     }
 }

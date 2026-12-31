@@ -83,6 +83,38 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         Assert.Single(f.Goal.Timeline.Where(item => item.Kind == ProgressKind.TaskRetried));
     }
 
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "CrossTick")]
+    public void AmendmentEndedPlannerHasNoProcessRecordWhenRedispatchedAfterRevision(bool revisionFirst)
+    {
+        using var f = new Fixture();
+        var finished = f.Planner.LastProcess;
+        Assert.NotNull(finished);
+        Assert.False(finished.IsRunning);
+        Assert.NotNull(finished.ExitCode);
+
+        if (revisionFirst) f.Revise();
+        f.Kernel.SubmitHumanInput(f.Request.Id, "Accept the proposed text.");
+        if (!revisionFirst)
+        {
+            for (var tick = 0; tick < 3; tick++)
+            {
+                Assert.NotNull(Assert.IsType<ConductorAdvanceOutcome.Held>(f.Tick().Outcome).AmendmentRevisionPending);
+                Assert.Equal(0, f.Dispatches);
+            }
+            f.Revise();
+        }
+
+        f.Tick();
+
+        Assert.Equal(1, f.Dispatches);
+        Assert.Null(Assert.Single(f.ProcessRecordsAtDispatch));
+        Assert.Equal(WorkTaskStatus.Assigned, f.Planner.Status);
+        Assert.Equal(0, f.Escalations);
+    }
+
     [Fact]
     public void TypedDecline_ReplansUnchangedBriefWithCompleteAnswer()
     {
@@ -732,6 +764,7 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         internal TaskSpec Planner => Kernel.GetTask(goalId, plannerId);
         internal HumanInputRequest Request => Kernel.HumanInputRequests.Single(request => request.Id == requestId);
         internal int Dispatches { get; private set; }
+        internal List<TaskProcessRecord?> ProcessRecordsAtDispatch { get; } = [];
         internal int Escalations { get; private set; }
 
         internal Fixture(bool blocker = false, string? objective = null, string proposedText = ProposedCriterion,
@@ -791,7 +824,12 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             normalizeLifecycleState: (goal, reason) => Kernel.NormalizeGoalLifecycleState(goal.Id, reason),
             getAmendmentRevisionPending: goal => Kernel.GetPlannerBriefAmendmentRevisionPending(goal.Id),
-            dispatchAndStart: _ => { Dispatches++; return DispatchStartOutcome.Started(); },
+            dispatchAndStart: _ =>
+            {
+                ProcessRecordsAtDispatch.Add(Planner.LastProcess);
+                Dispatches++;
+                return DispatchStartOutcome.Started();
+            },
             writeEscalation: (_, _, _) => Escalations++).AdvanceOnce(Goal, ConductorAutonomyPolicy.Conservative);
 
         public void Dispose() => Directory.Delete(Root, recursive: true);

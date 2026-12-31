@@ -49,15 +49,18 @@ internal static class PlannerCommandSelectorValidation
     {
         if (classListing is not { Count: > 0 }) return null;
 
+        var all = selectors.ToArray();
         var simpleNames = classListing.Select(fullName => fullName.Split('.', '+')[^1]).ToArray();
-        var unmatched = selectors.Where(selector => IsClassSelector(selector) &&
+        var unmatched = all.Where(selector => IsClassSelector(selector) &&
                 !brief.Contains(selector, StringComparison.Ordinal) &&
                 !simpleNames.Any(name => name.Contains(selector, StringComparison.Ordinal)))
             .Distinct(StringComparer.Ordinal).ToArray();
-        if (unmatched.Length == 0) return null;
+        var qualified = PlannerQualifiedClassSelectorRefusal.Refusal(all, brief, classListing);
+        if (unmatched.Length == 0) return qualified;
 
-        return $"Planner gate test obligation selectors match no declared test class: {string.Join(", ", unmatched.Select(selector => $"'{selector}'"))}. " +
+        var bare = $"Planner gate test obligation selectors match no declared test class: {string.Join(", ", unmatched.Select(selector => $"'{selector}'"))}. " +
             "Name a declared test class, an exact Class.Method, or a class the current brief creates, then replan.";
+        return qualified is null ? bare : bare + " " + qualified;
     }
 
     internal static bool NeedsListing(IEnumerable<string> selectors) => selectors.Any(selector => !StartsWithRunner(selector));
