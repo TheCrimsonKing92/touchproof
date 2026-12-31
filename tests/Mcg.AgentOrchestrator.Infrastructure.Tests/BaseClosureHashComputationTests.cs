@@ -22,7 +22,7 @@ public sealed class BaseClosureHashComputationTests : IDisposable
         var memo = new GitBaseClosureHashMemo();
         string[] changed = ["src/A/File.cs", "notes.txt"];
         var first = Compute(commit, changed, memo);
-        Assert.Equal(2, first.Launches.Count);
+        Assert.Equal(1, first.Launches.Count);
         var second = Compute(commit, changed.Reverse().ToArray(), memo);
         Assert.Empty(second.Launches);
         Assert.Equal(first.Hash, second.Hash);
@@ -53,7 +53,7 @@ public sealed class BaseClosureHashComputationTests : IDisposable
         Assert.True(ReferenceHash(root, commit, changed, out var reference, out var failure), failure);
         var result = Compute(commit, changed, new GitBaseClosureHashMemo());
         Assert.InRange(result.Launches.Count, 1, 3);
-        Assert.Equal(new[] { "ls-tree", "cat-file" }, result.Launches.Select(args => args[0]));
+        Assert.Equal(new[] { "cat-file" }, result.Launches.Select(args => args[0]));
         Assert.Single(result.Launches, args => args.SequenceEqual(new[] { "cat-file", "--batch" }));
         Assert.DoesNotContain(result.Launches, args => args[0] == "show");
         Assert.Equal(reference, result.Hash);
@@ -159,8 +159,7 @@ public sealed class BaseClosureHashComputationTests : IDisposable
         var memo = new GitBaseClosureHashMemo();
         var result = Compute(commit, [], memo);
         Assert.Equal(Convert.ToHexString(SHA256.HashData(Array.Empty<byte>())).ToLowerInvariant(), result.Hash);
-        Assert.Single(result.Launches);
-        Assert.Equal("ls-tree", result.Launches[0][0]);
+        Assert.Empty(result.Launches);
         Assert.Empty(Compute(commit, [], memo).Launches);
         Assert.Equal(1, memo.Count);
     }
