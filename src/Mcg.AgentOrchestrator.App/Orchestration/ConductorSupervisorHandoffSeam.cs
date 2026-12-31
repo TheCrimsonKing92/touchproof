@@ -263,7 +263,59 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
 
     public void StopPending(ConductorSupervisorProcessIdentity identity)
     {
-        ConductorLoopHandoff.StopFailedSuccessor(identity);
+        if (!OperatingSystem.IsWindows() || (_liveGateHolders is null && _activeWorkers is null))
+        {
+            ConductorLoopHandoff.StopFailedSuccessor(identity);
+            return;
+        }
+        if (identity.ProcessId == Environment.ProcessId)
+            throw new InvalidOperationException("Refusing to stop the incumbent conductor process.");
+
+        Process process;
+        try { process = Process.GetProcessById(identity.ProcessId); }
+        catch (ArgumentException)
+        {
+            Refuse("exited");
+            return;
+        }
+        using (process)
+        {
+            try
+            {
+                _ = process.SafeHandle;
+                if (process.HasExited)
+                {
+                    Refuse("exited");
+                    return;
+                }
+                if (new DateTimeOffset(process.StartTime.ToUniversalTime()) != identity.StartedAt)
+                {
+                    Refuse("identity-mismatch");
+                    return;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception exception) when (exception.NativeErrorCode is 87 or 1168)
+            {
+                Refuse("exited");
+                return;
+            }
+            catch (InvalidOperationException) when (process.HasExited)
+            {
+                Refuse("exited");
+                return;
+            }
+
+            if (!ConductorForcedStop.Stop(process.Id, identity.StartedAt,
+                () => process.Kill(), () => process.WaitForExit(5000), _liveGateHolders, _activeWorkers))
+                throw new InvalidOperationException(
+                    $"Conduct loop successor pid {identity.ProcessId} did not terminate within 5 seconds.");
+        }
+
+        void Refuse(string reason)
+        {
+            Console.WriteLine($"SUCCESSOR_STOP_REFUSED pid={identity.ProcessId} reason={reason}");
+            Console.Out.Flush();
+        }
     }
 
     private FileStream OpenLease()
