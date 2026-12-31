@@ -292,7 +292,7 @@ internal sealed partial class ConductorDriver
             // Initial facts deliberately match ReadAll's active-journal-only population policy.
             // Refreshes remain archive-aware, preserving the existing behavior for completed goals.
             var persistedFacts = journalFacts.GetOrAdd(goal.Id, ReadInitialJournalFacts);
-            var hasOpenClarification = GoalRefinementGate.HasOpenClarification(workspace, goal);
+            var hasOpenClarification = GoalRefinementGate.HasOpenClarificationAfterPriorBriefSupersession(workspace, goal);
             return new GoalLifecycleFacts(
                 workspaceExists,
                 IsBlocked: false,

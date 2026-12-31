@@ -29,6 +29,10 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.NotEmpty(classes);
         Assert.Empty(CoverageErrors(lanes, classes));
         Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ReverseDependencyEvidenceGateClassEquivalenceTests).FullName!)).Name, StringComparison.Ordinal);
+        Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ReverseDependencyEvidenceGateClassPredicateTests).FullName!)).Name, StringComparison.Ordinal);
+        Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(AcceptanceMainVerificationFullVerificationOnlyTests).FullName!)).Name, StringComparison.Ordinal);
         var focusedExclusionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(FocusedEvidenceFullVerificationOnlyExclusionTests).FullName!));

@@ -626,7 +626,13 @@ internal static partial class PlannerOutputContract
                 File.Exists(Path.Combine(workingDirectory, exemplar)))
                 continue;
 
+            var matches = PlannerTrackedPathReference.Resolve(trackedFiles.Value, path);
+            if (matches.Length == 1)
+                continue;
+
             diagnostic = $"The new files section cites missing path '{path}' without (new file).";
+            if (matches.Length > 1)
+                diagnostic += " " + PlannerTrackedPathReference.DescribeChoices(matches);
             return false;
         }
         if (!TryResolveCitedPaths(plan, workingDirectory, trackedFiles, declarations, revalidateDurablePlan, acceptanceCriteria,
@@ -1260,7 +1266,8 @@ internal static partial class PlannerOutputContract
 
         if (prefixPaths.Count > 0)
         {
-            var paths = string.Join(", ", prefixPaths.Select(entry => QuoteDiagnosticPath(entry.Path)));
+            var paths = string.Join(", ", prefixPaths.Select(entry => QuoteDiagnosticPath(entry.Path) +
+                (entry.Choices.Length == 0 ? string.Empty : $" ({entry.Choices})")));
             diagnostic = prefixPaths.Any(entry => entry.Marked)
                 ? $"New-file markers before the first required section are ignored: {paths}. "
                 : $"Unmarked new-file citations before the first required section: {paths}. ";
@@ -1298,7 +1305,7 @@ internal static partial class PlannerOutputContract
         {
             var paths = PlannerMissingNewFileCitationList.Collect(firstCandidate, list =>
             {
-                foreach (var (candidate, path, _) in prefixPaths)
+                foreach (var (candidate, path, _, _) in prefixPaths)
                     list.Add(candidate, path);
 
                 TryResolveCitedPaths(plan, workingDirectory, trackedFiles, declarations, revalidateDurablePlan,
@@ -1758,7 +1765,7 @@ internal static partial class PlannerOutputContract
             WorkerContextFileNames.All.Contains(segments[^1]);
     }
 
-    private static List<(string Candidate, string Path, bool Marked)> MissingPrefixPaths(
+    private static List<(string Candidate, string Path, bool Marked, string Choices)> MissingPrefixPaths(
         string prefix,
         string workingDirectory,
         Lazy<string[]?> trackedFiles,
@@ -1767,7 +1774,7 @@ internal static partial class PlannerOutputContract
         bool checkUnmarked,
         Func<string, bool> markedInPlan)
     {
-        var missing = new List<(string Candidate, string Path, bool Marked)>();
+        var missing = new List<(string Candidate, string Path, bool Marked, string Choices)>();
         if (prefix.Length == 0)
             return missing;
 
@@ -1805,10 +1812,12 @@ internal static partial class PlannerOutputContract
                 trackedFiles.Value is { } tracked && ResolveRepositoryFilesByName(tracked, path).Length > 0))
                 continue;
 
-            if (seen.Add(relative) && trackedFiles.Value?.Contains(relative, StringComparer.OrdinalIgnoreCase) != true)
-            {
-                missing.Add((candidate, path, isNewFile));
-            }
+            if (!seen.Add(relative) || trackedFiles.Value?.Contains(relative, StringComparer.OrdinalIgnoreCase) == true)
+                continue;
+
+            var matches = PlannerTrackedPathReference.Resolve(trackedFiles.Value, path);
+            if (matches.Length != 1)
+                missing.Add((candidate, path, isNewFile, PlannerTrackedPathReference.DescribeChoices(matches)));
         }
 
         return missing;
