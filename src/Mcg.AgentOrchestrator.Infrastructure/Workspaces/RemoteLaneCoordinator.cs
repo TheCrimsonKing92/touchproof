@@ -883,7 +883,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         var faultOwner = code is RemoteLaneOutcomeCode.Accepted or RemoteLaneOutcomeCode.NotEligibleExclusiveResource or
             RemoteLaneOutcomeCode.ExecutorBusy or RemoteLaneOutcomeCode.OfferSkippedNoExecutor or
             RemoteLaneOutcomeCode.ExecutorToolsMismatch or RemoteLaneOutcomeCode.ShadowPreemptRequested or
-            RemoteLaneOutcomeCode.DiscardedAfterDecision || verdict is not null ? null : "executor";
+            RemoteLaneOutcomeCode.DiscardedAfterDecision || verdict is not null ? null :
+            code == RemoteLaneOutcomeCode.RemoteRed ? "unattributed" : "executor";
         RemoteExecutorHealthLedger.Append(_ledgerPath, new(_clock.GetUtcNow(), request.ExecutorId,
             request.AttemptId, request.Lane, code,
             RemoteLaneFaultOwner.Resolve(faultOwner, attempt?.LastStatus, request.AttemptId),

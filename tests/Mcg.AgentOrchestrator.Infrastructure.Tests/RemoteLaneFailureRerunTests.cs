@@ -28,7 +28,7 @@ public sealed class RemoteLaneFailureRerunTests
 
         Assert.Equal(Lane, Assert.Single(executor.Requests).Lane);
         var fallback = Assert.Single(scenario.Health(), row => row.Outcome == RemoteLaneOutcomeCode.RemoteRed);
-        Assert.Equal("executor", fallback.FaultOwner);
+        Assert.Equal("unattributed", fallback.FaultOwner);
         Assert.Single(scenario.LocalStarts, index => index == 0);
         var lane = Assert.Single(gate.Checks!, check => check.Name == Lane);
         Assert.True(lane.Passed, lane.ResultSummary);

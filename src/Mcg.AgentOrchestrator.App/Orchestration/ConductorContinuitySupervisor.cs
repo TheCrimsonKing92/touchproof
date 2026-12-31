@@ -1376,8 +1376,8 @@ internal sealed class SystemConductorSupervisorProcessHost(
             {
                 if (!terminationConfirmed)
                 {
-                    if (request.TickStallStop.IsCancellationRequested && liveGateHolders is not null &&
-                        OperatingSystem.IsWindows() && processStartedAt is { } startedAt)
+                    if (OperatingSystem.IsWindows() && liveGateHolders is not null &&
+                        processStartedAt is { } startedAt)
                     {
                         terminationConfirmed = ConductorForcedStop.Stop(process.Id, startedAt, () => process.Kill(),
                             () => process.WaitForExit(5000), liveGateHolders);

@@ -84,6 +84,7 @@ public static class AgentOutputDirectives
         "Use these exact substantive headings: ## Premise validity; ## Acceptance criteria mapping; ## Target seams and symbols; " +
         "## Ownership and lifecycle; ## External and edge contracts; ## New files; ## Integration seams; ## Verification commands and classes; ## Risks and stop conditions. " +
         "Under ## New files, list each created path in backticks followed by " + NewFileCitationMarkerRule.ParenthesizedMarker + ", or write No files are created. " +
+        "Mark only missing backticked paths (slash or extension) at first use with " + NewFileCitationMarkerRule.ParenthesizedMarker + ". " +
         "Map every numbered acceptance criterion, and state valid/invalid premise evidence, backticked file/symbol citations, the owner/lifecycle decision, external and unhappy-path contracts, integration sequence, " +
         "For every criterion mapping use `disposition=planned; plan=<mapping>` or `disposition=undecidable; would-settle=<evidence>; required-source=<producer/store>; unavailable-because=<reason>`. " +
         "Example: `1. disposition=planned; plan=<one sentence>`. " +
@@ -102,8 +103,8 @@ public static class AgentOutputDirectives
 
     internal const string PlannerResponseValidation =
         "Host alone binds goal/task/dispatch brief version. Invalid batch/identity conflicts or out-of-range criteria reject all; fix diagnostics and replan. " +
-        "Evidence conflict: PLANNER_BRIEF_AMENDMENT: JSON line per criterion that needs amending (at most one per criterion): criterion_index (1-based), defect, evidence (path:line), proposed_text, optional fallback_text, " +
-        "optional kind (default criterion_replacement, or scope_grant); " +
+        "PLANNER_BRIEF_AMENDMENT: JSON line per criterion that needs amending (at most one per criterion): criterion_index (1-based), defect, evidence (path:line), proposed_text, optional fallback_text, " +
+        "kind: criterion_replacement (default) or scope_grant; " +
         "report the amendment in blockers; re-emit evidence lines after the ruling (only the owner questions). " +
         "backticked verification commands with TEST-VERIFIABLE or REAL-WORLD-DEPENDENT, and explicit stop conditions. " +
         "Cited repository paths must exist unless explicitly marked as a new file to create. " +
@@ -114,10 +115,10 @@ public static class AgentOutputDirectives
         "or use `" + NewFileCitationMarkerRule.DescriptiveMarkerStart + "` followed by up to three descriptive words and an artifact-kind noun (`store`, `class`, `record`, `interface`, `test`, `fixture`, `script`, `document`, or `receipt`) that ends the clause. " +
         "The descriptive form must end at a period, semicolon, or the end of the line. Alternatively, use the words '" + NewFileCitationMarkerRule.NewFileWords + "', '" +
         NewFileCitationMarkerRule.CreateVerb + "', or '" + NewFileCitationMarkerRule.AddVerb + "' within 24 characters before the path containing no other backtick. " +
-        "One marker per path covers every later mention of that same resolved path anywhere in the plan. Mark at first mention. " +
+        "One marker per path covers every later mention of that same resolved path anywhere in the plan. " +
         NewFileCitationMarkerRule.LabelGuidance + " " +
-        "Example " + NewFileCitationMarkerRule.ExemplarLine + ". " +
-        "Suffix wildcard-free backticks with `(fixture path)` (directory) or `(string value)`. " +
+        NewFileCitationMarkerRule.ExemplarLine + ". " +
+        "No globs: add `(fixture path)` (dir) or `(string value)`. " +
         "To cite a symbol, use a double colon such as `Path/File.cs::SymbolName`, or `Path/File.cs:123`, or `Path/File.cs#L12`; " +
         "a single colon before a symbol name is not recognised and the whole string is then treated as a file path that does not exist. ";
 

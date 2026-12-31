@@ -13,6 +13,22 @@ public sealed class RemoteLaneRunnerFilterFaultOwnerTests
     [InlineData("COMPLETED WITH MISSING TRX", "executor")]
     public async Task MissingTrxExit26_RecordsFaultOwnerFromCurrentAttemptDiagnosis(string diagnosis, string expectedOwner)
     {
+        await AssertFallbackOwnerAsync(diagnosis, expectedOwner, 26, [], RemoteLaneOutcomeCode.TrxIncomplete);
+    }
+
+    [Theory]
+    [InlineData(FilterFailure, "runner")]
+    [InlineData("COMPLETED", "unattributed")]
+    public async Task RemoteRedFallback_RecordsFaultOwnerFromCurrentAttemptDiagnosis(string diagnosis, string expectedOwner)
+    {
+        using var fixture = new AssemblyCleanupTrxFixture();
+        var trx = fixture.WriteReceipt([AssemblyCleanupTrxFixture.Result("Tests.Fails", "Failed")]);
+        await AssertFallbackOwnerAsync(diagnosis, expectedOwner, 1, [trx], RemoteLaneOutcomeCode.RemoteRed);
+    }
+
+    private static async Task AssertFallbackOwnerAsync(string diagnosis, string expectedOwner, int exitCode,
+        IReadOnlyList<string> paths, RemoteLaneOutcomeCode expectedOutcome)
+    {
         await using var transport = new FakeSshRemoteLaneTransport();
         var entry = new RemoteLaneExecutorEntry("one", 60);
         var check = new Check
@@ -27,7 +43,7 @@ public sealed class RemoteLaneRunnerFilterFaultOwnerTests
             Submit = (request, _) =>
             {
                 var result = new RemoteLaneResult(request.ExecutorId, request.Lane, request.FilterHash,
-                    request.VerifyingCommitSha, request.CandidateTreeSha, request.MainSha, request.ManifestIdentity, 26, [],
+                    request.VerifyingCommitSha, request.CandidateTreeSha, request.MainSha, request.ManifestIdentity, exitCode, paths,
                     TestSettings: request.TestSettings);
                 var status = JsonSerializer.SerializeToElement(new { attemptId = request.AttemptId, runnerDiagnosis = new[] { diagnosis } });
                 return Task.FromResult(new RemoteLaneSubmission(new StatusHandle(result, status)));
@@ -45,8 +61,9 @@ public sealed class RemoteLaneRunnerFilterFaultOwnerTests
         Assert.Single(executor.Requests);
         var ledger = RemoteExecutorHealthLedger.ResolveStorePath(transport.Root);
         var row = Assert.Single(RemoteExecutorHealthLedger.ReadAll(ledger));
-        Assert.Equal(RemoteLaneOutcomeCode.TrxIncomplete, row.Outcome);
-        Assert.Equal("exit=26 trx=missing", row.Reason);
+        Assert.Equal(expectedOutcome, row.Outcome);
+        if (expectedOutcome == RemoteLaneOutcomeCode.TrxIncomplete)
+            Assert.Equal("exit=26 trx=missing", row.Reason);
         Assert.Equal(expectedOwner, row.FaultOwner);
         using var json = JsonDocument.Parse(Assert.Single(File.ReadAllLines(ledger)));
         Assert.Equal(expectedOwner, json.RootElement.GetProperty("fault_owner").GetString());
