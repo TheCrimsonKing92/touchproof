@@ -49,15 +49,16 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
     private const string Amount = @"(?:" + Count + @"|(?-i:[A-Z][A-Z_0-9]*|[A-Z][a-z]+[A-Z]\w*))";
     private static readonly Regex CountBefore = Pattern(
         @"(?:\b" + Count + @"\s+(?:total |process |source |code |cold |warm |fixture |test |additional |cached |new ){0,3}|" +
-        @"(?:" + Comparison + @"\s*(?:of\s+)?" + Amount + "|" + Bound + @"\s*(?:of\s+)?" + Number + @")\s+(?:\w+ ){0,3})$");
+        @"(?:" + Comparison + @"\s*(?:of\s+)?" + Amount + "|" + Bound + @"\s*(?:of\s+)?" + Count + @")\s+(?:\w+ ){0,3})$");
     private const string ModifierGap = @"(?<gap>(?:[\p{L}_]\w* ){0,3})";
     private static readonly Regex GapBoundary = Pattern(@"\b(?:per|for each|at least|more than|minimum|over|above|under|below|than|after|when)\b|\b" + Count + @"\b");
     private const string Link = @"(?:is|are|(?:(?:must|should|shall) )?(?:be|stays?|remains?)|(?:(?:do|does|must|should) not )?exceeds?|of|to|within|count of|total of)\s+";
     private static readonly Regex CountAfter = Pattern(
         @"^\s*(?:for the )?(?:(?:" + ModifierGap + Link + @")?(?:" + Count + @"\b|once\b|twice\b)|" +
         ModifierGap + "(?:" + Link + ")?(?:" + Comparison + @"(?:\s+(?:of|is|to))?\s*" + Amount + "|" +
-        Bound + @"(?:\s+(?:of|is|to))?\s*" + Number + @")\b)");
-    private static readonly Regex ClauseOpener = Pattern(@"^\s+(?:the|a|an|it|its|this|that|all|each|every)\b");
+        Bound + @"(?:\s+(?:of|is|to))?\s*" + Count + @")\b)");
+    private static readonly Regex QualifiedOnce = Pattern(@"\b(?:at most|no more than|exactly|up to|only)\s+once$");
+    private static readonly Regex CountContinuation = Pattern(@"^\s*(?:$|,|(?:per|for|in|on|during|across|when|if|and|or|then)\b)");
     private const string LimitNoun = @"(?:count|budget|ceiling|cap|upper bound)";
     private static readonly Regex LimitBefore = Pattern(@"\b" + LimitNoun + @" (?:on|for|of) " + ModifierGap + "$");
     private static readonly Regex LimitAfter = Pattern(@"^\s*" + LimitNoun + @"\b");
@@ -174,9 +175,9 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
     }
 
     private static bool IsCount(Match match, string text) =>
-        !(match.Value.EndsWith("once", StringComparison.OrdinalIgnoreCase) ||
-          match.Value.EndsWith("twice", StringComparison.OrdinalIgnoreCase)) ||
-        !ClauseOpener.IsMatch(text[(match.Index + match.Length)..]);
+        !match.Value.EndsWith("once", StringComparison.OrdinalIgnoreCase) ||
+        QualifiedOnce.IsMatch(text[..(match.Index + match.Length)]) ||
+        CountContinuation.IsMatch(text[(match.Index + match.Length)..]);
 
     private static bool Attached(Match match) =>
         match.Success && !GapBoundary.IsMatch(match.Groups["gap"].Value);
