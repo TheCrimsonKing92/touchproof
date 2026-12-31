@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
+using DeclaredType = Mcg.AgentOrchestrator.Infrastructure.FocusedEvidenceDeclarationFacts.DeclaredType;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 using FocusedEvidenceFilterToken = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceFilterToken;
 using FocusedEvidenceTokenKind = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceTokenKind;
@@ -77,6 +77,15 @@ internal static class FocusedEvidenceBareSelectorResolution
         out FocusedEvidenceFilterToken selection,
         out FocusedEvidenceRejection rejection)
     {
+        var index = new FocusedEvidenceSourceIndex(Environment.CurrentDirectory,
+            (_, _) => discoverSourceFiles(), (path, _) => FocusedEvidenceDeclarationFactStore.Current.Read(path));
+        return TryResolve(index, project, originalToken, value, out selection, out rejection);
+    }
+
+    internal static bool TryResolve(
+        FocusedEvidenceSourceIndex sourceIndex, string project, string originalToken, string value,
+        out FocusedEvidenceFilterToken selection, out FocusedEvidenceRejection rejection)
+    {
         selection = new FocusedEvidenceFilterToken(
             originalToken, $"FullyQualifiedName~{value}", FocusedEvidenceTokenKind.Class, value, value);
         rejection = new FocusedEvidenceRejection(
@@ -86,40 +95,27 @@ internal static class FocusedEvidenceBareSelectorResolution
         var owners = new SortedDictionary<string, (string SimpleName, string RunnerName)>(StringComparer.Ordinal);
         try
         {
-            var sourceFiles = discoverSourceFiles().ToArray();
-            if (sourceFiles.Length == 0)
+            var sourceFiles = sourceIndex.CompileItems(project);
+            if (sourceFiles.Count == 0)
             {
                 return true;
             }
 
             foreach (var path in sourceFiles)
             {
-                var source = File.ReadAllText(path);
+                var source = sourceIndex.Text(path);
                 if (!source.Contains(value, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                var declarations = CSharpSourceFileRootReader.Read(path)
-                    .DescendantNodes().OfType<TypeDeclarationSyntax>();
-                foreach (var declaration in declarations)
+                foreach (var (type, runnerName) in RunnerNames(sourceIndex.Facts(path)))
                 {
-                    var simpleName = declaration.Identifier.ValueText;
-                    if (simpleName.Contains(value, StringComparison.Ordinal))
-                    {
+                    if (type.SimpleName.Contains(value, StringComparison.Ordinal))
                         return true;
-                    }
 
-                    if (!declaration.Members.OfType<MethodDeclarationSyntax>().Any(method =>
-                            method.Identifier.ValueText.Equals(value, StringComparison.Ordinal) &&
-                            method.AttributeLists.SelectMany(list => list.Attributes)
-                                .Any(attribute => FocusedEvidenceMethodResolver.IsTestAttribute(attribute.Name.ToString()))))
-                    {
-                        continue;
-                    }
-
-                    var (qualifiedName, runnerName) = GetMethodOwnerNames(declaration);
-                    owners[qualifiedName] = (simpleName, runnerName);
+                    if (type.TestMethodNames.Contains(value))
+                        owners[type.QualifiedName] = (type.SimpleName, runnerName);
                 }
             }
 
@@ -127,7 +123,7 @@ internal static class FocusedEvidenceBareSelectorResolution
             {
                 var (owner, runnerName) = owners.Single().Value;
                 var otherNamespaces = !runnerName.Contains('.') && runnerName.Contains(value, StringComparison.OrdinalIgnoreCase)
-                    ? FindNamespacedOwners(sourceFiles, owner, runnerName)
+                    ? FindNamespacedOwners(sourceIndex, sourceFiles, owner, runnerName)
                     : [];
                 selection = new FocusedEvidenceFilterToken(
                     originalToken, $"FullyQualifiedName={runnerName}&Name~{value}",
@@ -152,31 +148,44 @@ internal static class FocusedEvidenceBareSelectorResolution
         return false;
     }
 
-    private static (string QualifiedName, string RunnerName) GetMethodOwnerNames(TypeDeclarationSyntax declaration)
+    private static IEnumerable<(DeclaredType Type, string RunnerName)> RunnerNames(FocusedEvidenceDeclarationFacts facts)
     {
-        var qualifiedName = FocusedEvidenceParsedRootCache.GetDeclaredTypeName(declaration).QualifiedName;
-        var typeNames = declaration.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse()
-            .Select(type => type.Identifier.ValueText).ToArray();
-        var sourceTypeName = string.Join('.', typeNames);
-        return (qualifiedName, qualifiedName[..^sourceTypeName.Length] + string.Join('+', typeNames));
+        // Facts follow syntax preorder. Only separators between containing types become '+'.
+        var ancestors = new Stack<(string QualifiedName, string RunnerName)>();
+        foreach (var type in facts.Types)
+        {
+            var runner = type.QualifiedName;
+            if (type.Shape.IsNested)
+            {
+                var parent = type.QualifiedName[..^(type.SimpleName.Length + 1)];
+                while (ancestors.Peek().QualifiedName != parent)
+                    ancestors.Pop();
+                runner = ancestors.Peek().RunnerName + "+" + type.SimpleName;
+            }
+            else
+                ancestors.Clear();
+
+            ancestors.Push((type.QualifiedName, runner));
+            yield return (type, runner);
+        }
     }
 
-    private static string[] FindNamespacedOwners(IEnumerable<string> sourceFiles, string simpleName, string globalOwner)
+    private static string[] FindNamespacedOwners(FocusedEvidenceSourceIndex sourceIndex,
+        IEnumerable<string> sourceFiles, string simpleName, string globalOwner)
     {
         // xUnit has no exact global-namespace query segment. Exclude namespaces whose types
         // share the global owner's runner class segment.
         var namespaces = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in sourceFiles)
         {
-            if (!File.ReadAllText(path).Contains(simpleName, StringComparison.OrdinalIgnoreCase))
+            if (!sourceIndex.Text(path).Contains(simpleName, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            foreach (var declaration in CSharpSourceFileRootReader.Read(path).DescendantNodes().OfType<TypeDeclarationSyntax>())
+            foreach (var (type, runnerName) in RunnerNames(sourceIndex.Facts(path)))
             {
-                if (!declaration.Identifier.ValueText.Equals(simpleName, StringComparison.OrdinalIgnoreCase))
+                if (!type.SimpleName.Equals(simpleName, StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                var (_, runnerName) = GetMethodOwnerNames(declaration);
                 var namespaceEnd = runnerName.LastIndexOf('.');
                 if (namespaceEnd >= 0 && runnerName[(namespaceEnd + 1)..].Equals(globalOwner, StringComparison.OrdinalIgnoreCase))
                     namespaces.Add(runnerName[..namespaceEnd]);

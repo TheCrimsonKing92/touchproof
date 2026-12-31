@@ -48,7 +48,7 @@ internal sealed class FocusedEvidenceSourceIndex(
             var key = Key(path);
             if (!_facts.TryGetValue(key, out var facts))
                 _facts[key] = facts = readFacts is null
-                    ? FocusedEvidenceDeclarationFactStore.Current.Read(path, worktreePath)
+                    ? FocusedEvidenceDeclarationFactStore.Current.ReadSnapshot(path, worktreePath, Text(path))
                     : readFacts(path, worktreePath);
             return facts;
         }
@@ -73,14 +73,24 @@ internal sealed class FocusedEvidenceSourceIndex(
             .Select(candidate => candidate.Path).Distinct(StringComparer.Ordinal).ToArray();
     }
 
+    internal string Text(string path)
+    {
+        lock (_gate)
+        {
+            var key = Key(path);
+            if (!_texts.TryGetValue(key, out var text))
+                _texts[key] = text = (readText ?? Mcg.AgentOrchestrator.Core.SelectionFileReadProbe.ReadAllText)(path);
+            return text;
+        }
+    }
+
     internal IReadOnlyDictionary<string, string> BudgetDeclarations(string path, IReadOnlyList<string> terms)
     {
         lock (_gate)
         {
             onBudgetLookup?.Invoke(path);
             var key = Key(path);
-            if (!_texts.TryGetValue(key, out var text))
-                _texts[key] = text = (readText ?? File.ReadAllText)(path);
+            var text = Text(path);
             if (!terms.Any(term => text.Contains(term, StringComparison.OrdinalIgnoreCase)))
                 return EmptyDeclarations;
 

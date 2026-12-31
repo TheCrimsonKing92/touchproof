@@ -19,7 +19,8 @@ internal static class GoalEventsJournal
         catch (AbandonedMutexException) { /* Ownership transferred. Inspect the durable tail. */ }
         try
         {
-            using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            using var file = SharedJsonlFile.OpenWithShareRetry(
+                path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
             var key = Path.GetFullPath(path);
             var delivery = line["deliveryId"]?.GetValue<string>();
             var cursor = 0L;

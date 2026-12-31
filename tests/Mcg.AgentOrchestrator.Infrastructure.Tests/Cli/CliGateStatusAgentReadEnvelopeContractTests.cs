@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 
@@ -135,6 +136,100 @@ public sealed class CliGateStatusAgentReadEnvelopeContractTests : CliTaskQueryTe
         }
     }
 
+    [Fact]
+    public void GoalAttemptCommand_ListsLiveAttemptAndCountsItRunning()
+    {
+        using var json = RunInWorkspace(directory =>
+        {
+            var attempts = Path.Combine(directory, "acceptance-gate-attempts");
+            var index = new LiveAcceptanceAttemptIndex(attempts);
+            var entry = new LiveAcceptanceAttemptIndex.Entry("alpha", "active");
+            var path = index.GetMetadataPath(entry);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var attempt = new ConductorParallelAcceptanceAttempt("active", "alpha", "alpha", 0, null, null,
+                ObservedAt.AddHours(-1), ObservedAt, 123, ConductorParallelAcceptanceAttemptOutcome.Running,
+                "", "", "", Path.Combine(attempts, "alpha", "active.heartbeat.json"), "", path);
+            index.PublishBeforeFirstMetadata(entry, path, () =>
+                File.WriteAllText(path, JsonSerializer.Serialize(attempt, JsonSerializerOptions.Web)));
+            var snapshot = Assert.IsType<LiveAcceptanceAttemptIndex.Snapshot>(index.Read());
+            index.TryRebuild(snapshot, snapshot.Entries);
+            WriteLane(directory, "active", ObservedAt.AddSeconds(-30));
+        });
+        var payload = AssertEnvelope(json.RootElement);
+        var row = Assert.Single(payload.GetProperty("liveAttempts").EnumerateArray());
+        Assert.Equal("goal", row.GetProperty("kind").GetString());
+        Assert.Equal("alpha", Assert.Single(row.GetProperty("members").EnumerateArray()).GetString());
+        Assert.Equal("active", row.GetProperty("attemptId").GetString());
+        Assert.Equal("compile", row.GetProperty("target").GetString());
+        Assert.Equal(30d, row.GetProperty("heartbeatAgeSeconds").GetDouble());
+        Assert.Equal("RUNNING", row.GetProperty("verdict").GetString());
+        var host = payload.GetProperty("host");
+        Assert.Equal(1, host.GetProperty("liveAttempts").GetInt32());
+        Assert.Equal(1, host.GetProperty("running").GetInt32());
+        Assert.Equal(0, host.GetProperty("stalled").GetInt32());
+        Assert.Equal("RUNNING", host.GetProperty("verdict").GetString());
+    }
+
+    [Fact]
+    public void TrainAttemptCommand_StalledLaneStallsHostWithAbsentSlots()
+    {
+        using var json = RunInWorkspace(directory =>
+        {
+            var path = Path.Combine(directory, "grouped-gate-attempts", "train-one", "train-one.attempt.json");
+            ConductorGroupedGateAttemptCoordinator.Save(new ConductorGroupedGateAttempt("train-one", "train",
+                [new("alpha", "a", "b", [], [], default), new("beta", "c", "d", [], [], default)],
+                "main", "tree", "manifest", "identity", ObservedAt.AddHours(-1), 123, 1, path,
+                "", "", "", "", directory, "{}", Outcome: "Running"));
+            WriteLane(directory, ConductorDriver.TrainGateRunIdentity(["alpha", "beta"]),
+                ObservedAt - GateLivenessVerdict.SilenceBound - TimeSpan.FromMinutes(1));
+        });
+        var payload = json.RootElement.GetProperty("payload");
+        Assert.Equal(new[] { "slots", "liveAttempts", "liveAttemptNotices", "host" },
+            payload.EnumerateObject().Select(property => property.Name));
+        Assert.Equal("source=index census=unavailable",
+            Assert.Single(payload.GetProperty("liveAttemptNotices").EnumerateArray()).GetString());
+        Assert.All(payload.GetProperty("slots").EnumerateArray(), slot =>
+            Assert.Equal("NONE", slot.GetProperty("verdict").GetString()));
+        var row = Assert.Single(payload.GetProperty("liveAttempts").EnumerateArray());
+        Assert.Equal("train", row.GetProperty("kind").GetString());
+        Assert.Equal(new[] { "alpha", "beta" }, row.GetProperty("members").EnumerateArray().Select(id => id.GetString()));
+        Assert.Equal("STALLED", row.GetProperty("verdict").GetString());
+        var host = payload.GetProperty("host");
+        Assert.Equal("STALLED", host.GetProperty("verdict").GetString());
+        Assert.Equal(1, host.GetProperty("stalled").GetInt32());
+        Assert.Equal(0, host.GetProperty("running").GetInt32());
+    }
+
+    [Fact]
+    public void EmptyWorkspaceCommand_EmitsEmptyLiveAttemptsWithoutHostCount()
+    {
+        using var json = RunInWorkspace();
+        var payload = AssertEnvelope(json.RootElement);
+        Assert.Empty(payload.GetProperty("liveAttempts").EnumerateArray());
+        Assert.False(payload.GetProperty("host").TryGetProperty("liveAttempts", out _));
+    }
+
+    private static JsonDocument RunInWorkspace(Action<string>? seed = null)
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            seed?.Invoke(workspace.OrchestratorDirectory);
+            return JsonDocument.Parse(CaptureConsole(() => CliGateStatusJsonQueryCommand.Execute(
+                new FixedTimeProvider(), new DotnetBuildStorageRoot(root), workspace)));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void WriteLane(string directory, string runId, DateTimeOffset progress)
+    {
+        var path = Path.Combine(directory, "acceptance-gate-attempts", "alpha", "active.lane.gate-heartbeat.json");
+        GateHeartbeatArtifacts.Write(path, new GateHeartbeatSnapshot("alpha", "check", "compile", null, 123, null,
+            "running", ObservedAt.AddHours(-1), ObservedAt, progress, 0, 0, 0, RunId: runId));
+        File.SetLastWriteTimeUtc(path, ObservedAt.UtcDateTime);
+    }
+
     private static JsonElement AssertEnvelope(JsonElement envelope)
     {
         Assert.Equal(new[] { "schema", "schemaVersion", "generatedAt", "payload" },
@@ -146,7 +241,7 @@ public sealed class CliGateStatusAgentReadEnvelopeContractTests : CliTaskQueryTe
         Assert.Equal(1, envelope.GetProperty("schemaVersion").GetInt32());
         Assert.Equal("2026-10-06T00:00:00.0000000Z", envelope.GetProperty("generatedAt").GetString());
         var payload = envelope.GetProperty("payload");
-        Assert.Equal(new[] { "slots", "host" }, payload.EnumerateObject().Select(property => property.Name));
+        Assert.Equal(new[] { "slots", "liveAttempts", "host" }, payload.EnumerateObject().Select(property => property.Name));
         return payload;
     }
 
