@@ -536,7 +536,7 @@ internal static partial class FocusedEvidenceRequestResolver
         if (segments.Length == 1)
         {
             return FocusedEvidenceBareSelectorResolution.TryResolve(
-                () => sourceIndex.CompileItems(project),
+                sourceIndex,
                 project, originalToken, value, out selection, out rejection);
         }
 
