@@ -42,6 +42,90 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
         Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Custodian));
     }
 
+    [Fact]
+    public async Task OrdinaryCancellation_ObserveChild_SparesLiveHolderAndCustodian()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var (lease, _) = tree.ClaimGate(grouped: false);
+        var seam = new SystemConductorSupervisorHandoffSeam(Path.Combine(tree.Root, "continuity"),
+            liveGateHolders: () => AcceptanceHolderLease.LiveHolders(tree.Root, lease));
+        using var cancellation = new CancellationTokenSource();
+        var child = new ConductorSupervisorActiveChild(
+            new(tree.Conductor.ProcessId, tree.Conductor.StartedAt),
+            Path.Combine(tree.Root, "exit.json"), Path.Combine(tree.Root, "out.log"),
+            Path.Combine(tree.Root, "err.log"), 1);
+        var observation = seam.ObserveChildAsync(child, cancellation.Token);
+        cancellation.Cancel();
+        var result = await observation.WaitAsync(TestContext.Current.CancellationToken);
+
+        Assert.False(child.TickStallStop.IsCancellationRequested);
+        Assert.True(result.ForcedStop);
+        Assert.True(result.TerminationConfirmed);
+        AssertGateSpared(tree);
+    }
+
+    [Fact]
+    public async Task OrdinaryCancellation_ProcessHost_SparesLiveHolderAndCustodian()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        await CancelHostAsync(tree, supplySource: true);
+        AssertGateSpared(tree);
+    }
+
+    [Fact]
+    public async Task ProcessHostCancellation_WithoutLiveGateHolderSource_StopsWholeTree()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        await CancelHostAsync(tree, supplySource: false);
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Conductor));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.NonGate));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.UnassociatedChild));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Holder));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Custodian));
+    }
+
+    private static void AssertGateSpared(StandInTree tree)
+    {
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Conductor));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.NonGate));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.UnassociatedChild));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Holder));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Custodian));
+    }
+
+    private static async Task CancelHostAsync(StandInTree tree, bool supplySource)
+    {
+        AcceptanceHolderLease? lease = null;
+        var host = new SystemConductorSupervisorProcessHost(_ => tree.ConductorStartInfo(),
+            liveGateHolders: supplySource ? () => AcceptanceHolderLease.LiveHolders(tree.Root, lease!) : null);
+        using var cancellation = new CancellationTokenSource();
+        var conductorPid = 0;
+        var request = new ConductorSupervisorProcessRequest([], Environment.SystemDirectory,
+            Path.Combine(tree.Root, "exit.json"), Path.Combine(tree.Root, "out.log"),
+            Path.Combine(tree.Root, "err.log"), OnProcessStarted: pid => conductorPid = pid);
+        var run = host.RunAsync(request, cancellation.Token);
+        ConductorSupervisorProcessResult result;
+        try
+        {
+            // RunAsync reports the pid before its first await.
+            if (run.IsCompleted) await run;
+            tree.AwaitReady(conductorPid);
+            (lease, _) = tree.ClaimGate(grouped: false);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            result = await run.WaitAsync(TestContext.Current.CancellationToken);
+        }
+        Assert.False(request.TickStallStop.IsCancellationRequested);
+        Assert.True(result.ForcedStop);
+        Assert.True(result.TerminationConfirmed);
+    }
+
     private static async Task ForceStopAsync(StandInTree tree, AcceptanceHolderLease lease)
     {
         var seam = new SystemConductorSupervisorHandoffSeam(Path.Combine(tree.Root, "continuity"),
@@ -119,6 +203,13 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
 
         internal void Start()
         {
+            _conductor = HandleListProcessLauncher.StartSuppressed(ConductorStartInfo())
+                ?? throw new InvalidOperationException("Conductor stand-in did not start.");
+            AwaitReady(_conductor.Id);
+        }
+
+        internal ProcessStartInfo ConductorStartInfo()
+        {
             var scriptPath = Path.Combine(Root, "tree.ps1");
             File.WriteAllText(scriptPath, Script);
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
@@ -132,8 +223,11 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
             {
                 start.ArgumentList.Add(argument);
             }
-            _conductor = HandleListProcessLauncher.StartSuppressed(start)
-                ?? throw new InvalidOperationException("Conductor stand-in did not start.");
+            return start;
+        }
+
+        internal void AwaitReady(int conductorPid)
+        {
             foreach (var (role, ready) in _ready)
             {
                 Assert.True(ready.WaitOne(TimeSpan.FromSeconds(30)),
@@ -155,7 +249,7 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
                 }
                 Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(_standIns[role].Identity));
             }
-            Assert.Equal(_conductor.Id, Conductor.ProcessId);
+            Assert.Equal(conductorPid, Conductor.ProcessId);
             var descendants = WindowsNativeProcessInspection.ReadIdentityBoundDescendants(Conductor.ProcessId);
             Assert.Null(descendants.Failure);
             Assert.Equal(Conductor.ProcessId, descendants.Records[Holder.ProcessId].ParentProcessId);

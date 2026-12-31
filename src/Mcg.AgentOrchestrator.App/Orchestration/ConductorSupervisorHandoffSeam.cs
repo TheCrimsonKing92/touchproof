@@ -232,8 +232,7 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
             catch (OperationCanceledException)
             {
                 var forcedStop = !process.HasExited;
-                if (forcedStop && child.TickStallStop.IsCancellationRequested &&
-                    OperatingSystem.IsWindows() && _liveGateHolders is not null)
+                if (forcedStop && OperatingSystem.IsWindows() && _liveGateHolders is not null)
                 {
                     return MissingExitCode(ConductorForcedStop.Stop(process.Id, child.Process.StartedAt,
                         () => process.Kill(), () => process.WaitForExit(5000), _liveGateHolders), forcedStop);
