@@ -463,7 +463,8 @@ internal sealed partial class GoalDispatchOperations
         int? plannerSampleCount = null,
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         return SubscriptionDispatchReadyBatch(
             kernel,
@@ -474,7 +475,8 @@ internal sealed partial class GoalDispatchOperations
             providers,
             reviewAutoRetryStopRound,
             sandboxOptions,
-            plannerSampleCount, conductorPolicy, cascadeTesterCheapFirst, cascadeCheapModelAlias, cascadeMechanicalReworkCheap).Dispatches;
+            plannerSampleCount, conductorPolicy, cascadeTesterCheapFirst, cascadeCheapModelAlias, cascadeMechanicalReworkCheap,
+            repositoryFacts: repositoryFacts).Dispatches;
     }
 
     public WorkerProfileReadyBatchResult SubscriptionDispatchReadyBatch(
@@ -489,7 +491,8 @@ internal sealed partial class GoalDispatchOperations
         int? plannerSampleCount = null,
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         ReconcileExitedAssignedProcessRecords(kernel, workspace, goal);
         goal = kernel.GetGoal(goal.Id);
@@ -526,7 +529,8 @@ internal sealed partial class GoalDispatchOperations
             orchestratorSkillDirectory: ResolveOrchestratorSkillDirectory(home), integrationBranch: workspace.IntegrationBranch,
             targetHome: WorkerTargetHomeFactory.For(home, workspace),
             deferredEvidenceResolver: CreateDeferredEvidenceResolver(workspace), backlogStorePath: workspace.BacklogStorePath, preparationFindingsResolver: CreateSelectorDiagnosticResolver(kernel, workspace), workerTools: CreateWorkerToolsInstaller(home),
-            reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy));
+            reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy),
+            repositoryFacts: repositoryFacts);
         foreach (var prepared in batch.Dispatches)
             intentStore.BindPreparedAdmission(intentAdmissions[prepared.Task.Id], prepared.Task.LastDispatch!.DispatchedAt);
         return batch with { Blocked = [.. batch.Blocked.Where(item => !inventory.Blocked.ContainsKey(new TaskId(item.TaskId))), .. inventory.Blocked.Values] };
@@ -547,7 +551,8 @@ internal sealed partial class GoalDispatchOperations
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
         string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
-        ProviderAvailabilityResolver? providerAvailability = null)
+        ProviderAvailabilityResolver? providerAvailability = null,
+        WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         if (InventoryAssignedDispatchAgents.Resolve(workspace, task, profiles) is { } inventoryAgent)
         {
@@ -629,7 +634,8 @@ internal sealed partial class GoalDispatchOperations
                 orchestratorSkillDirectory: skillDirectory, integrationBranch: workspace.IntegrationBranch,
                 targetHome: targetHome,
                 deferredEvidenceResolver: CreateDeferredEvidenceResolver(workspace), backlogStorePath: workspace.BacklogStorePath, preparationFindingsResolver: CreateSelectorDiagnosticResolver(kernel, workspace), workerTools: CreateWorkerToolsInstaller(home),
-                reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy));
+                reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy),
+                repositoryFacts: repositoryFacts);
         }
         catch (KeyNotFoundException ex) when (task.AssignedAgentId is not null &&
             !agents.Any(agent => agent.Id == task.AssignedAgentId))
