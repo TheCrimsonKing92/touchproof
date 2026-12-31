@@ -153,6 +153,7 @@ internal static class GoalRefinementGate
         IGoalLifecycleEventWriter? eventWriter,
         out string reason)
     {
+        PriorBriefClarificationSupersession.Apply(workspace, goal);
         var items = ListGoalCollaborationItems(workspace, goal);
         if (!GoalRefinementService.HasOpenClarification(items))
         {
