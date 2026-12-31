@@ -352,7 +352,9 @@ internal sealed record ConductLoopHandoffOptions(
     Action<ConductorSupervisorProcessIdentity>? StopFailedSuccessor = null,
     IReadOnlyList<string>? SuccessorCommandPrefix = null,
     Func<DateTimeOffset>? VerificationClock = null,
-    Action<TimeSpan>? VerificationPollWait = null);
+    Action<TimeSpan>? VerificationPollWait = null,
+    Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? LiveGateHolders = null,
+    Func<IReadOnlyList<SpawnRegistryEntry>>? ActiveWorkers = null);
 
 internal sealed record ConductLoopLaunchRequest(
     string Name,
@@ -571,7 +573,10 @@ internal static partial class ConductorLoopHandoff
         {
             try
             {
-                (options.StopFailedSuccessor ?? StopFailedSuccessor).Invoke(launched.SuccessorIdentity);
+                if (options.StopFailedSuccessor is { } stop)
+                    stop(launched.SuccessorIdentity);
+                else
+                    StopFailedSuccessor(launched.SuccessorIdentity, options.LiveGateHolders, options.ActiveWorkers);
             }
             catch (Exception ex)
             {
@@ -580,7 +585,7 @@ internal static partial class ConductorLoopHandoff
                 {
                     try
                     {
-                        StopFailedSuccessor(launched.SuccessorIdentity);
+                        StopFailedSuccessor(launched.SuccessorIdentity, options.LiveGateHolders, options.ActiveWorkers);
                         stopFailure = null;
                     }
                     catch (Exception fallbackEx)
