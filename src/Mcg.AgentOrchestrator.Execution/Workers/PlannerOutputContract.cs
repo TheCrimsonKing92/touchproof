@@ -534,7 +534,7 @@ internal static partial class PlannerOutputContract
                 if (!ValidNewFilesBody(body))
                 {
                     diagnostic = BuildSectionFailureDiagnostic(section.Label, heading, body,
-                        "List each backticked path with (new file), or state that no files are created.");
+                        "List each created path in backticks with (new file), or state that no files are created.");
                     return false;
                 }
 
@@ -609,9 +609,26 @@ internal static partial class PlannerOutputContract
             return false;
         }
 
-        var declarations = EnumerateExplicitCitations(newFiles, workingDirectory, includeBareNames: true)
-            .Select(entry => entry.Candidate)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var declarations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, candidate, marked, _) in EnumerateExplicitCitations(newFiles, workingDirectory, includeBareNames: true))
+        {
+            if (!IsNewFilesPath(path))
+                continue;
+            if (marked)
+            {
+                declarations.Add(candidate);
+                continue;
+            }
+
+            if (File.Exists(candidate) ||
+                IsShortFileCitation(path, path) && trackedFiles.Value is { } tracked &&
+                ResolveRepositoryFilesByName(tracked, path) is [var exemplar] &&
+                File.Exists(Path.Combine(workingDirectory, exemplar)))
+                continue;
+
+            diagnostic = $"The new files section cites missing path '{path}' without (new file).";
+            return false;
+        }
         if (!TryResolveCitedPaths(plan, workingDirectory, trackedFiles, declarations, revalidateDurablePlan, acceptanceCriteria,
                 out var resolvedPlan, out diagnostic, prefix: prefix))
         {
@@ -1696,15 +1713,22 @@ internal static partial class PlannerOutputContract
             return !body.Contains('`') && !body.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
                 .Any(word => CitedFilePath().IsMatch(word.TrimEnd('.', ',', ';')));
 
-        var citations = BacktickedCitation().Matches(body);
-        return citations.Count > 0 && citations.All(match =>
+        var foundPath = false;
+        foreach (Match match in BacktickedCitation().Matches(body))
         {
             var citation = match.Groups["citation"].Value.Trim();
-            var path = NormalizeCitedPath(citation);
-            return path is not null && path == citation && path.IndexOfAny(['*', '?']) < 0 &&
-                !BracePlaceholder().IsMatch(path) && IsMarkedAsNewFile(body, match);
-        });
+            if (citation.StartsWith("// ", StringComparison.Ordinal) || !IsNewFilesPath(citation))
+                continue;
+            if (NormalizeCitedPath(citation) != citation || citation.IndexOfAny(['*', '?']) >= 0 ||
+                BracePlaceholder().IsMatch(citation) || citation.EndsWith('/') || citation.EndsWith('\\'))
+                return false;
+            foundPath = true;
+        }
+        return foundPath;
     }
+
+    private static bool IsNewFilesPath(string citation) =>
+        citation.IndexOfAny(['/', '\\']) >= 0 || CitedFilePath().IsMatch(citation);
 
     [GeneratedRegex(@"(?im)^[ \t]{0,3}##[ \t]+new[ \t]+files[ \t]*\r?$")]
     private static partial Regex NewFilesHeading();
@@ -1733,14 +1757,23 @@ internal static partial class PlannerOutputContract
         if (prefix.Length == 0)
             return missing;
 
+        var citations = EnumerateExplicitCitations(prefix, workingDirectory, includeBareNames: true).ToArray();
+        var literals = PlannerCitedTestLiteralLookup.Collect(workingDirectory, citations.Select(entry => entry.Path));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (path, candidate, isNewFile, match) in EnumerateExplicitCitations(prefix, workingDirectory, includeBareNames: true))
+        foreach (var (path, candidate, isNewFile, match) in citations)
         {
             var hasDirectory = path.Contains('/') || path.Contains('\\');
+            if (!isNewFile && !checkUnmarked)
+                continue;
+            if (!CitedFilePath().IsMatch(match.Groups["citation"].Value.Trim()) &&
+                (!isNewFile || !StartsInExistingDirectory(path, workingDirectory)))
+                continue;
+
             if (declarations.Contains(candidate) || markedInPlan(candidate) ||
-                !isNewFile && (!checkUnmarked || !CitedFilePath().IsMatch(match.Groups["citation"].Value.Trim())) ||
                 path.IndexOfAny(['*', '?', '[', ']']) >= 0 || BracePlaceholder().IsMatch(path) ||
-                !hasDirectory && WorkerContextFileNames.All.Contains(path) ||
+                !hasDirectory && (WorkerContextFileNames.All.Contains(path) ||
+                    path.Equals(LinkedBacklogRecordEvidence.FileName, StringComparison.OrdinalIgnoreCase)) ||
+                literals.Contains(path) ||
                 File.Exists(candidate) || Directory.Exists(candidate) ||
                 CandidatePathSuffixes.Any(suffix => PathExistsWithExactCasing(candidate + suffix, workingDirectory)) ||
                 PlannerTestProjectPathResolver.ExistsUnderTestProject(workingDirectory, path, candidate, hasDirectory, PathExistsWithExactCasing) ||
@@ -1764,6 +1797,16 @@ internal static partial class PlannerOutputContract
         }
 
         return missing;
+    }
+
+    private static bool StartsInExistingDirectory(string path, string workingDirectory)
+    {
+        if (Path.IsPathRooted(path))
+            return false;
+        var segments = path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        var first = Array.FindIndex(segments, segment => segment != ".");
+        return first >= 0 && first < segments.Length - 1 && segments[first] != ".." &&
+            Directory.Exists(Path.Combine(workingDirectory, segments[first]));
     }
 
     private static Dictionary<string, List<(string Path, bool IsNewFile)>> CollectExplicitCitations(
