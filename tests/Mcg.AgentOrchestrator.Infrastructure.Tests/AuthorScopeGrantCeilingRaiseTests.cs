@@ -40,6 +40,8 @@ public sealed class AuthorScopeGrantCeilingRaiseTests
     [InlineData("to fit new code")]
     [InlineData("without raising another ceiling")]
     [InlineData("and rename the key")]
+    [InlineData("`and raise another row`")]
+    [InlineData("raise.cs:1")]
     public void Purpose_mixing_lowering_with_a_raise_is_refused_as_a_ceiling_raise(string extra) =>
         AssertRaise($"Lower the stale entry {extra}");
 

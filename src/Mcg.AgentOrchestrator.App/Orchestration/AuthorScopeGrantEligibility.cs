@@ -164,7 +164,7 @@ internal static class AuthorScopeGrantEligibility
                 ? RequestSymbols(change.Current).Where(symbol => !NamesSymbol(change.Proposed, symbol)).ToArray()
                 : Array.Empty<string>();
             var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, symbols, omittedSymbols,
-                amendment ? null : goal, purpose);
+                amendment ? null : goal, Regex.Replace(purposeText, @"\s+", " ").Trim());
             if (checkedPaths.Length == 0)
                 return new(AmendmentFork, "", [], "not-scope-only");
             if (checkedPaths.FirstOrDefault(path => path.Grounding != null)?.Grounding is { } grounding)
