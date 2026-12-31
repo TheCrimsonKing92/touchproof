@@ -170,7 +170,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         Assert.Single(fake.Requests);
         Assert.Contains(0, scenario.LocalStarts);
         var row = Assert.Single(scenario.Health().Where(row => row.Outcome == Enum.Parse<RemoteLaneOutcomeCode>(outcomeName)));
-        Assert.Equal("executor", row.FaultOwner);
+        Assert.Equal(fault == "red" ? "unattributed" : "executor", row.FaultOwner);
         Assert.All(Lanes(verdict), check => Assert.Null(check.FailureClassification));
     }
 
