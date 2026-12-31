@@ -6,6 +6,25 @@ using static PreTesterGreenSubclassCoverageTests;
 public sealed class PreTesterUnusableCheckTests
 {
     [Theory]
+    [InlineData(null, false, "; unusable_check=evidence-invalid")]
+    [InlineData(null, true, "; unusable_check=evidence-invalid; unusable_classes=Space%20Class,Comma%2CClass")]
+    [InlineData("build-silence", false, "; unusable_check=evidence-invalid; unusable_phase=build-silence")]
+    [InlineData("build-silence", true, "; unusable_check=evidence-invalid; unusable_phase=build-silence; unusable_classes=Space%20Class,Comma%2CClass")]
+    public void PhaseImmediatelyFollowsCheck(string? phase, bool withClasses, string suffix)
+    {
+        var entry = new PreTesterEvidenceEntry("unusable", TrxFixture.CandidateSha, "receipt-1",
+            ["Infrastructure.Tests:ExampleTests"], [], "result.json", []);
+        var line = PreTesterEvidenceIndexLines.FormatMarker(entry);
+        var reason = new PreTesterUnusableReason("evidence-invalid", withClasses ? ["Space Class", "Comma,Class"] : [], phase);
+
+        var marker = PreTesterUnusableReason.AppendTo(reason, line);
+
+        Assert.Equal(line + suffix, marker);
+        var parsed = Assert.IsType<PreTesterEvidenceEntry>(PreTesterEvidenceIndexLines.Parse(marker));
+        Assert.Equal(line, PreTesterEvidenceIndexLines.FormatMarker(parsed));
+    }
+
+    [Theory]
     [InlineData("not-completed")]
     [InlineData("evidence-invalid")]
     [InlineData("candidate-arm-missing")]

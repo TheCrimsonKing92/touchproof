@@ -6,6 +6,70 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class PreTesterApparatusReceiptClassifierTests
 {
     [Theory]
+    [InlineData("build-phase-timeout", "timeout reason=lane-stalled silent=602 limit=600", 0, "build-silence")]
+    [InlineData("build-phase-timeout", "timeout", 0, "build-deadline")]
+    [InlineData("build-phase-timeout", "reason=LANE-STALLED", null, "build-deadline")]
+    [InlineData(null, "missing results", null, "result-absent")]
+    [InlineData("focused-selection-apparatus-failure", "no results", 0, "result-absent")]
+    [InlineData("build-phase-timeout", "reason=lane-stalled", 3, null)]
+    public void UnusablePhaseTracksCandidateChecks(string? classification, string summary, int? count, string? expected)
+    {
+        var check = new AcceptanceCheckResult("selection", false, -1, "fixture", ResultSummary: summary,
+            FailureClassification: classification, ExecutedTestCount: count);
+        var evidence = new FocusedEvidenceRunResult("request", true, false, "fixture", [],
+            Arms: [new(FindingEvidenceArm.Candidate, "candidate", FindingEvidenceArmDisposition.Inconclusive,
+                true, false, "fixture", [check])]);
+
+        var result = PreTesterApparatusReceiptClassifier.ClassifyOutcome(evidence, true, "candidate", [], _ => false);
+
+        Assert.Equal("unusable", result.Outcome);
+        Assert.Equal(expected, Assert.IsType<PreTesterUnusableReason>(result.Unusable).Phase);
+    }
+
+    [Fact]
+    public void CandidateSilenceWinsOverRoundDeadlineAndBaselineExecution()
+    {
+        var deadline = new AcceptanceCheckResult("build", false, -1, "timeout",
+            FailureClassification: AcceptanceFailureClassifications.BuildPhaseTimeout);
+        var silence = deadline with { OutputTail = "reason=lane-stalled silent=602 limit=600" };
+        var evidence = new FocusedEvidenceRunResult("request", true, false, "fixture", [deadline],
+            Arms: [new(FindingEvidenceArm.Baseline, "base", FindingEvidenceArmDisposition.Green,
+                true, true, "fixture", [new("tests", true, 0, "passed", ExecutedTestCount: 2)]),
+                new(FindingEvidenceArm.Candidate, "candidate", FindingEvidenceArmDisposition.Inconclusive,
+                    true, false, "fixture", [silence])]);
+
+        Assert.Equal("build-silence", PreTesterApparatusPhase.Classify(evidence));
+    }
+
+    [Theory]
+    [InlineData("missing-tool", "other-apparatus")]
+    [InlineData(null, null)]
+    public void RecordedResultsRequireEnvironmentalFailureForFallback(string? classification, string? expected)
+    {
+        var check = new AcceptanceCheckResult("tests", false, -1, "fixture", TestResultPaths: ["recorded.trx"],
+            FailureClassification: classification);
+        var evidence = new FocusedEvidenceRunResult("request", true, false, "fixture", [],
+            Arms: [new(FindingEvidenceArm.Candidate, "candidate", FindingEvidenceArmDisposition.Inconclusive,
+                true, false, "fixture", [check])]);
+
+        Assert.Equal(expected, PreTesterApparatusPhase.Classify(evidence));
+    }
+
+    [Fact]
+    public void ActionableRedHasNoUnusablePhase()
+    {
+        var check = new AcceptanceCheckResult("tests", false, 1, "fixture", FailingTestIdentities: ["Tests.Fails"]);
+        var evidence = new FocusedEvidenceRunResult("request", true, false, "fixture", [],
+            Arms: [new(FindingEvidenceArm.Candidate, "candidate", FindingEvidenceArmDisposition.Red,
+                true, false, "fixture", [check])]);
+
+        var result = PreTesterApparatusReceiptClassifier.ClassifyOutcome(evidence, true, "candidate", [], _ => true);
+
+        Assert.Equal("actionable-red", result.Outcome);
+        Assert.Null(result.Unusable?.Phase);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

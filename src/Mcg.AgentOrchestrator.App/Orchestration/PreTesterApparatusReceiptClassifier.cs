@@ -33,8 +33,10 @@ internal static class PreTesterApparatusReceiptClassifier
             .FirstOrDefault(arm => arm.Arm == FindingEvidenceArm.Candidate &&
                                    string.Equals(arm.Sha, candidateSha, StringComparison.OrdinalIgnoreCase));
         var candidate = candidateArm is null ? null : ConductorDriver.CreateFindingEvidenceArmReceipt(candidateArm);
+        var phase = PreTesterApparatusPhase.Classify(evidence, candidateArm);
         if (completed && IsAssemblyCleanupOnly(candidateArm))
-            return ("unusable", candidate, [], new(AcceptanceFailureClassifications.AssemblyCleanupFailure, []));
+            return ("unusable", candidate, [], new(AcceptanceFailureClassifications.AssemblyCleanupFailure, [],
+                phase));
         var baseline = (evidence?.Arms ?? []).Select(ConductorDriver.CreateFindingEvidenceArmReceipt)
             .FirstOrDefault(arm => arm.Arm == FindingEvidenceArm.Baseline);
         var failingTests = candidate?.FailingTestIdentities ?? [];
@@ -45,7 +47,7 @@ internal static class PreTesterApparatusReceiptClassifier
                             (baseline is null
                                 ? unlistedFailures.Length == 0 || everyFailureInsideCandidateChanges(unlistedFailures)
                                 : baseline.Disposition == FindingEvidenceArmDisposition.Green);
-        var failure = FirstGreenFailure(evidence, completed, candidate, selections);
+        var failure = FirstGreenFailure(evidence, completed, candidate, selections, phase);
         var outcome = failure is null ? "green" : actionableRed ? "actionable-red" : candidateRed ? "red" : "unusable";
         return (outcome, candidate, failingTests, outcome == "unusable" ? failure : null);
     }
@@ -58,20 +60,21 @@ internal static class PreTesterApparatusReceiptClassifier
     }
 
     private static PreTesterUnusableReason? FirstGreenFailure(FocusedEvidenceRunResult? evidence,
-        bool completed, FindingEvidenceArmReceipt? candidate, IReadOnlyList<FindingEvidenceSelection> selections)
+        bool completed, FindingEvidenceArmReceipt? candidate, IReadOnlyList<FindingEvidenceSelection> selections,
+        string? phase)
     {
-        if (!completed) return new("not-completed", []);
+        if (!completed) return new("not-completed", [], phase);
         if (evidence is not { IsValidEvidence: true }) return new("evidence-invalid",
             evidence is null ? [] : TimedOutSelectionRerunMapping.AllRoundChecks(evidence)
                 .Where(check => !check.Passed && check.FailureClassification ==
                     AcceptanceFailureClassifications.FocusedSelectionApparatusFailure)
                 .SelectMany(check => FocusedEvidenceAllSkippedSelectionDecision.ReadZeroMatchSelections(check.OutputTail))
-                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), phase);
         if (candidate is null) return new("candidate-arm-missing", []);
-        if (!candidate.Accepted) return new("candidate-arm-not-accepted", []);
-        if (!candidate.Passed) return new("candidate-arm-not-passed", []);
-        if (candidate.Disposition != FindingEvidenceArmDisposition.Green) return new("candidate-arm-not-green", []);
-        if (candidate.ExecutedTestCount is not > 0) return new("executed-count-missing", []);
+        if (!candidate.Accepted) return new("candidate-arm-not-accepted", [], phase);
+        if (!candidate.Passed) return new("candidate-arm-not-passed", [], phase);
+        if (candidate.Disposition != FindingEvidenceArmDisposition.Green) return new("candidate-arm-not-green", [], phase);
+        if (candidate.ExecutedTestCount is not > 0) return new("executed-count-missing", [], phase);
         return ContentBoundFailure(candidate,
             selections.Select(selection => selection.TestClass)
                 .Except((evidence.Coverage?.DroppedSelections ?? []).Select(drop => drop.Selection), StringComparer.OrdinalIgnoreCase)
