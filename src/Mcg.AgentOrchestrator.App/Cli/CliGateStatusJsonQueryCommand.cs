@@ -14,7 +14,9 @@ internal static class CliGateStatusJsonQueryCommand
         var observedAt = (time ?? TimeProvider.System).GetUtcNow();
         var statuses = storageRoot is null ? GateHeartbeatArtifacts.ReadStableSlots(observedAt) :
             GateHeartbeatArtifacts.ReadStableSlots(storageRoot, observedAt);
+        var liveAttempts = workspace is null ? GateStatusLiveAttemptDetail.Snapshot.Empty :
+            GateStatusLiveAttemptDetail.Read(workspace.OrchestratorDirectory, observedAt);
         Console.WriteLine(GateStatusAgentReadView.Render(statuses, observedAt, time,
-            GateStatusRemoteWait.Count(workspace, observedAt)));
+            GateStatusRemoteWait.Count(workspace, observedAt), liveAttempts));
     }
 }
