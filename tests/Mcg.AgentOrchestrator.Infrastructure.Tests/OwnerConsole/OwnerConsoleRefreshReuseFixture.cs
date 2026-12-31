@@ -29,6 +29,8 @@ internal sealed class OwnerConsoleRefreshReuseFixture : IDisposable
     internal string? EpicMarker = "portfolio:1";
     private IApplication? _app;
     private OwnerConsoleFullScreenView? _view;
+    internal OwnerConsoleInputDiagnostics? ViewTrace;
+    internal OwnerConsoleFullScreenView View => _view!;
 
     internal OwnerConsoleRefreshReuseFixture(bool marker = true, bool boardReuse = false)
     {
@@ -58,7 +60,7 @@ internal sealed class OwnerConsoleRefreshReuseFixture : IDisposable
         // Preview reads belong to the view, outside the refresh snapshot cache being counted.
         Controller = OwnerConsoleControllerFactory.Create(Source, Harness.Answers, new Dialogs(),
             Harness.State, Harness.Tail, Harness.Conductor, Harness.DigestReport, Harness.Digest, Clock);
-        _view = new(_app, Controller, () => Task.CompletedTask, clock: Clock);
+        _view = new(_app, Controller, () => Task.CompletedTask, clock: Clock, diagnostics: ViewTrace);
         var scan = suppliedScan ?? new OwnerConsoleLandedTodayScan(() => { ScanReads++; return ScanCount; }, Clock);
         return Refresh = new(Clock, TestContext.Current.CancellationToken, Builder, null, Snapshots, Timings, Filter, null,
             (_, _) => { LifecycleReads++; return []; }, scan.Current,

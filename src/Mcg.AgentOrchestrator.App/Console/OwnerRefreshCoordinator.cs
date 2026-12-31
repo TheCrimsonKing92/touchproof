@@ -175,57 +175,61 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
         if (!_evidence.IsCurrent(ticket)) return;
         Interlocked.Exchange(ref _published, model);
 
-        if (Volatile.Read(ref _pendingRenders) == 0 && Volatile.Read(ref _rendered) is { } rendered &&
-            OwnerConsolePaneRenderer.DisplayedContentEquals(rendered, model))
+        var rendered = Volatile.Read(ref _pendingRenders) == 0 ? Volatile.Read(ref _rendered) : null;
+        var repaint = rendered is null ? OwnerConsoleRepaint.Full : OwnerConsolePaneRenderer.Classify(rendered, model);
+        if (repaint != OwnerConsoleRepaint.Unchanged) PostRender(ApplyRender);
+        else invoke(() =>
         {
-            invoke(() =>
-            {
-                if (!CanApply()) return;
-                // A queued startup render can replace the baseline before this runs.
-                if (ReferenceEquals(Volatile.Read(ref _rendered), rendered))
-                {
-                    var screen = view();
-                    screen.EvaluateNotifications();
-                    screen.MarkRefreshed();
-                }
-                else PostRender();
-            });
-        }
-        else PostRender();
+            if (!CanApply()) return;
+            // A queued startup render can replace the baseline before this runs.
+            if (!ReferenceEquals(Volatile.Read(ref _rendered), rendered)) { PostRender(ApplyRender); return; }
+            var screen = view();
+            screen.EvaluateNotifications();
+            screen.MarkRefreshed();
+        });
 
         bool CanApply() =>
             !token.IsCancellationRequested && !stepToken.IsCancellationRequested && _evidence.IsCurrent(ticket);
 
-        void PostRender()
+        void ApplyRender()
         {
-            Interlocked.Increment(ref _pendingRenders);
-            var finished = 0;
-            try
+            if (!CanApply()) return;
+            var baseline = Interlocked.Exchange(ref _rendered, null);
+            var screen = view();
+            if (repaint == OwnerConsoleRepaint.StatusAndGate && ReferenceEquals(baseline, rendered))
             {
-                post("refresh-render", () =>
-                {
-                    try
-                    {
-                        if (!CanApply()) return;
-                        Volatile.Write(ref _rendered, null);
-                        timings.Time("render", () => { view().Render(model, refreshPreview: complete); return true; });
-                        // A progressive paint leaves preview refresh to the final publish.
-                        if (complete) Volatile.Write(ref _rendered, model);
-                    }
-                    finally { FinishRender(); }
-                });
+                screen.RenderStatusAndGate(model);
+                screen.EvaluateNotifications();
             }
-            catch
-            {
-                FinishRender();
-                throw;
-            }
+            else
+                timings.Time("render", () => { screen.Render(model, refreshPreview: complete); return true; });
+            // A progressive paint leaves preview refresh to the final publish.
+            if (complete) Volatile.Write(ref _rendered, model);
+        }
+    }
 
-            // A synchronous post may propagate an exception from its callback.
-            void FinishRender()
+    private void PostRender(Action render)
+    {
+        Interlocked.Increment(ref _pendingRenders);
+        var finished = 0;
+        try
+        {
+            post("refresh-render", () =>
             {
-                if (Interlocked.Exchange(ref finished, 1) == 0) Interlocked.Decrement(ref _pendingRenders);
-            }
+                try { render(); }
+                finally { FinishRender(); }
+            });
+        }
+        catch
+        {
+            FinishRender();
+            throw;
+        }
+
+        // A synchronous post may propagate an exception from its callback.
+        void FinishRender()
+        {
+            if (Interlocked.Exchange(ref finished, 1) == 0) Interlocked.Decrement(ref _pendingRenders);
         }
     }
 

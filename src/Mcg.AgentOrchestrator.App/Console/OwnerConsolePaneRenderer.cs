@@ -4,6 +4,8 @@ using Terminal.Gui.Views;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
+internal enum OwnerConsoleRepaint { Unchanged, StatusAndGate, Full }
+
 internal sealed class OwnerConsolePaneRenderer
 {
     private readonly OwnerConsoleRenderState _state;
@@ -95,9 +97,40 @@ internal sealed class OwnerConsolePaneRenderer
         RenderNotices();
     }
 
-    internal static bool DisplayedContentEquals(OwnerConsoleViewModel left, OwnerConsoleViewModel right) =>
-        (left.Status with { LastEventAge = null }) == (right.Status with { LastEventAge = null }) &&
-        OwnerConsoleBoardRenderer.Age(left.Status.LastEventAge) == OwnerConsoleBoardRenderer.Age(right.Status.LastEventAge) &&
+    internal void RenderStatusAndGate(OwnerConsoleViewModel model)
+    {
+        if (_controller.Model is not { } current || _state.ArrangedBoard is not { } arranged)
+        {
+            Render(model);
+            return;
+        }
+
+        GateView.Render(model.Gate);
+        using var trace = _diagnostics?.Begin("status-gate-render", _trace.State);
+        _state.Rendering = true;
+        try
+        {
+            _state.ArrangedBoard = arranged with { Status = model.Status, Gate = model.Gate };
+            _controller.Apply(current with { Status = model.Status, Gate = model.Gate });
+            _state.RefreshedAt = _clock.GetUtcNow();
+            RenderStatus();
+            RenderHints();
+            NoticeStrip.RefreshSucceeded();
+            RenderNotices();
+        }
+        finally { _state.Rendering = false; }
+    }
+
+    internal static OwnerConsoleRepaint Classify(OwnerConsoleViewModel left, OwnerConsoleViewModel right)
+    {
+        if (!OtherPanesEqual(left, right)) return OwnerConsoleRepaint.Full;
+        return (left.Status with { LastEventAge = null }) == (right.Status with { LastEventAge = null }) &&
+            OwnerConsoleBoardRenderer.Age(left.Status.LastEventAge) == OwnerConsoleBoardRenderer.Age(right.Status.LastEventAge) &&
+            GateEquals(left.Gate, right.Gate)
+            ? OwnerConsoleRepaint.Unchanged : OwnerConsoleRepaint.StatusAndGate;
+    }
+
+    private static bool OtherPanesEqual(OwnerConsoleViewModel left, OwnerConsoleViewModel right) =>
         left.Decisions.SequenceEqual(right.Decisions) &&
         left.Escalations.SequenceEqual(right.Escalations) &&
         // Copying board fields exposes the exact age, including fractions hidden by the board formatter.
@@ -105,8 +138,7 @@ internal sealed class OwnerConsolePaneRenderer
         left.Activity.Length == right.Activity.Length && left.Activity.Zip(right.Activity).All(items =>
             ActivityEquals(items.First, items.Second)) &&
         left.DecisionsState == right.DecisionsState && left.ActivityState == right.ActivityState &&
-        BoardScopeEquals(left.BoardScope, right.BoardScope) &&
-        GateEquals(left.Gate, right.Gate);
+        BoardScopeEquals(left.BoardScope, right.BoardScope);
 
     private static bool ActivityEquals(OwnerConsoleActivityItem left, OwnerConsoleActivityItem right) =>
         ReferenceEquals(left, right) ||

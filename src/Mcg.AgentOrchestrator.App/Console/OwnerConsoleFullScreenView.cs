@@ -115,12 +115,13 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
     }
 
     internal void Render(OwnerConsoleViewModel model) => Render(model, refreshPreview: true);
+    internal void RenderStatusAndGate(OwnerConsoleViewModel model)
+    { _paneRenderer.RenderStatusAndGate(model); SettingsView.Refresh(); }
     internal void Render(OwnerConsoleViewModel model, bool refreshPreview)
     {
         _paneRenderer.Render(model, refreshPreview);
         SettingsView.Refresh();
     }
-
     internal void Fit(int activityWidth, int boardTitleWidth) => _paneRenderer.Fit(activityWidth, boardTitleWidth);
     public void RenderBoard() => _paneRenderer.RenderBoard();
     public int BoardBodyRows() => _renderCoordinator.BoardBodyRows();
@@ -148,7 +149,6 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
     internal void EvaluateNotifications() => _controller.EvaluateNotifications();
     // Host ticks repaint freshness even when the state refresh is blocked or has failed.
     internal void RefreshStatus() => _renderCoordinator.RefreshStatus();
-
     internal int? ActivityRow() => _activityPane.SelectedRow(_controller.Model);
     public void FollowLatest()
     {
