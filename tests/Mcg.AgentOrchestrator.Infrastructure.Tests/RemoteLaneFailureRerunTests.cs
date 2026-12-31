@@ -104,13 +104,96 @@ public sealed class RemoteLaneFailureRerunTests
         return scenario;
     }
 
-    private static FakeRemoteLaneExecutor InstallRedExecutor(Scenario scenario, bool hasFailingIdentity)
+    [Xunit.Theory]
+    [Xunit.InlineData(true, "candidate", "failed")]
+    [Xunit.InlineData(true, "unattributed", "failed", true)]
+    [Xunit.InlineData(true, "runner", "failed", false, true)]
+    [Xunit.InlineData(false, "unattributed", "passed")]
+    public async Task RemoteRedFallback_RecordsLocalEvidenceOnce(bool red, string owner, string verdict,
+        bool disjoint = false, bool filterFailure = false)
+    {
+        using var scenario = CreateScenario();
+        if (red)
+        {
+            scenario.RedLane = 0;
+            scenario.LocalFailureTrxPath = Path.Combine(scenario.Root, "local-failure.trx");
+        }
+        InstallRedExecutor(scenario, hasFailingIdentity: true, exitCode: 29, disjoint: disjoint, filterFailure: filterFailure);
+
+        var gate = await scenario.RunAsync();
+
+        Assert.Equal(!red, Assert.Single(gate.Checks!, check => check.Name == Lane).Passed);
+        var row = Assert.Single(scenario.Health(), entry => entry.Outcome == RemoteLaneOutcomeCode.RemoteRed);
+        Assert.Equal(disjoint ? "Lane0Tests.Other" : FailingIdentity, Assert.Single(row.RemoteFailingTests!));
+        Assert.Equal(owner, row.FaultOwner);
+        Assert.Equal(verdict, row.LocalVerdict);
+        if (red) Assert.Equal(FailingIdentity, Assert.Single(row.LocalFailingTests!));
+        else Assert.Empty(row.LocalFailingTests!);
+        Assert.Contains($"\"fault_owner\":\"{owner}\"",
+            File.ReadAllText(RemoteExecutorHealthLedger.ResolveStorePath(scenario.Root)));
+    }
+
+    [Xunit.Fact]
+    public async Task RemoteRedFallback_CancelledLocalRunRecordsUnavailableOnce()
+    {
+        using var scenario = CreateScenario();
+        using var cancellation = new CancellationTokenSource();
+        InstallRedExecutor(scenario, hasFailingIdentity: true, exitCode: 29);
+        scenario.BeforeLocal = (index, token) =>
+        {
+            if (index == 0) cancellation.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scenario.RunAsync(cancellation.Token));
+
+        var row = Assert.Single(scenario.Health(), entry => entry.Outcome == RemoteLaneOutcomeCode.RemoteRed);
+        Assert.Equal("unattributed", row.FaultOwner);
+        Assert.Equal("unavailable", row.LocalVerdict);
+        Assert.Null(row.LocalFailingTests);
+    }
+
+    [Xunit.Fact]
+    public async Task RemoteRedBeforeAdoption_CancellationDrainsOneUnavailableRow()
+    {
+        using var scenario = CreateScenario();
+        using var stop = new CancellationTokenSource();
+        InstallRedExecutor(scenario, hasFailingIdentity: true, exitCode: 29);
+        scenario.Overrides.OnRemoteLaneOutcomeForTests = (lane, outcome) =>
+        {
+            if (lane == Lane && outcome == RemoteLaneOutcomeCode.RemoteRed) stop.Cancel();
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scenario.RunAsync(stop.Token));
+
+        Assert.DoesNotContain(0, scenario.LocalStarts);
+        var row = Assert.Single(scenario.Health(), entry => entry.Outcome == RemoteLaneOutcomeCode.RemoteRed);
+        Assert.Equal("unattributed", row.FaultOwner);
+        Assert.Equal("unavailable", row.LocalVerdict);
+        Assert.Null(row.LocalFailingTests);
+    }
+
+    private sealed class FilterFailureHandle(RemoteLaneResult result, string attemptId)
+        : IRemoteLaneHandle, IRemoteLaneAttemptDiagnosticsSource
+    {
+        public DateTimeOffset? NewestHeartbeat => null;
+        public RemoteLaneResult TryGetResult() => result;
+        public void Abandon() { }
+        public RemoteLaneHandleDiagnostics Snapshot() => new(new(1, 0, "completed", null, null), [],
+            System.Text.Json.JsonSerializer.SerializeToElement(new { attemptId, runnerDiagnosis = new[] { "FILTER FAILURE" } }));
+        public Task<RemoteLaneRunnerLogCapture> CaptureRunnerLogAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new RemoteLaneRunnerLogCapture(null));
+    }
+
+    private static FakeRemoteLaneExecutor InstallRedExecutor(Scenario scenario, bool hasFailingIdentity, int exitCode = 1,
+        bool disjoint = false, bool filterFailure = false)
     {
         var fake = new FakeRemoteLaneExecutor
         {
             Submit = (request, _) =>
             {
-                var result = scenario.RemoteResult(request) with { ExitCode = 1 };
+                var result = scenario.RemoteResult(request) with { ExitCode = exitCode };
                 if (hasFailingIdentity)
                 {
                     var path = Assert.Single(result.TestResultPaths);
@@ -129,6 +212,13 @@ public sealed class RemoteLaneFailureRerunTests
                         trx.Save(localPath);
                     }
                 }
+                if (disjoint)
+                {
+                    var path = Assert.Single(result.TestResultPaths);
+                    File.WriteAllText(path, File.ReadAllText(path).Replace("Executes", "Other", StringComparison.Ordinal));
+                }
+                if (filterFailure)
+                    return Task.FromResult(new RemoteLaneSubmission(new FilterFailureHandle(result, request.AttemptId)));
                 var handle = new FakeRemoteLaneExecutor.Handle(scenario.Clock.GetUtcNow());
                 handle.Publish(result);
                 return Task.FromResult(new RemoteLaneSubmission(handle));

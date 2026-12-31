@@ -30,6 +30,9 @@ internal sealed class RemoteLaneCoordinator : IDisposable
     private readonly RemoteExecutorSlotArbiter _arbiter;
     private readonly HashSet<string> _noSlotLanes = new(StringComparer.Ordinal);
     private readonly object _gate = new();
+    // Early offers can finish without ever reaching the shard scheduler.
+    private readonly Dictionary<RemoteLaneTakeover, RemoteExecutorHealthRecord> _pendingRemoteRed = new();
+    private bool _disposed;
     private readonly HashSet<string> _retired = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _busyUntil = new(StringComparer.Ordinal);
     private readonly HashSet<string> _excluded = new(StringComparer.Ordinal);
@@ -619,7 +622,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                     {
                         var reason = RemoteLaneRedEvidence.Retain(result.TestResultPaths, _attemptPrefix,
                             entry.Id, check.Name, result.ExitCode);
-                        return await Fallback(red ? RemoteLaneOutcomeCode.RemoteRed : RemoteLaneOutcomeCode.TrxIncomplete, result, reason: reason).ConfigureAwait(false);
+                        return await Fallback(red ? RemoteLaneOutcomeCode.RemoteRed : RemoteLaneOutcomeCode.TrxIncomplete,
+                            result, reason, failing).ConfigureAwait(false);
                     }
                     if (check.ExclusiveResourceKeys.Count > 0 && trx.NotExecutedTestCount is not 0)
                     {
@@ -786,7 +790,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             return new(request, null, null, Admission: admission);
         }
 
-        async Task<RemoteLaneOutcome> Fallback(RemoteLaneOutcomeCode code, RemoteLaneResult? result = null, string? reason = null)
+        async Task<RemoteLaneOutcome> Fallback(RemoteLaneOutcomeCode code, RemoteLaneResult? result = null,
+            string? reason = null, IReadOnlyList<string>? failing = null)
         {
             if (takeover?.Winner == RemoteLaneExecution.Local) return CompleteSuperseded();
             RecordTiming(cancellationToken.IsCancellationRequested ? "canceled" : "failed");
@@ -824,8 +829,11 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             if (code == RemoteLaneOutcomeCode.RemoteRed && reason is not null && capture?.Path is { } tailPath)
                 reason = RemoteLaneRunnerTailDiagnostics.AppendTo(reason, tailPath);
             if (takeover?.Winner == RemoteLaneExecution.Local) return CompleteSuperseded();
-            Record(request, code, result, reason, Detail(capture), admission: admission, handle: handle);
-            return new(request, handle, null, Admission: admission);
+            var outcome = new RemoteLaneOutcome(request, handle, null, Admission: admission);
+            Record(request, code, result, reason, Detail(capture), admission: admission, handle: handle,
+                deferred: code == RemoteLaneOutcomeCode.RemoteRed && takeover is not null ? takeover : null,
+                failing: failing);
+            return outcome;
         }
 
         TimeSpan? RecordTiming(string status, TimeSpan? reportedDuration = null)
@@ -872,7 +880,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
     private void Record(RemoteLaneRequest request, RemoteLaneOutcomeCode code, RemoteLaneResult? result = null,
         string? reason = null, RemoteLaneAttemptDetail? attempt = null,
         IReadOnlyList<RemoteExecutorOccupancyEntry>? occupancy = null, RemoteLaneAdmissionRecord? admission = null,
-        AcceptanceCheckResult? verdict = null, IRemoteLaneHandle? handle = null)
+        AcceptanceCheckResult? verdict = null, IRemoteLaneHandle? handle = null,
+        RemoteLaneTakeover? deferred = null, IReadOnlyList<string>? failing = null)
     {
         var usage = RemoteLaneResourceUsage.TryRead(attempt?.LastStatus);
         var phases = attempt is null ? null : RemoteLanePhaseTimings.Compute(
@@ -885,9 +894,9 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             RemoteLaneOutcomeCode.ExecutorToolsMismatch or RemoteLaneOutcomeCode.ShadowPreemptRequested or
             RemoteLaneOutcomeCode.DiscardedAfterDecision || verdict is not null ? null :
             code == RemoteLaneOutcomeCode.RemoteRed ? "unattributed" : "executor";
-        RemoteExecutorHealthLedger.Append(_ledgerPath, new(_clock.GetUtcNow(), request.ExecutorId,
+        var row = new RemoteExecutorHealthRecord(_clock.GetUtcNow(), request.ExecutorId,
             request.AttemptId, request.Lane, code,
-            RemoteLaneFaultOwner.Resolve(faultOwner, attempt?.LastStatus, request.AttemptId),
+            deferred is null ? RemoteLaneFaultOwner.Resolve(faultOwner, attempt?.LastStatus, request.AttemptId) : null,
             new(request.ExecutorId, request.Lane, request.VerifyingCommitSha, request.CandidateTreeSha,
                 request.MainSha, request.FilterHash, request.ManifestIdentity),
             result is null ? null : new(result.ExecutorId, result.Lane, result.VerifyingCommitSha, result.ObservedTreeSha,
@@ -897,10 +906,22 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             Phases: phases,
             TestHostBudget: request.TestHostBudget, Admission: admission,
             RemoteExecutedCount: code == RemoteLaneOutcomeCode.RemoteRed ? verdict?.ExecutedTestCount : null,
-            RemoteFailingTests: code == RemoteLaneOutcomeCode.RemoteRed ? verdict?.FailingTestIdentities : null)
+            RemoteFailingTests: code != RemoteLaneOutcomeCode.RemoteRed ? null :
+                failing is { Count: > 0 } ? failing : verdict?.FailingTestIdentities)
         {
             IgnoredTrx = (handle as IRemoteLaneIgnoredTrxSource)?.IgnoredTrx ?? []
-        });
+        };
+        if (deferred is null) RemoteExecutorHealthLedger.Append(_ledgerPath, row);
+        else
+        {
+            bool disposed;
+            lock (_gate)
+            {
+                disposed = _disposed;
+                if (!disposed) _pendingRemoteRed.Add(deferred, row);
+            }
+            if (disposed) AppendFallbackRecord(row, null);
+        }
         try
         {
             var compactReason = string.IsNullOrWhiteSpace(reason) ? "none" :
@@ -913,6 +934,51 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         }
         catch (Exception) { /* Event reporting is observational. */ }
         _onOutcome?.Invoke(request.Lane, code);
+    }
+
+    internal void CompleteFallback(RemoteLaneTakeover? takeover,
+        (RemoteLaneOutcome? Outcome, RemoteLaneTakeover? Takeover) queued, AcceptanceCheckResult? local)
+    {
+        if ((takeover ?? queued.Takeover) is not { } attempt) return;
+        FinalizeFallbackRecord(attempt, local);
+        if (queued.Outcome is { } outcome) PollLateOnce(outcome, queued.Takeover);
+    }
+
+    private void FinalizeFallbackRecord(RemoteLaneTakeover takeover, AcceptanceCheckResult? local)
+    {
+        RemoteExecutorHealthRecord? row;
+        lock (_gate)
+        {
+            if (!_pendingRemoteRed.Remove(takeover, out row)) return;
+        }
+        AppendFallbackRecord(row, local);
+    }
+
+    private void AppendFallbackRecord(RemoteExecutorHealthRecord row, AcceptanceCheckResult? local)
+    {
+        if (local is null || local.Name != row.Lane || local.TestResultIsExplicitCrossAttemptReuse ||
+            (local.TestResultAttemptId is { } attempt && attempt != row.GateAttemptId) ||
+            _cache.AttemptId != row.GateAttemptId || _cache.VerifyingCommitSha != row.Expected.Commit)
+            local = null;
+
+        IReadOnlyList<string>? failures = local switch
+        {
+            { Passed: true } => [],
+            { LaneRerun: { Outcome: AcceptanceLaneRerunEvidence.ConfirmedFailure,
+                RerunPredicate: AcceptanceShardCompletionPredicates.FailingTrx } rerun } => rerun.RerunFailingTestIdentities,
+            { LaneRerun: null, CompletionDecision.FailedPredicate: AcceptanceShardCompletionPredicates.FailingTrx }
+                => local.FailingTestIdentities,
+            _ => null
+        };
+        var reproduced = failures is { Count: > 0 } && row.RemoteFailingTests is { } remote &&
+            failures.Where(identity => !string.IsNullOrWhiteSpace(identity)).Intersect(remote, StringComparer.Ordinal).Any();
+        RemoteExecutorHealthLedger.Append(_ledgerPath, row with
+        {
+            FaultOwner = RemoteLaneFaultOwner.Resolve(reproduced ? "candidate" : "unattributed",
+                row.Attempt?.LastStatus, row.GateAttemptId),
+            LocalVerdict = failures is null ? "unavailable" : local!.Passed ? "passed" : "failed",
+            LocalFailingTests = failures
+        });
     }
 
     internal void PollLateOnce(RemoteLaneOutcome outcome, RemoteLaneTakeover? takeover = null)
@@ -958,6 +1024,14 @@ internal sealed class RemoteLaneCoordinator : IDisposable
 
     public void Dispose()
     {
+        RemoteExecutorHealthRecord[] pending;
+        lock (_gate)
+        {
+            _disposed = true;
+            pending = _pendingRemoteRed.Values.ToArray();
+            _pendingRemoteRed.Clear();
+        }
+        foreach (var row in pending) AppendFallbackRecord(row, null);
         AbandonAll();
         ReleaseAllClaims();
         _arbiter.Dispose();
