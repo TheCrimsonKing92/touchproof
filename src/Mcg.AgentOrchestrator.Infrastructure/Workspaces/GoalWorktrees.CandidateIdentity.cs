@@ -225,8 +225,22 @@ public static partial class GoalWorktrees
         if (baseSha.Length != 40 || !baseSha.All(char.IsAsciiHexDigitLower)) return null;
         try
         {
-            if (!GitRevisionReader.TryLocateRefStore(worktreePath, Environment.GetEnvironmentVariable,
-                    out _, out var commonDirectory))
+            // A full commit id needs only the object format. Ref resolution also
+            // rejects unrelated settings such as core.hooksPath in ordinary clones.
+            var commonDirectory = Path.GetFullPath(".git", Path.GetFullPath(worktreePath));
+            if (Directory.Exists(commonDirectory) &&
+                !GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(commonDirectory, "commondir")))
+            {
+                if (!GitRevisionReader.HasOrdinaryDirectoryPath(commonDirectory) ||
+                    Environment.GetEnvironmentVariable("GIT_CONFIG_PARAMETERS") is not null ||
+                    Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT") is not null ||
+                    !GitRefStoreReader.HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"),
+                        out var idLength, worktreeConfigPath: Path.Combine(commonDirectory, "config.worktree"),
+                        policy: GitRefReadPolicy.LiteralRef) || idLength != baseSha.Length)
+                    return null;
+            }
+            else if (!GitRevisionReader.TryLocateRefStore(worktreePath, Environment.GetEnvironmentVariable,
+                         out _, out commonDirectory))
                 return null;
 
             var objects = new MergeTrainGitObjectReader(commonDirectory);

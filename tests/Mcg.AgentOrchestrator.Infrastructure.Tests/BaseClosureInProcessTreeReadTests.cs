@@ -10,6 +10,7 @@ public sealed class BaseClosureInProcessTreeReadTests : IDisposable
     public void InProcessTreeRead_NestedTree_MatchesGitFallbackHash()
     {
         var commit = Seed();
+        Git("config", "core.hooksPath", Path.Combine(root, "no-hooks"));
         string[] changed = ["src/App/App.cs", "notes.txt"];
         var direct = Compute(commit, changed);
         Assert.DoesNotContain("ls-tree", direct.Commands);
