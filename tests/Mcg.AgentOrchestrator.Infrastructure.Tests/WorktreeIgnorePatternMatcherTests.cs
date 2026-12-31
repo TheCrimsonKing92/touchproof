@@ -70,4 +70,77 @@ public sealed class WorktreeIgnorePatternMatcherTests
         Assert.Null(matcher);
         Assert.Equal("unsupported ignore pattern: " + problem, reason);
     }
+
+    [Fact]
+    public void TryCompile_RepeatedLine_ReusesOnlyTheSameCaseMode()
+    {
+        const string line = "[a-c].tmp";
+        Assert.True(WorktreeIgnorePatternMatcher.TryCompile(line, false, out var sensitive, out var first), first);
+        Assert.True(WorktreeIgnorePatternMatcher.TryCompile(line, false, out var repeated, out var second), second);
+        Assert.True(WorktreeIgnorePatternMatcher.TryCompile(line, true, out var folded, out var third), third);
+        Assert.Same(sensitive, repeated);
+        Assert.NotSame(sensitive, folded);
+        Assert.NotNull(sensitive);
+        Assert.NotNull(folded);
+        Assert.True(sensitive.IsMatch("a.tmp"));
+        Assert.True(folded.IsMatch("a.tmp"));
+        Assert.False(sensitive.IsMatch("B.TMP"));
+        Assert.True(folded.IsMatch("B.TMP"));
+        Assert.False(sensitive.IsMatch("d.tmp"));
+        Assert.False(folded.IsMatch("d.tmp"));
+    }
+
+    [Fact]
+    public void TryCompile_RepeatedDecline_PreservesReason()
+    {
+        Assert.False(WorktreeIgnorePatternMatcher.TryCompile("[z-a]", false, out var first, out var reason));
+        Assert.False(WorktreeIgnorePatternMatcher.TryCompile("[z-a]", false, out var second, out var repeated));
+        Assert.Null(first);
+        Assert.Null(second);
+        Assert.Equal("unsupported ignore pattern: descending range", reason);
+        Assert.Equal(reason, repeated);
+    }
+
+    [Fact]
+    public void TryCompile_FullCache_RetainsBothOutcomesAndRecompilesOverflow()
+    {
+        var calls = 0;
+        bool Compile(string line, bool ignoreCase,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorktreeIgnorePatternMatcher? matcher,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out string? reason)
+        {
+            calls++;
+            return WorktreeIgnorePatternMatcher.CompileUncached(line, ignoreCase, out matcher, out reason);
+        }
+
+        var cache = new WorktreeIgnorePatternCache(2, Compile);
+        Assert.True(cache.TryCompile("*.txt", false, out var admitted, out var error), error);
+        Assert.False(cache.TryCompile("[z-a]", false, out _, out var decline));
+        Assert.Equal("unsupported ignore pattern: descending range", decline);
+        Assert.Equal(2, cache.Count);
+
+        foreach (var (line, match, miss) in new[] { ("*.TXT", "file.TXT", "file.txt"), ("file.tmp", "file.tmp", "file.TMP") })
+        {
+            Assert.True(cache.TryCompile(line, false, out var overflow, out var first), first);
+            Assert.True(cache.TryCompile(line, false, out var again, out var second), second);
+            Assert.NotSame(overflow, again);
+            Assert.NotNull(overflow);
+            Assert.NotNull(again);
+            Assert.True(overflow.IsMatch(match));
+            Assert.False(overflow.IsMatch(miss));
+            Assert.True(again.IsMatch(match));
+            Assert.False(again.IsMatch(miss));
+        }
+        Assert.False(cache.TryCompile("[]", false, out _, out var problem));
+        Assert.Equal("unsupported ignore pattern: unterminated character class", problem);
+        Assert.Equal(7, calls);
+        Assert.Equal(2, cache.Count);
+
+        Assert.True(cache.TryCompile("*.txt", false, out var retained, out var failure), failure);
+        Assert.Same(admitted, retained);
+        Assert.False(cache.TryCompile("[z-a]", false, out var rejected, out var reason));
+        Assert.Null(rejected);
+        Assert.Equal(decline, reason);
+        Assert.Equal(7, calls);
+    }
 }

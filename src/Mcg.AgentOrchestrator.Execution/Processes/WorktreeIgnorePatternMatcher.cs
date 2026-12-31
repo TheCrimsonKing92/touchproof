@@ -8,6 +8,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed class WorktreeIgnorePatternMatcher
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly WorktreeIgnorePatternCache Cache = new(4096);
     private readonly Regex pattern;
     private readonly bool ignoreCase;
 
@@ -18,6 +19,10 @@ internal sealed class WorktreeIgnorePatternMatcher
     }
 
     internal static bool TryCompile(string line, bool ignoreCase,
+        [NotNullWhen(true)] out WorktreeIgnorePatternMatcher? matcher, [NotNullWhen(false)] out string? reason)
+        => Cache.TryCompile(line, ignoreCase, out matcher, out reason);
+
+    internal static bool CompileUncached(string line, bool ignoreCase,
         [NotNullWhen(true)] out WorktreeIgnorePatternMatcher? matcher, [NotNullWhen(false)] out string? reason)
     {
         matcher = null;
