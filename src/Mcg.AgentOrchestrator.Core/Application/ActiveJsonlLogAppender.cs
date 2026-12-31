@@ -5,7 +5,6 @@ namespace Mcg.AgentOrchestrator.Core;
 public static class ActiveJsonlLogAppender
 {
     private const int MaxTailLookupBytes = 65_536;
-    private const int RetryDelayMilliseconds = 25;
 
     // The caller supplies the line ending. Repair and write share one handle to exclude other writers.
     public static void AppendLine(string path, string line, Func<string, bool> isCompleteEvent) =>
@@ -14,29 +13,12 @@ public static class ActiveJsonlLogAppender
     internal static void AppendLine(
         string path, string line, Func<string, bool> isCompleteEvent, Action<int>? retryObserver)
     {
-        using var stream = OpenActiveLog(path, retryObserver);
+        using var stream = SharedJsonlFile.OpenWithShareRetry(
+            path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, retryObserver);
         RepairTail(stream, isCompleteEvent);
         stream.Seek(0, SeekOrigin.End);
         using var writer = new StreamWriter(stream, leaveOpen: true);
         writer.Write(line);
-    }
-
-    private static FileStream OpenActiveLog(string path, Action<int>? retryObserver)
-    {
-        for (var retry = 0; ; retry++)
-        {
-            try
-            {
-                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-            }
-            catch (IOException ex) when ((ex.HResult & 0xFFFF) is 32 or 33 &&
-                                         retry < SharedJsonlFile.MaximumShareViolationRetries)
-            {
-                var retryNumber = retry + 1;
-                retryObserver?.Invoke(retryNumber);
-                Thread.Sleep(RetryDelayMilliseconds * retryNumber);
-            }
-        }
     }
 
     public static void RepairTail(FileStream stream, Func<string, bool> isCompleteEvent)
