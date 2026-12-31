@@ -31,15 +31,18 @@ internal sealed partial class GoalDispatchOperations
     private readonly Func<int, bool> _isProcessRunning;
     private readonly Func<int, SpawnProcessIdentity?> _readProcessIdentity;
     private readonly Func<OrchestratorWorkspace, OrchestratorHome> _resolveHome;
+    private readonly Func<OrchestratorWorkspace, GoalId, string> _resolveWorkerDirectory;
 
     public GoalDispatchOperations(
         Func<int, bool>? isProcessRunning = null,
         Func<int, SpawnProcessIdentity?>? readProcessIdentity = null,
-        Func<OrchestratorWorkspace, OrchestratorHome>? resolveHome = null)
+        Func<OrchestratorWorkspace, OrchestratorHome>? resolveHome = null,
+        Func<OrchestratorWorkspace, GoalId, string>? resolveWorkerDirectory = null)
     {
         _isProcessRunning = isProcessRunning ?? IsProcessRunning;
         _readProcessIdentity = readProcessIdentity ?? DispatchProcessIdentityEvidence.ReadCurrent;
         _resolveHome = resolveHome ?? (workspace => OrchestratorHome.ResolveForLaunch(workspace.ExecutionDirectory));
+        _resolveWorkerDirectory = resolveWorkerDirectory ?? GoalWorkerDirectory.Resolve;
     }
 
     public IReadOnlyList<WorkerProfileDispatchResult> ProfileDispatchReadyTasks(
@@ -463,7 +466,8 @@ internal sealed partial class GoalDispatchOperations
         int? plannerSampleCount = null,
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         return SubscriptionDispatchReadyBatch(
             kernel,
@@ -474,7 +478,8 @@ internal sealed partial class GoalDispatchOperations
             providers,
             reviewAutoRetryStopRound,
             sandboxOptions,
-            plannerSampleCount, conductorPolicy, cascadeTesterCheapFirst, cascadeCheapModelAlias, cascadeMechanicalReworkCheap).Dispatches;
+            plannerSampleCount, conductorPolicy, cascadeTesterCheapFirst, cascadeCheapModelAlias, cascadeMechanicalReworkCheap,
+            repositoryFacts: repositoryFacts).Dispatches;
     }
 
     public WorkerProfileReadyBatchResult SubscriptionDispatchReadyBatch(
@@ -489,7 +494,8 @@ internal sealed partial class GoalDispatchOperations
         int? plannerSampleCount = null,
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         ReconcileExitedAssignedProcessRecords(kernel, workspace, goal);
         goal = kernel.GetGoal(goal.Id);
@@ -514,7 +520,7 @@ internal sealed partial class GoalDispatchOperations
             inventory.Agents,
             profiles,
             workspace.PromptDirectory,
-            GoalWorkerDirectory.Resolve(workspace, goal.Id),
+            _resolveWorkerDirectory(workspace, goal.Id),
             DateTimeOffset.UtcNow,
             safeBatch.TaskIds,
             reviewAutoRetryStopRound: ResolveReviewAutoRetryStopRound(workspace, reviewAutoRetryStopRound),
@@ -526,7 +532,8 @@ internal sealed partial class GoalDispatchOperations
             orchestratorSkillDirectory: ResolveOrchestratorSkillDirectory(home), integrationBranch: workspace.IntegrationBranch,
             targetHome: WorkerTargetHomeFactory.For(home, workspace),
             deferredEvidenceResolver: CreateDeferredEvidenceResolver(workspace), backlogStorePath: workspace.BacklogStorePath, preparationFindingsResolver: CreateSelectorDiagnosticResolver(kernel, workspace), workerTools: CreateWorkerToolsInstaller(home),
-            reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy));
+            reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy),
+            repositoryFacts: repositoryFacts);
         foreach (var prepared in batch.Dispatches)
             intentStore.BindPreparedAdmission(intentAdmissions[prepared.Task.Id], prepared.Task.LastDispatch!.DispatchedAt);
         return batch with { Blocked = [.. batch.Blocked.Where(item => !inventory.Blocked.ContainsKey(new TaskId(item.TaskId))), .. inventory.Blocked.Values] };
@@ -547,7 +554,8 @@ internal sealed partial class GoalDispatchOperations
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
         string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
-        ProviderAvailabilityResolver? providerAvailability = null)
+        ProviderAvailabilityResolver? providerAvailability = null,
+        WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         if (InventoryAssignedDispatchAgents.Resolve(workspace, task, profiles) is { } inventoryAgent)
         {
@@ -629,7 +637,8 @@ internal sealed partial class GoalDispatchOperations
                 orchestratorSkillDirectory: skillDirectory, integrationBranch: workspace.IntegrationBranch,
                 targetHome: targetHome,
                 deferredEvidenceResolver: CreateDeferredEvidenceResolver(workspace), backlogStorePath: workspace.BacklogStorePath, preparationFindingsResolver: CreateSelectorDiagnosticResolver(kernel, workspace), workerTools: CreateWorkerToolsInstaller(home),
-                reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy));
+                reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy),
+                repositoryFacts: repositoryFacts);
         }
         catch (KeyNotFoundException ex) when (task.AssignedAgentId is not null &&
             !agents.Any(agent => agent.Id == task.AssignedAgentId))
