@@ -12,7 +12,7 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
 
     private static readonly Regex Numbered = Pattern(@"^(\d+)[.)](?:\s+|$)");
     private static readonly Regex Clauses = Pattern(
-        @"[;!?]|\.(?:\s+|$)|\b(?:but|instead)\b|,\s+(?:and |then )|\band (?:assert|add|pin|write|create|introduce)\b");
+        @"[;!?]|\.(?:\s+|$)|\b(?:but|instead)\b|,\s+(?:and |then )|\band (assert|add|pin|write|create|introduce)\b");
     private static readonly Regex Excluded = Pattern(
         @"^(?:(?:the |a |an )?(?:existing |previous |committed )?(?:\w*tests?|code|implementation|criterion|draft|author) )?" +
         @"(?:never|do not|does not|must not|should not|don't|avoid|without adding|no new|previously|historically|used to|currently|already|" +
@@ -67,7 +67,7 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
 
         void FinishItem()
         {
-            if (number != null && Clauses.Split(item.ToString()).Any(AsksForCeiling))
+            if (number != null && AsksForCeilingInItem(item.ToString()))
                 offenders.Add($"{section} {number}");
             item.Clear();
             number = null;
@@ -111,6 +111,19 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
             ? "The outcome metric already measures the result from recorded data."
             : $"Use one of the closed-set outcome metrics ({string.Join(", ", CostGoalOutcomeMetric.MetricNames)}) under ## Outcome metric or declare `metric: none; reason: <why>`.";
         return new(Name, false, $"Remove cost assertions or ceiling edits from {string.Join(", ", offenders)}. {remedy}");
+    }
+
+    private static bool AsksForCeilingInItem(string item)
+    {
+        var start = 0;
+        foreach (Match separator in Clauses.Matches(item))
+        {
+            if (AsksForCeiling(item[start..separator.Index])) return true;
+            // In "remove ... and assert ...", the verb belongs to the next request.
+            var verb = separator.Groups[1];
+            start = verb.Success ? verb.Index : separator.Index + separator.Length;
+        }
+        return AsksForCeiling(item[start..]);
     }
 
     private static bool AsksForCeiling(string clause)
