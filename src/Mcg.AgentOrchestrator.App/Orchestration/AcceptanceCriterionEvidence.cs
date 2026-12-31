@@ -32,7 +32,10 @@ internal static partial class AcceptanceCriterionEvidence
                 reason += $" Obligation '{blocker.Id}' is bound to stale candidate {boundCandidate}; gated candidate={candidateSha}. " +
                     $"Operator rebind: `criterion-evidence-map --goal {goal.Id.Value} --criterion {blocker.CriterionNumber} " +
                     $"--version {blocker.CriterionVersion} operator {QuoteArgument(blocker.RequiredScope)} " +
-                    $"{QuoteArgument(blocker.FindingStableId ?? blocker.Id)} {candidateSha}`.";
+                    $"{QuoteArgument(blocker.FindingStableId ?? blocker.Id)} {candidateSha}`. " +
+                    "The rebind resets the obligation to Pending, so a new record command is also required: " +
+                    $"`criterion-evidence-record --goal {goal.Id.Value} {blocker.Id} operator " +
+                    $"{candidateSha} <receipt-id> {QuoteArgument(blocker.RequiredScope)} <passed|failed> <detail>`.";
             }
             else
             {

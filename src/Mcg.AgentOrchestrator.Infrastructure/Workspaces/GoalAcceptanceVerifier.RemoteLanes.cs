@@ -275,8 +275,8 @@ public sealed partial class GoalAcceptanceVerifier
                 takeover?.ReleaseLocal();
                 try { slotBudget?.Release(); }
                 catch (ObjectDisposedException) when (takeover?.Winner == RemoteLaneExecution.Remote) { }
-                if (fallbackOutcomes.TryGetValue(shard.Index, out var fallback))
-                    remote?.PollLateOnce(fallback.Outcome, fallback.Takeover);
+                remote?.CompleteFallback(takeover, fallbackOutcomes.GetValueOrDefault(shard.Index),
+                    token.IsCancellationRequested ? null : outcomes[shard.Index]?.Result);
                 timeline?.Exited(shard.Check.Name, "local");
             }
         }

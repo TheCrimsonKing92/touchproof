@@ -253,8 +253,7 @@ public sealed class WorkerDispatchTestsModelSelectionEnvMutation : WorkerDispatc
         goal,
         agents,
         profiles,
-        sandboxOptions: DisabledSandbox,
-        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable);
+        sandboxOptions: DisabledSandbox);
 
     Assert.IsType<DispatchReadinessReady>(readiness);
     Assert.Single(batch.Dispatches);

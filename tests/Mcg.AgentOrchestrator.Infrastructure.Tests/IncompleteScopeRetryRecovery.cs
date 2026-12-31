@@ -7,17 +7,14 @@ using static ConductorDriverSharedHelpers;
 internal static class IncompleteScopeRetryRecovery
 {
     internal const string CandidateSha = "abc1234";
-    internal const string TestIdentity = "GateReadyCandidateProjectorTests.DefaultHarnessProducesSerializedResourceKey";
+    internal const string TestIdentity = FindingFailureFixture.TestIdentity;
     internal const string ClosingAccount = "I preserved the unresolved dispatch failure for conductor evidence.";
     internal const string ResultBlock = "WORKER_RESULT:\nfiles: src/Feature.cs\ntests: deferred - FeatureTests\n" +
         "blockers: exact-blocker - failing candidate fixture\nassigned_scope_complete: false\nEND_WORKER_RESULT";
 
     internal static FindingEvidenceReceipt Receipt(
         string id, string sha, string trxPath, FindingEvidenceArm arm = FindingEvidenceArm.Candidate) =>
-        new(id, sha, new FindingEvidenceRequest([]), Accepted: true, Passed: false, Summary: "candidate RED",
-            Arms: [new FindingEvidenceArmReceipt(arm, sha,
-                FindingEvidenceArmDisposition.Red, Accepted: true, Passed: false, Summary: "candidate RED",
-                FailingTestIdentities: [TestIdentity], TestResultPaths: [trxPath])]);
+        FindingFailureFixture.Receipt(id, sha, trxPath, arm);
 
     internal static IncompleteScopeRecoveryResult RunRecovery(
         string output,

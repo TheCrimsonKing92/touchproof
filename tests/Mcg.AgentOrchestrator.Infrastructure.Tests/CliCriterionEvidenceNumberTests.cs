@@ -280,8 +280,12 @@ public sealed class CliCriterionEvidenceNumberTests
         Assert.Contains($"'{obligation.Id}' is bound to stale candidate old-candidate; gated candidate={Candidate}.",
             hold.Reason, StringComparison.Ordinal);
         var finding = mapped ? "\"operator finding\"" : obligation.Id;
-        Assert.Contains($"`criterion-evidence-map --goal {goal.Id.Value} --criterion 1 --version 1 operator \"{Scope}\" {finding} {Candidate}`",
-            hold.Reason, StringComparison.Ordinal);
+        var rebind = $"`criterion-evidence-map --goal {goal.Id.Value} --criterion 1 --version 1 operator \"{Scope}\" {finding} {Candidate}`";
+        Assert.Contains(rebind, hold.Reason, StringComparison.Ordinal);
+        var record = $"The rebind resets the obligation to Pending, so a new record command is also required: " +
+            $"`criterion-evidence-record --goal {goal.Id.Value} {obligation.Id} operator {Candidate} <receipt-id> \"{Scope}\" <passed|failed> <detail>`.";
+        Assert.Contains(record, hold.Reason, StringComparison.Ordinal);
+        Assert.True(hold.Reason.IndexOf(rebind, StringComparison.Ordinal) < hold.Reason.IndexOf(record, StringComparison.Ordinal));
         Assert.Equal(AcceptanceCriterionEvidence.HoldIdentity(goal, Candidate), hold.StableIdentity);
         Assert.Equal("criterion-evidence-admission", hold.Decision!.Stage);
         Assert.Equal("Hold", hold.Decision.Action);
@@ -337,12 +341,19 @@ public sealed class CliCriterionEvidenceNumberTests
         var hold = AcceptanceCriterionEvidence.CreateRepeatGateHold(goal, Candidate, RepeatGateAttempt(goal),
             AcceptanceCriterionEvidence.OperatorPreLandingBlockers(goal, Candidate));
 
+        var previousRecordAt = -1;
         for (var index = 0; index < 2; index++)
         {
             Assert.Contains($"'criterion-v1-{index}' is bound to stale candidate old-candidate-{index}; gated candidate={Candidate}.",
                 hold.Reason, StringComparison.Ordinal);
-            Assert.Contains($"`criterion-evidence-map --goal {goal.Id.Value} --criterion {index + 1} --version 1 operator \"{Scope}\" criterion-v1-{index} {Candidate}`",
-                hold.Reason, StringComparison.Ordinal);
+            var rebind = $"`criterion-evidence-map --goal {goal.Id.Value} --criterion {index + 1} --version 1 operator \"{Scope}\" criterion-v1-{index} {Candidate}`";
+            Assert.Contains(rebind, hold.Reason, StringComparison.Ordinal);
+            var record = $"`criterion-evidence-record --goal {goal.Id.Value} criterion-v1-{index} operator {Candidate} <receipt-id> \"{Scope}\" <passed|failed> <detail>`";
+            Assert.Contains(record, hold.Reason, StringComparison.Ordinal);
+            var rebindAt = hold.Reason.IndexOf(rebind, StringComparison.Ordinal);
+            var recordAt = hold.Reason.IndexOf(record, StringComparison.Ordinal);
+            Assert.True(previousRecordAt < rebindAt && rebindAt < recordAt);
+            previousRecordAt = recordAt;
         }
         Assert.Equal("criterion-v1-0=old-candidate-0,criterion-v1-1=old-candidate-1",
             Assert.Single(hold.Decision!.Facts, fact => fact.Name == "staleCandidateShas").Value);
