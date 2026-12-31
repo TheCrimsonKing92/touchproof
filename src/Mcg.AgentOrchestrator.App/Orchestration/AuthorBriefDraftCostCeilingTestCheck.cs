@@ -35,6 +35,9 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
     private const string Amount = @"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|hundred|thousand|(?-i:[A-Z][A-Z_0-9]+|[A-Z][a-z]+[A-Z]\w*))";
     private static readonly Regex CountBefore = Pattern(@"\b" + Amount + @"\s+(?:\w+ ){0,2}$");
     private static readonly Regex CountAfter = Pattern(@"^\s*(?:(?:is|of|to|equals?|within|count of|total of)\s+)?" + Amount + @"\b");
+    private static readonly Regex CommandCount = Pattern(
+        @"(?:`[^`]+`|\bgit\s+[\w-]+|\bcommand)\s+(?:runs?|executes?|is (?:run|invoked|launched))\s+" +
+        @"(?:(?:at most|no more than|exactly|up to)\s+)?(?:once|twice|" + Amount + @"\s+times?)\b");
 
     internal static AuthorBriefDraftCheck Run(string markdown)
     {
@@ -102,6 +105,8 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         if (Edit.IsMatch(text) && Row.IsMatch(text)) return true;
         if (!Assertion.IsMatch(text) && !(Artifact.IsMatch(text) && (Request.IsMatch(text) || text.StartsWith("Test ", StringComparison.OrdinalIgnoreCase))))
             return false;
+
+        if (CommandCount.IsMatch(clause)) return true;
 
         foreach (Match quantity in Quantity.Matches(text))
         {
