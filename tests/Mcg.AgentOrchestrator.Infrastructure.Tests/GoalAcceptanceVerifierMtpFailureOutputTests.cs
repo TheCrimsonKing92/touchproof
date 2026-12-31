@@ -73,8 +73,8 @@ public sealed class GoalAcceptanceVerifierMtpFailureOutputTests
             result,
             [MtpFixturePath("mtp-xunit-v3-aborted-run.trx.xml")]);
 
-        Assert.Contains("TRX reports 1 of 1 tests executed (outcome=Aborted)", output, StringComparison.Ordinal);
-        Assert.Contains("predicate=failing-trx", output, StringComparison.Ordinal);
+        Assert.Contains("[FAIL] Mcg.AgentOrchestrator.Infrastructure.Tests.RepresentativeTests.Aborts: failure message unavailable", output, StringComparison.Ordinal);
+        Assert.Contains("Runner exited after reporting one test.", output, StringComparison.Ordinal);
         Assert.DoesNotContain("exited before tests ran", output, StringComparison.Ordinal);
     }
 

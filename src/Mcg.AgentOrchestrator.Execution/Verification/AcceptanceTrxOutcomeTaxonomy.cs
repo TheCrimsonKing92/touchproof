@@ -41,10 +41,7 @@ internal static class AcceptanceTrxOutcomeTaxonomy
             .Descendants()
             .Where(element =>
                 element.Name.LocalName.Equals("UnitTestResult", StringComparison.Ordinal) &&
-                string.Equals(
-                    element.Attribute("outcome")?.Value,
-                    "Failed",
-                    StringComparison.OrdinalIgnoreCase))
+                TrxOutcomeClassifier.IsFatal(element.Attribute("outcome")?.Value))
             .Select(result =>
             {
                 definitionsByTestId.TryGetValue(
