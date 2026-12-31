@@ -115,6 +115,48 @@ public sealed class PlannerOutputContractRejectedPlanCorpusTests : WorkerDispatc
         Xunit.Assert.True(Validate(CreateTempDirectory(), out var diagnostic, $"Inspect `{name}` for findings."), diagnostic);
     }
 
+    // Reproduces the rejected research citation from 2026-12-31 (5182bd61).
+    [Xunit.Fact]
+    public void Goal5182bd61WorkerContextDirectoryCitationsAreAccepted()
+    {
+        var root = CreateTempDirectory();
+        Xunit.Assert.True(Validate(root, out var prefixDiagnostic,
+            prefix: "Inspect `.orchestrator-context/.../prior-goal-evidence.md` for findings."), prefixDiagnostic);
+        Xunit.Assert.True(Validate(root, out var targetDiagnostic,
+            target: ".orchestrator-context/5182bd61/authoritative/typed/context/digest.md"), targetDiagnostic);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("./.ORCHESTRATOR-CONTEXT/digest.md", true)]
+    [Xunit.InlineData("./.ORCHESTRATOR-CONTEXT/digest.md", false)]
+    [Xunit.InlineData(@".\.orchestrator-context\...\prior-goal-evidence.md", true)]
+    [Xunit.InlineData(@".\.orchestrator-context\...\prior-goal-evidence.md", false)]
+    public void Goal5182bd61ContextDirectoryCitationFormsAreAccepted(string path, bool inPrefix)
+    {
+        var root = CreateTempDirectory();
+        var accepted = inPrefix
+            ? Validate(root, out var diagnostic, prefix: $"Inspect `{path}`.")
+            : Validate(root, out diagnostic, target: path);
+        Xunit.Assert.True(accepted, diagnostic);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("docs/.../prior-goal-evidence.md", true)]
+    [Xunit.InlineData("docs/.../prior-goal-evidence.md", false)]
+    [Xunit.InlineData(".orchestrator-context/.../unknown.md", true)]
+    [Xunit.InlineData(".orchestrator-context/.../unknown.md", false)]
+    public void Goal5182bd61ContextFileOutsideOrUnknownInsideContextDirectoryIsRejected(string path, bool inPrefix)
+    {
+        var root = CreateTempDirectory();
+        var accepted = inPrefix
+            ? Validate(root, out var diagnostic, prefix: $"Inspect `{path}`.")
+            : Validate(root, out diagnostic, target: path);
+        Xunit.Assert.False(accepted);
+        Xunit.Assert.Contains(inPrefix ? Unmarked : "does not exist and is not marked as a new file",
+            diagnostic, StringComparison.Ordinal);
+        Xunit.Assert.Contains(path, diagnostic, StringComparison.Ordinal);
+    }
+
     [Xunit.Fact]
     public void RejectsUnmarkedMissingTargetSeamsPath()
     {

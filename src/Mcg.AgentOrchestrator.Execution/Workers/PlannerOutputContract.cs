@@ -1059,7 +1059,8 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
-            if (!hasExplicitDirectory && !isFullyQualifiedCitation && WorkerContextFileNames.All.Contains(citedPath))
+            if ((!hasExplicitDirectory && !isFullyQualifiedCitation && WorkerContextFileNames.All.Contains(citedPath)) ||
+                IsWorkerContextDirectoryCitation(citedPath))
             {
                 continue;
             }
@@ -1744,6 +1745,19 @@ internal static partial class PlannerOutputContract
         return matches.Length == 1 ? matches[0] : null;
     }
 
+    private const string WorkerContextDirectoryName = ".orchestrator-context";
+
+    private static bool IsWorkerContextDirectoryCitation(string path)
+    {
+        if (path.StartsWith("./", StringComparison.Ordinal) || path.StartsWith(".\\", StringComparison.Ordinal))
+            path = path[2..];
+
+        var segments = path.Split('/', '\\');
+        return segments.Length >= 2 &&
+            segments[0].Equals(WorkerContextDirectoryName, StringComparison.OrdinalIgnoreCase) &&
+            WorkerContextFileNames.All.Contains(segments[^1]);
+    }
+
     private static List<(string Candidate, string Path, bool Marked)> MissingPrefixPaths(
         string prefix,
         string workingDirectory,
@@ -1773,6 +1787,7 @@ internal static partial class PlannerOutputContract
                 path.IndexOfAny(['*', '?', '[', ']']) >= 0 || BracePlaceholder().IsMatch(path) ||
                 !hasDirectory && (WorkerContextFileNames.All.Contains(path) ||
                     path.Equals(LinkedBacklogRecordEvidence.FileName, StringComparison.OrdinalIgnoreCase)) ||
+                IsWorkerContextDirectoryCitation(path) ||
                 literals.Contains(path) ||
                 File.Exists(candidate) || Directory.Exists(candidate) ||
                 CandidatePathSuffixes.Any(suffix => PathExistsWithExactCasing(candidate + suffix, workingDirectory)) ||
