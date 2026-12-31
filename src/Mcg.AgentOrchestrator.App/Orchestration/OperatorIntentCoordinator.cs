@@ -32,6 +32,7 @@ internal sealed partial class OperatorIntentCoordinator
     private readonly int _ticksExaminedLimit;
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, HashSet<string>> _tickExaminations = new();
     private readonly Func<GoalId, string?>? _goalHeadResolver;
+    private readonly Func<Goal, (string ExecutionDirectory, string IntegrationBranch)?>? _rebindCarryContext;
     private readonly Func<GoalId, string, string?>? _policyChangeFingerprintResolver;
     private readonly OperatorIntentAdjudication? _adjudication;
     private readonly ICollaborationItemStore? _decisions;
@@ -66,11 +67,13 @@ internal sealed partial class OperatorIntentCoordinator
         Func<Goal, PassedGateHold, string, bool>? requestPassedGateRegate = null,
         string? orchestratorDirectory = null,
         int ticksExaminedLimit = TaskIntentAdmissionLimits.DefaultTicksExaminedLimit,
-        string? executionDirectory = null)
+        string? executionDirectory = null,
+        Func<Goal, (string ExecutionDirectory, string IntegrationBranch)?>? rebindCarryContext = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ticksExaminedLimit);
         _ticksExaminedLimit = ticksExaminedLimit;
         _store = store;
+        _rebindCarryContext = rebindCarryContext;
         _orchestratorDirectory = orchestratorDirectory;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _goalHeadResolver = goalHeadResolver;
@@ -114,6 +117,7 @@ internal sealed partial class OperatorIntentCoordinator
             SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory),
             orchestratorDirectory: workspace.OrchestratorDirectory,
             executionDirectory: workspace.ExecutionDirectory,
+            rebindCarryContext: _ => (workspace.ExecutionDirectory, workspace.IntegrationBranch),
             goalHeadResolver: goalId => ResolveGoalHead(workspace.ExecutionDirectory, goalId),
             decisions: collaboration,
             goalStateVersionResolver: goalId => versionReader(goalId.Value, CancellationToken.None).GetAwaiter().GetResult(),
@@ -731,7 +735,8 @@ internal sealed partial class OperatorIntentCoordinator
                 return;
             case OperatorIntentVerbs.CriterionEvidenceMap:
                 var mapping = Deserialize<CriterionEvidenceMappingOperatorIntentPayload>(intent);
-                kernel.MapCriterionEvidenceOwner(
+                var carry = OperatorEvidenceRebindCarry.Plan(goal, mapping, _rebindCarryContext);
+                var mapped = kernel.MapCriterionEvidenceOwner(
                     goal.Id,
                     mapping.CriterionIndex,
                     mapping.CriterionVersion,
@@ -740,6 +745,12 @@ internal sealed partial class OperatorIntentCoordinator
                     mapping.RequiredScope,
                     mapping.FindingStableId,
                     mapping.CandidateSha);
+                if (carry is not null)
+                {
+                    kernel.RecordCriterionEvidence(
+                        goal.Id, carry.ObligationId, CriterionEvidenceOwner.Operator, carry.CandidateSha,
+                        carry.ReceiptId, mapped.RequiredScope, passed: true, detail: carry.Detail);
+                }
                 return;
             case OperatorIntentVerbs.CriterionEvidenceRecord:
                 var receipt = Deserialize<CriterionEvidenceReceiptOperatorIntentPayload>(intent);

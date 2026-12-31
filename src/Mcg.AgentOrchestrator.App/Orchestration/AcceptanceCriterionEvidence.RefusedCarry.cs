@@ -85,7 +85,7 @@ internal static partial class AcceptanceCriterionEvidence
             : $"{diagnostic} Also bound to other candidates: {string.Join("; ", others)}.";
     }
 
-    private static bool TryPlanPatchEquivalentBindings(
+    internal static bool TryPlanPatchEquivalentBindings(
         Goal goal, string candidateSha, string integrationBranch, string? executionDirectory,
         out CriterionEvidenceObligation[] eligible,
         out string[] oldHeads,

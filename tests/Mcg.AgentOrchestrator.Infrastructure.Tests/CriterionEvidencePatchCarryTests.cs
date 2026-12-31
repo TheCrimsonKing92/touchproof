@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -246,6 +247,82 @@ public sealed class CriterionEvidencePatchCarryTests : HostCapacityBoundTestBase
         driver.BeginTick(kernel, 1);
         var advance = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
         return new AdvanceResult(goal, advance, landCalls, originalOperatorObligation);
+    }
+
+    [Xunit.Fact]
+    public async Task ExplicitRebindToPatchEquivalentCandidateCarriesPassedOperatorRecord()
+    {
+        await ApplyExplicitRebind(PatchScenario.Equivalent, passed: true, withResolver: true,
+            (fixture, obligation) =>
+            {
+                Assert.Equal(CriterionEvidenceState.Satisfied, obligation.State);
+                Assert.Equal(fixture.NewHead, obligation.CandidateSha);
+                Assert.Equal($"operator-old:carried:{fixture.NewHead}", obligation.ReceiptId);
+                Assert.Contains(fixture.OldHead, obligation.Detail, StringComparison.Ordinal);
+                Assert.Contains(fixture.NewHead, obligation.Detail, StringComparison.Ordinal);
+                Assert.Contains("range-diff", obligation.Detail, StringComparison.Ordinal);
+            });
+    }
+
+    [Xunit.Fact]
+    public Task ExplicitRebindToEditedCandidateResetsOperatorObligationToPending() =>
+        ApplyExplicitRebind(PatchScenario.Edited, passed: true, withResolver: true, AssertReset);
+
+    [Xunit.Fact]
+    public Task ExplicitRebindNeverCarriesFailedOperatorRecord() =>
+        ApplyExplicitRebind(PatchScenario.Equivalent, passed: false, withResolver: true, AssertReset);
+
+    [Xunit.Fact]
+    public Task ExplicitRebindWithoutCarryResolverResetsOperatorObligationToPending() =>
+        ApplyExplicitRebind(PatchScenario.Equivalent, passed: true, withResolver: false, AssertReset);
+
+    private static void AssertReset(PatchFixture _, CriterionEvidenceObligation obligation)
+    {
+        Assert.Equal(CriterionEvidenceState.Pending, obligation.State);
+        Assert.Null(obligation.CandidateSha);
+        Assert.Null(obligation.ReceiptId);
+        Assert.Null(obligation.Detail);
+    }
+
+    private static async Task ApplyExplicitRebind(
+        PatchScenario scenario, bool passed, bool withResolver, Action<PatchFixture, CriterionEvidenceObligation> verify)
+    {
+        var fixture = CreatePatchFixture(scenario);
+        try
+        {
+            var (kernel, goal) = SimpleGoal("Explicit operator rebind");
+            kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(
+                goal.Objective, ["Operator observes output"], VerificationClass.TestVerifiable, [], [])
+            {
+                OperatorOwnedAcceptanceCriteria = ["Operator observes output"]
+            });
+            var original = kernel.MapCriterionEvidenceOwner(
+                goal.Id, 0, 1, CriterionEvidenceOwner.Operator, "operator",
+                "operator:native-observation", "operator finding", fixture.OldHead);
+            kernel.RecordCriterionEvidence(goal.Id, original.Id, original.Owner, fixture.OldHead,
+                "operator-old", original.RequiredScope, passed, "Observed at old head");
+
+            var store = new CancelDispatchIntentTestStore();
+            var payload = new CriterionEvidenceMappingOperatorIntentPayload(
+                0, 1, original.Owner, original.RequiredScope, "operator finding", fixture.NewHead);
+            await store.EnqueueAsync(new("map", "map", OperatorIntentVerbs.CriterionEvidenceMap,
+                goal.Id.Value, null, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [],
+                "operator", "cli", "local-user", DateTimeOffset.UtcNow));
+            var coordinator = new OperatorIntentCoordinator(store,
+                rebindCarryContext: withResolver ? _ => (fixture.Repository, "main") : null);
+            coordinator.ExecutePending(kernel, goal);
+
+            var obligation = Assert.Single(goal.CriterionEvidenceObligations);
+            Assert.Equal(fixture.NewHead, obligation.ExpectedCandidateSha);
+            var prior = Assert.Single(obligation.PriorReceipts!);
+            Assert.Equal("operator-old", prior.ReceiptId);
+            Assert.Equal(fixture.OldHead, prior.CandidateSha);
+            verify(fixture, obligation);
+        }
+        finally
+        {
+            TryDeleteDirectory(fixture.Repository);
+        }
     }
 
     private static PatchFixture CreatePatchFixture(PatchScenario scenario)
