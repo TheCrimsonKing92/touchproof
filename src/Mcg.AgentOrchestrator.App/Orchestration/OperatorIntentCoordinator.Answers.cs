@@ -187,7 +187,7 @@ internal sealed partial class OperatorIntentCoordinator
                     ? ApplyAnswerVerdict(kernel, goal, verdictObligation!, payload, verdictGate)
                     : route is null && replayRequest is not null &&
                         string.Equals(replayRequest.Answer, payload.Text.Trim(), StringComparison.Ordinal)
-                        ? OperatorEvidenceWaitAnswerOutcome.Describe(goal, replayRequest, TryResolveGoalHead, _orchestratorDirectory)
+                        ? ApplyEvidenceWaitAnswer(kernel, goal, intent, replayRequest)
                         : null;
                 RecordAnswerTimeline(kernel, goal, intent, payload, priorReceipt,
                     route is null ? replayOutcome ?? "applied" : "applied; routed developer");
@@ -317,7 +317,7 @@ internal sealed partial class OperatorIntentCoordinator
             var obligationOutcome = verdictGate is not null
                 ? ApplyAnswerVerdict(kernel, goal, verdictObligation!, payload, verdictGate)
                 : route is null && answeredRequest is not null
-                    ? OperatorEvidenceWaitAnswerOutcome.Describe(goal, answeredRequest, TryResolveGoalHead, _orchestratorDirectory)
+                    ? ApplyEvidenceWaitAnswer(kernel, goal, intent, answeredRequest)
                     : null;
             RecordAnswerTimeline(kernel, goal, intent, payload, receipt,
                 routeOnly ? "answer-already-recorded; routed developer" :
@@ -328,6 +328,11 @@ internal sealed partial class OperatorIntentCoordinator
             throw new AnswerApplicationRetryException("Answer decision could not finish; the intent remains claimed.", ex);
         }
     }
+
+    private string? ApplyEvidenceWaitAnswer(
+        AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent, HumanInputRequest request) =>
+        OperatorEvidenceWaitAnswerOutcome.RebindAndDescribe(goal, request, TryResolveGoalHead, _orchestratorDirectory,
+            mapping => MapCriterionEvidenceWithCarry(kernel, goal, mapping, intent.Actor));
 
     private EvidenceManifestEntry ResolveVerdictGateReference(
         Goal goal, CriterionEvidenceObligation obligation, OperatorEvidenceVerdict verdict, string answer, DecisionRequest? priorRequest)

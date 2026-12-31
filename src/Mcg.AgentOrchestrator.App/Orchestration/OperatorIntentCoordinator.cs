@@ -654,6 +654,27 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Completed goals accept only evidence for their declared post-landing duties.");
     }
 
+    private CriterionEvidenceObligation MapCriterionEvidenceWithCarry(
+        AgentOrchestratorKernel kernel, Goal goal, CriterionEvidenceMappingOperatorIntentPayload mapping, string actor)
+    {
+        var carry = OperatorEvidenceRebindCarry.Plan(goal, mapping, _rebindCarryContext);
+        var mapped = kernel.MapCriterionEvidenceOwner(
+            goal.Id,
+            mapping.CriterionIndex,
+            mapping.CriterionVersion,
+            mapping.Owner,
+            actor,
+            mapping.RequiredScope,
+            mapping.FindingStableId,
+            mapping.CandidateSha);
+        if (carry is null)
+            return mapped;
+
+        return kernel.RecordCriterionEvidence(
+            goal.Id, carry.ObligationId, CriterionEvidenceOwner.Operator, carry.CandidateSha,
+            carry.ReceiptId, mapped.RequiredScope, passed: true, detail: carry.Detail);
+    }
+
     private void Apply(
         AgentOrchestratorKernel kernel,
         Goal goal,
@@ -735,22 +756,7 @@ internal sealed partial class OperatorIntentCoordinator
                 return;
             case OperatorIntentVerbs.CriterionEvidenceMap:
                 var mapping = Deserialize<CriterionEvidenceMappingOperatorIntentPayload>(intent);
-                var carry = OperatorEvidenceRebindCarry.Plan(goal, mapping, _rebindCarryContext);
-                var mapped = kernel.MapCriterionEvidenceOwner(
-                    goal.Id,
-                    mapping.CriterionIndex,
-                    mapping.CriterionVersion,
-                    mapping.Owner,
-                    intent.Actor,
-                    mapping.RequiredScope,
-                    mapping.FindingStableId,
-                    mapping.CandidateSha);
-                if (carry is not null)
-                {
-                    kernel.RecordCriterionEvidence(
-                        goal.Id, carry.ObligationId, CriterionEvidenceOwner.Operator, carry.CandidateSha,
-                        carry.ReceiptId, mapped.RequiredScope, passed: true, detail: carry.Detail);
-                }
+                MapCriterionEvidenceWithCarry(kernel, goal, mapping, intent.Actor);
                 return;
             case OperatorIntentVerbs.CriterionEvidenceRecord:
                 var receipt = Deserialize<CriterionEvidenceReceiptOperatorIntentPayload>(intent);
