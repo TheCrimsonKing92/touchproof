@@ -16,6 +16,12 @@ public sealed class AuthorBriefDraftCostCeilingTestCheckTests
     [InlineData("Never add a test that asserts at most 12 launches.")]
     [InlineData("The previous test used to assert at most 12 launches.")]
     [InlineData("Read the existing size ceiling row.")]
+    [InlineData("A committed test asserts that `AcceptanceGateRunner` launches `git ls-files --cached` only when the cache misses.")]
+    [InlineData("Assert the CLI launches `git status`.")]
+    [InlineData("Assert no launch of `GitLsFilesReader` when the cache is warm.")]
+    [InlineData("Assert that `git status` does not run.")]
+    [InlineData("Assert that the CLI launches `git status` when liveGates=0.")]
+    [InlineData("The tests in `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorContinuitySupervisorTickStallTests.cs` assert that a successor emitting live-gate drain lines past the tick-end budget is not cancelled, that drain lines with liveGates=0 leave the original deadline in force, and that a successor whose live-gate drain lines stop is cancelled with the tick-stall record one budget after the last such line. Developer owns; Acceptance executes. TEST-VERIFIABLE.")]
     public void ObserverOrUnrelatedRequestPasses(string request)
     {
         var check = AuthorBriefDraftCostCeilingTestCheck.Run("## Acceptance criteria\n1. " + request);
@@ -31,6 +37,12 @@ public sealed class AuthorBriefDraftCostCeilingTestCheckTests
     [InlineData("Pin the file size to `MaxBytes`.")]
     [InlineData("Assert the line count <= MAX_LINES.")]
     [InlineData("Add a test that enforces a duration budget.")]
+    [InlineData("Add MergeTrainFixtureCostTests asserting at most 12 git starts, down from the 40 the merge train currently uses.")]
+    [InlineData("Assert that `git status` does not run and that total launches <= LaunchBudget.")]
+    [InlineData("Assert at most RunnerBudget launches.")]
+    [InlineData("Assert MAX_RUNS launches.")]
+    [InlineData("Assert at most 950 lines.")]
+    [InlineData("Assert the CLI launches `git status` at most once.")]
     public void RejectsCostCriterion(string request)
     {
         var check = AuthorBriefDraftCostCeilingTestCheck.Run("## Acceptance criteria\n7. " + request);
@@ -38,11 +50,15 @@ public sealed class AuthorBriefDraftCostCeilingTestCheckTests
         Assert.Contains("criterion 7", check.Detail);
     }
 
-    [Fact]
-    public void BuildItemRaisingSizeCeilingFailsUnlessFenced()
+    [Theory]
+    [InlineData("Raise the existing size ceiling row.")]
+    [InlineData("Raise the size ceiling for `ConductorBatchLoop.cs` to 950 lines.")]
+    [InlineData("Raise the `SourceSizeRatchet` row for `ConductorBatchLoop.cs` to 950.")]
+    [InlineData("Bump `ConductorBatchLoop.cs` in the ratchet to 950 lines.")]
+    [InlineData("Raise the existing size ceiling row for ConductorBatchLoop.cs, which already exceeds it.")]
+    public void BuildItemRaisingSizeCeilingFailsUnlessFenced(string edit)
     {
         const string draft = "## What to build\n4. ";
-        const string edit = "Raise the existing size ceiling row.";
         var check = AuthorBriefDraftCostCeilingTestCheck.Run(draft + edit);
         Assert.False(check.Passed);
         Assert.Contains("build item 4", check.Detail);
