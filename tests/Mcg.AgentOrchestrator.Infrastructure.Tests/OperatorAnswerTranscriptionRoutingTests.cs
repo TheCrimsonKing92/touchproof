@@ -178,6 +178,105 @@ public sealed class OperatorAnswerTranscriptionRoutingTests
         Assert.Same(ready, GroupedAdmissionCandidateProjection.Project(ready, goal, [wait], null));
     }
 
+    [Fact]
+    public void TesterAnsweredWaitRoutesLatestTesterAndHoldsGate() =>
+        AssertVerificationRoute("tester", AgentRole.Tester);
+
+    [Fact]
+    public void ReviewerAnsweredWaitRoutesLatestReviewerAndHoldsGate() =>
+        AssertVerificationRoute("reviewer", AgentRole.Reviewer);
+
+    private static void AssertVerificationRoute(string owner, AgentRole role)
+    {
+        var (kernel, goal, developer, tester, reviewer) = SetupWithVerificationRoles();
+        var target = role == AgentRole.Tester ? tester : reviewer;
+        var wait = Wait(kernel, goal, developer, 4, owner);
+        var prediction = kernel.PredictHumanInputAnswerOutcome(wait.Id);
+        Assert.Equal(HumanInputAnswerEffect.RoutesOwningDeveloper, prediction.Effect);
+        Assert.Equal(target.Id, prediction.RoutedTaskId);
+        Assert.Equal(WorkTaskStatus.Assigned, prediction.ResultingStatus);
+
+        kernel.SubmitHumanInput(wait.Id, "operator evidence");
+        Assert.Equal(WorkTaskStatus.Assigned, target.Status);
+        Assert.Contains("operator evidence", Assert.Single(target.CriterionRetryFeedback));
+        Assert.Equal(WorkTaskStatus.Completed, developer.Status);
+        Assert.All(goal.Tasks.Where(task => task != target), task => Assert.Empty(task.CriterionRetryFeedback));
+        AssertHeld(GroupedAdmissionCandidateProjection.Project(Ready(goal.Id), goal, kernel, null, new(), null), wait);
+    }
+
+    [Fact]
+    public void TargetRoleDispatchAfterAnswerReleasesOnlyThatRolesHold()
+    {
+        var (kernel, goal, developer, tester, reviewer) = SetupWithVerificationRoles();
+        var testerWait = Wait(kernel, goal, developer, 4, "tester");
+        var reviewerWait = Wait(kernel, goal, developer, 5, "reviewer");
+        kernel.SubmitHumanInput(testerWait.Id, "first report");
+        kernel.SubmitHumanInput(reviewerWait.Id, "second report");
+        var ready = Ready(goal.Id);
+        GateReadyCandidateProjectionResult Project() =>
+            GroupedAdmissionCandidateProjection.Project(ready, goal, kernel, null, new(), null);
+
+        CompleteVerificationRound(kernel, goal, tester, AnswerTime);
+        AssertHeld(GroupedAdmissionCandidateProjection.Project(ready, goal, [testerWait], null), testerWait);
+        kernel.RetryTask(goal.Id, tester.Id, "later verification", RetryCause.ContractClarification);
+        CompleteVerificationRound(kernel, goal, tester, AnswerTime.AddMinutes(1));
+        Assert.Same(ready, GroupedAdmissionCandidateProjection.Project(ready, goal, [testerWait], null));
+        AssertHeld(Project(), reviewerWait);
+        CompleteVerificationRound(kernel, goal, reviewer, AnswerTime.AddMinutes(2));
+        Assert.Same(ready, Project());
+    }
+
+    [Theory]
+    [InlineData("acceptance-gate")]
+    [InlineData("operator")]
+    public void GateAndOperatorWaitsNeverRouteOrHoldWithVerificationRoles(string owner)
+    {
+        var (kernel, goal, developer, _, _) = SetupWithVerificationRoles();
+        var wait = Wait(kernel, goal, developer, 4, owner);
+        Assert.Equal(HumanInputAnswerEffect.NoTaskEffect, kernel.PredictHumanInputAnswerOutcome(wait.Id).Effect);
+        kernel.SubmitHumanInput(wait.Id, "negative control");
+        Assert.All(goal.Tasks, task =>
+        {
+            Assert.Equal(WorkTaskStatus.Completed, task.Status);
+            Assert.Empty(task.CriterionRetryFeedback);
+        });
+        var ready = Ready(goal.Id);
+        Assert.Same(ready, GroupedAdmissionCandidateProjection.Project(ready, goal, kernel, null, new(), null));
+    }
+
+    private static (AgentOrchestratorKernel, Goal, TaskSpec, TaskSpec, TaskSpec) SetupWithVerificationRoles()
+    {
+        var kernel = new AgentOrchestratorKernel(new FixedClock(AnswerTime));
+        var developer = new TaskSpec(TaskId.New(), "Implement candidate", AgentRole.Developer);
+        var tester = new TaskSpec(TaskId.New(), "Verify candidate", AgentRole.Tester);
+        var reviewer = new TaskSpec(TaskId.New(), "Inspect diff", AgentRole.Reviewer);
+        var earlierTester = new TaskSpec(TaskId.New(), "Check initial candidate", AgentRole.Tester);
+        var earlierReviewer = new TaskSpec(TaskId.New(), "Inspect initial diff", AgentRole.Reviewer);
+        var goal = kernel.CreateGoal("Transcribe verification evidence",
+            [developer, earlierTester, earlierReviewer, tester, reviewer]);
+        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
+            ["One", "Two", "Three", "Tester report", "Reviewer report"], VerificationClass.TestVerifiable, [], []));
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        CompleteRound(kernel, goal, developer, AnswerTime.AddMinutes(-5));
+        CompleteVerificationRound(kernel, goal, earlierTester, AnswerTime.AddMinutes(-4));
+        CompleteVerificationRound(kernel, goal, earlierReviewer, AnswerTime.AddMinutes(-4));
+        CompleteVerificationRound(kernel, goal, tester, AnswerTime.AddMinutes(-3));
+        CompleteVerificationRound(kernel, goal, reviewer, AnswerTime.AddMinutes(-2));
+        return (kernel, goal, developer, tester, reviewer);
+    }
+
+    private static void CompleteVerificationRound(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task,
+        DateTimeOffset started)
+    {
+        kernel.RecordTaskDispatch(goal.Id, task.Id, new TaskDispatchRecord(
+            "codex-cli", "verify", "C:\\fixture", started, BaseCommit: "B"));
+        kernel.RecordTaskVerification(goal.Id, task.Id, new TaskVerificationRecord(
+            "verify", "C:\\fixture", 0, RoleReportEvidenceClosureTests.RoleOutput("pass"),
+            string.Empty, started.AddSeconds(1), WorkerResultPresent: true));
+        kernel.ReportWorkerTaskProgress(goal.Id, task.Id, WorkTaskStatus.Completed, "Verified candidate.");
+        Assert.Equal(WorkTaskStatus.Completed, task.Status);
+    }
+
     private static void AssertUnchanged(AgentOrchestratorKernel kernel, Goal goal, TaskSpec developer)
     {
         Assert.Equal(WorkTaskStatus.Completed, developer.Status);

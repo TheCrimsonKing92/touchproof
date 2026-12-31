@@ -11,13 +11,11 @@ internal static class OperatorAnswerTranscriptionHold
         if (projection is not GateReadyCandidateProjectionResult.Ready ready)
             return projection;
 
-        var developer = OperatorAnswerTranscriptionRoute.LatestDeveloper(goal);
-        var completedDispatch = developer?.Status == WorkTaskStatus.Completed
-            ? developer.LastDispatch?.DispatchedAt : null;
         var held = requests.Where(request => request.GoalId == goal.Id &&
                 request.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
-                request.AnsweredAt is { } answeredAt && !(completedDispatch >= answeredAt) &&
+                request.AnsweredAt is { } answeredAt &&
                 OperatorAnswerTranscriptionRoute.Qualifies(goal, request) &&
+                !HasTranscribed(OperatorAnswerTranscriptionRoute.LatestTarget(goal, request), answeredAt) &&
                 !CriterionClosed(goal, request, ready.Projection.BranchRevision))
             .OrderBy(request => request.AnsweredAt)
             .ThenBy(request => request.Id.Value, StringComparer.Ordinal)
@@ -25,6 +23,16 @@ internal static class OperatorAnswerTranscriptionHold
         return held is null ? projection :
             new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.EvidenceTranscriptionPending)
                 { HoldRequestId = held.Id.Value };
+    }
+
+    private static bool HasTranscribed(TaskSpec? target, DateTimeOffset answeredAt)
+    {
+        if (target?.Status != WorkTaskStatus.Completed || target.LastDispatch is not { } dispatch)
+            return false;
+
+        // Developer retries historically count a dispatch at the answer timestamp.
+        return dispatch.DispatchedAt > answeredAt ||
+            target.RequiredRole == AgentRole.Developer && dispatch.DispatchedAt == answeredAt;
     }
 
     private static bool CriterionClosed(Goal goal, HumanInputRequest request, string candidate)

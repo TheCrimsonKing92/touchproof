@@ -2,8 +2,17 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class OperatorAnswerTranscriptionRoute
 {
-    internal static TaskSpec? LatestDeveloper(Goal goal) =>
-        goal.Tasks.LastOrDefault(task => task.RequiredRole == AgentRole.Developer);
+    private static AgentRole? TargetRole(HumanInputRequest request) =>
+        request.EvidenceOwner?.Trim().ToLowerInvariant() switch
+        {
+            "developer" or "worker" => AgentRole.Developer,
+            "tester" => AgentRole.Tester,
+            "reviewer" => AgentRole.Reviewer,
+            _ => null
+        };
+
+    internal static TaskSpec? LatestTarget(Goal goal, HumanInputRequest request) =>
+        TargetRole(request) is { } role ? goal.Tasks.LastOrDefault(task => task.RequiredRole == role) : null;
 
     internal static bool Qualifies(Goal goal, HumanInputRequest request)
     {
@@ -20,37 +29,45 @@ internal static class OperatorAnswerTranscriptionRoute
     private static bool IsEligibleWait(Goal goal, HumanInputRequest request) =>
         request.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
         request.IsCurrentForBrief(goal.AuthoritativeBrief.Version) &&
-        DeveloperReportWait.IsReportWait(goal, request);
+        (TargetRole(request) switch
+        {
+            AgentRole.Developer => DeveloperReportWait.IsReportWait(goal, request),
+            AgentRole.Tester or AgentRole.Reviewer => request.GoalId == goal.Id && !request.IsCompleted &&
+                string.Equals(request.PlannerEvidence?.Availability, "post-implementation", StringComparison.OrdinalIgnoreCase) &&
+                !DeveloperBuildReportEvidence.IsBuildReportRequest(request) &&
+                ReportCriterionLookup.Find(goal, request.PlannerIdentity) is not null,
+            _ => false
+        });
 
     internal static TaskSpec? ValidateTarget(Goal goal, HumanInputRequest request,
         IEnumerable<HumanInputRequest> requests, Action<Goal> ensureGoalCanResumeWork,
         HumanInputAnswerOrigin origin = HumanInputAnswerOrigin.Operator, bool isAutoDefaulted = false)
     {
         if (origin != HumanInputAnswerOrigin.Operator || isAutoDefaulted ||
-            !IsEligibleWait(goal, request) || LatestDeveloper(goal) is not { } developer)
+            !IsEligibleWait(goal, request) || LatestTarget(goal, request) is not { } target)
             return null;
 
         ensureGoalCanResumeWork(goal);
-        if (developer.Status == WorkTaskStatus.Running || developer.LastProcess is { IsRunning: true })
-            throw new InvalidOperationException($"Task '{developer.Id}' is already running; refresh or cancel it before retrying.");
-        if (PlannerEvidenceRecorder.HasCurrentBlockingHumanInput(goal, developer, requests))
-            throw new InvalidOperationException($"Task '{developer.Id}' is waiting for human input; answer it before retrying.");
-        TaskRetryValidation.EnsureNoRunningDownstreamTasks(goal, developer);
-        return developer;
+        if (target.Status == WorkTaskStatus.Running || target.LastProcess is { IsRunning: true })
+            throw new InvalidOperationException($"Task '{target.Id}' is already running; refresh or cancel it before retrying.");
+        if (PlannerEvidenceRecorder.HasCurrentBlockingHumanInput(goal, target, requests))
+            throw new InvalidOperationException($"Task '{target.Id}' is waiting for human input; answer it before retrying.");
+        TaskRetryValidation.EnsureNoRunningDownstreamTasks(goal, target);
+        return target;
     }
 
-    internal static bool TryAppend(TaskSpec developer, HumanInputRequest request)
+    internal static bool TryAppend(TaskSpec target, HumanInputRequest request)
     {
-        if (developer.Status is not (WorkTaskStatus.Assigned or WorkTaskStatus.Pending))
+        if (target.Status is not (WorkTaskStatus.Assigned or WorkTaskStatus.Pending))
             return false;
 
         var answer = request.AuthoritativeAnswer!;
         // The worker prompt requires a single feedback item matching the accepted message.
-        var accepted = developer.AcceptedRetryFeedback;
-        var prior = accepted?.Message ?? string.Join("\n\n", developer.CriterionRetryFeedback);
+        var accepted = target.AcceptedRetryFeedback;
+        var prior = accepted?.Message ?? string.Join("\n\n", target.CriterionRetryFeedback);
         var combined = string.IsNullOrEmpty(prior) ? answer.Text : $"{prior}\n\n---\n\n{answer.Text}";
-        developer.RecordCriterionRetryFeedback([combined], developer.CriterionRetryFeedbackRoundAt);
-        developer.RecordAcceptedRetryFeedback(combined, accepted?.AcceptedAt ?? answer.AnsweredAt,
+        target.RecordCriterionRetryFeedback([combined], target.CriterionRetryFeedbackRoundAt);
+        target.RecordAcceptedRetryFeedback(combined, accepted?.AcceptedAt ?? answer.AnsweredAt,
             accepted?.Source ?? CriteriaCorrectionSource.Operator, accepted?.Obligation);
         return true;
     }

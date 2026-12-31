@@ -27,21 +27,21 @@ internal static class HumanInputAnswerOutcomePredictor
             {
                 RoutedTaskId = routedDeveloper.Id
             };
-        TaskSpec? developer;
+        TaskSpec? target;
         try
         {
-            developer = OperatorAnswerTranscriptionRoute.ValidateTarget(goal, request, requests, ensureGoalCanResumeWork);
+            target = OperatorAnswerTranscriptionRoute.ValidateTarget(goal, request, requests, ensureGoalCanResumeWork);
         }
         catch (InvalidOperationException) when (!reopen)
         {
             // A refused implicit retry has no task effect. Submission still enforces the guard.
             return new(HumanInputAnswerEffect.NoTaskEffect, null);
         }
-        if (developer is not null)
+        if (target is not null)
         {
-            var status = developer.Status is WorkTaskStatus.Assigned or WorkTaskStatus.Pending
-                ? developer.Status : HumanInputAnswerRouting.GetRetryResetStatus(developer);
-            return new(HumanInputAnswerEffect.RoutesOwningDeveloper, status) { RoutedTaskId = developer.Id };
+            var status = target.Status is WorkTaskStatus.Assigned or WorkTaskStatus.Pending
+                ? target.Status : HumanInputAnswerRouting.GetRetryResetStatus(target);
+            return new(HumanInputAnswerEffect.RoutesOwningDeveloper, status) { RoutedTaskId = target.Id };
         }
         if (task is null || !HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind))
             return new(HumanInputAnswerEffect.NoTaskEffect, null);
