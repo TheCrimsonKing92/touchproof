@@ -18,7 +18,7 @@ internal static class AuthorGrantRepairClassifier
 
     private static bool IsRepairable(Reason reason) => reason.Code switch
     {
-        ReasonCode.MissingCitation or ReasonCode.NewFileUncited or ReasonCode.MissingNotPermitted =>
+        ReasonCode.MissingCitation or ReasonCode.NewFileUncited or ReasonCode.MissingNotPermitted or ReasonCode.CeilingRaise =>
             reason.Path.Contains('/'),
         ReasonCode.InvalidOrOutsideRepository => reason.OutsidePath is not null,
         ReasonCode.Denylisted or ReasonCode.ProtectedMetadata or ReasonCode.RepositoryUnavailable => false,
