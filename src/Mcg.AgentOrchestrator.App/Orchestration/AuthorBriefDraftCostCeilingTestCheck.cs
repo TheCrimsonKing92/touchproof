@@ -26,21 +26,25 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         @"\b(?:raise|increase|bump|lift|loosen|tighten|edit|change|update|adjust|set|modify|lower|disable|remove|relax|rewrite|replace|amend|weaken)\b");
     private static readonly Regex Row = Pattern(
         @"\b(?:ceiling|ratchet|budget|cap)\b.{0,40}\b(?:rows?|entries|entry|constants?|enforcement|limits?)\b|" +
-        @"\bSourceSize(?:Ceiling|Ratchet)\w*|\bexisting\b.{0,30}\bceiling\b|\bsize ceiling\b|\bin the ratchet to \d");
+        @"\bSourceSize(?:Ceiling|Ratchet)\w*|\bexisting\b.{0,30}\bceiling\b|\bsize ceiling\b|\bin the ratchet to \w");
+    private static readonly Regex Description = Pattern(
+        @"^(?:delete|remove|retire)\b|^(?:the )?existing\b|,\s+which\b");
+    private static readonly Regex Preparation = Pattern(
+        @"\b(?:(?:prepar|creat)(?:e[sd]?|ing)|provision(?:s|ed|ing)?)\b");
+    private static readonly Regex Fixture = Pattern(@"\b(?:fixtures?|repos?|repositories|repository)\b");
     private static readonly Regex Quantity = Pattern(
         @"\b(?:launch(?:es|ing)?|git (?:process )?(?:starts?|invocations?|calls?|runs?|launches)|invocations?|" +
-        @"(?:prepared|created|provisioned) (?:test )?(?:fixtures?|repos?|repositories|repository)|" +
-        @"(?:fixtures?|repos?|repositories|repository) (?:are |is )?(?:prepared|created|provisioned)|" +
         @"(?:file|source) sizes?|size ceilings?|line counts?|bytes?|[kmgt]i?b|durations?|wall (?:clock )?time|elapsed(?: time)?|runtime|ms|milliseconds?|seconds?|minutes?|hours?)\b");
     private const string Bound = @"(?:\b(?:at most|at or below|no greater than|up to|fewer than|less than|under|below|exactly|equals?|maximum|max|upper bound|ceiling|budget|cap|total|fixed)\b|≤|<=?|==?)";
-    private static readonly Regex Minimum = Pattern(@"\b(?:at least|more than|minimum|lower bound|no fewer than|over|above)\b|[>≥]");
+    private static readonly Regex Minimum = Pattern(@"\b(?:at least|more than|minimum|lower bound|no fewer than|over|above)\b\s*$|[>≥]\s*$");
     private const string Count = @"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|hundred|thousand|(?-i:[A-Z][A-Z_0-9]*_[A-Z_0-9]+|(?:Max|Limit|Ceiling)\w+))";
     // A runner name or CLI acronym only denotes an amount behind an explicit comparison.
     private const string Amount = @"(?:" + Count + @"|(?-i:[A-Z][A-Z_0-9]*|[A-Z][a-z]+[A-Z]\w*))";
     private static readonly Regex CountBefore = Pattern(
-        @"(?:\b" + Count + "|" + Bound + @"\s*(?:of\s+)?" + Amount + @")\s+(?:total |process |source |code )?$");
+        @"(?:\b" + Count + @"\s+(?:total |process |source |code )?|" +
+        Bound + @"\s*(?:of\s+)?" + Amount + @"\s+(?:\w+ ){0,3})$");
     private static readonly Regex CountAfter = Pattern(
-        @"^\s*(?:(?:is|of|to|within|count of|total of)\s+)?(?:" + Count + @"\b|once\b|twice\b|" +
+        @"^\s*(?:(?:is|are|stays?|remains?|(?:(?:do|does) not )?exceeds?|of|to|within|count of|total of)\s+)?(?:" + Count + @"\b|once\b|twice\b|" +
         Bound + @"(?:\s+(?:of|is|to))?\s*" + Amount + @"\b)");
     private const string LimitNoun = @"(?:count|budget|ceiling|cap|upper bound)";
     private static readonly Regex LimitBefore = Pattern(@"\b" + LimitNoun + @" (?:on|for|of) $");
@@ -112,24 +116,29 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
     {
         var text = clause.Replace("`", "").Replace("**", "").Replace('-', ' ').Trim();
         text = text.Replace(">=", ">").Replace("no more than", "at most", StringComparison.OrdinalIgnoreCase);
+        text = text.Replace("not more than", "at most", StringComparison.OrdinalIgnoreCase);
         if (Excluded.IsMatch(text)) return false;
         if (Edit.IsMatch(text) && Row.IsMatch(text)) return true;
+        var description = Description.Match(text);
+        if (description.Success) text = text[..description.Index];
         if (!Assertion.IsMatch(text) && !(Artifact.IsMatch(text) && (Request.IsMatch(text) || text.StartsWith("Test ", StringComparison.OrdinalIgnoreCase))))
             return false;
 
         if (CommandCount.IsMatch(clause)) return true;
-        if (LineAmount.IsMatch(text) && !Minimum.IsMatch(text)) return true;
+        foreach (Match lines in LineAmount.Matches(text))
+            if (!Minimum.IsMatch(text[..lines.Index])) return true;
 
-        foreach (Match quantity in Quantity.Matches(text))
+        var quantities = Quantity.Matches(text).Cast<Match>();
+        if (Preparation.IsMatch(text)) quantities = quantities.Concat(Fixture.Matches(text).Cast<Match>());
+        foreach (var quantity in quantities)
         {
             var start = Math.Max(0, quantity.Index - 80);
             var end = Math.Min(text.Length, quantity.Index + quantity.Length + 60);
             var before = text[start..quantity.Index];
             var after = text[(quantity.Index + quantity.Length)..end];
-            var context = text[start..end];
-            if (Minimum.IsMatch(context)) continue;
+            var count = CountBefore.Match(before);
             if (LimitAfter.IsMatch(after) || LimitBefore.IsMatch(before) ||
-                CountBefore.IsMatch(before) || CountAfter.IsMatch(after)) return true;
+                (count.Success && !Minimum.IsMatch(before[..count.Index])) || CountAfter.IsMatch(after)) return true;
         }
         return false;
     }
