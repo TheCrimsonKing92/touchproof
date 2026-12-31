@@ -77,7 +77,10 @@ internal static class SetAsideGoalReadmission
                     }));
 
         var head = string.IsNullOrWhiteSpace(branchHead) ? UnavailableHead : branchHead.Trim();
-        return $"{HeadPrefix}{head}\n{string.Join("|", taskParts)}";
+        // Goal 539f198b: revising a brief can reset the retry budget without changing any task.
+        var version = goal.AuthoritativeBrief.Version;
+        var brief = version > 1 ? $"brief=v{version}\n" : string.Empty;
+        return $"{HeadPrefix}{head}\n{brief}{string.Join("|", taskParts)}";
     }
 
     private static bool HasFingerprintChanged(BatchSetAsideEntry entry, string currentFingerprint)
