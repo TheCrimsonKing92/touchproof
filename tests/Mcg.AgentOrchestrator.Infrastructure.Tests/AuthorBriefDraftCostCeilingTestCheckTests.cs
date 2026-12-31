@@ -11,6 +11,7 @@ public sealed class AuthorBriefDraftCostCeilingTestCheckTests
     [InlineData("Assert that `git status` runs at least twice.")]
     [InlineData("Assert that `git status` runs on two records.")]
     [InlineData("Assert at least 2 git starts.")]
+    [InlineData("Assert more than twelve prepared repositories.")]
     [InlineData("Assert at most 12 records.")]
     [InlineData("Run the replay on the captured fixture with wall time at most 5 seconds and temp bytes at most 8 MiB. Developer owns; Acceptance executes. TEST-VERIFIABLE.")]
     [InlineData("Never add a test that asserts at most 12 launches.")]

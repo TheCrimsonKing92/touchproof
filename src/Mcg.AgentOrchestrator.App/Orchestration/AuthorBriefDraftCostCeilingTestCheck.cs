@@ -32,7 +32,7 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         @"(?:prepared|created|provisioned) (?:test )?(?:fixtures?|repos?|repositories|repository)|" +
         @"(?:fixtures?|repos?|repositories|repository) (?:are |is )?(?:prepared|created|provisioned)|" +
         @"(?:file|source) sizes?|size ceilings?|line counts?|bytes?|[kmgt]i?b|durations?|wall (?:clock )?time|elapsed(?: time)?|runtime|ms|milliseconds?|seconds?|minutes?|hours?)\b");
-    private const string Bound = @"(?:\b(?:at most|at or below|no more than|no greater than|up to|fewer than|less than|under|below|exactly|equals?|maximum|max|upper bound|ceiling|budget|cap|total|fixed)\b|≤|<=?|==?)";
+    private const string Bound = @"(?:\b(?:at most|at or below|no greater than|up to|fewer than|less than|under|below|exactly|equals?|maximum|max|upper bound|ceiling|budget|cap|total|fixed)\b|≤|<=?|==?)";
     private static readonly Regex Minimum = Pattern(@"\b(?:at least|more than|minimum|lower bound|no fewer than|over|above)\b|[>≥]");
     private const string Count = @"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|hundred|thousand|(?-i:[A-Z][A-Z_0-9]*_[A-Z_0-9]+|(?:Max|Limit|Ceiling)\w+))";
     // A runner name or CLI acronym only denotes an amount behind an explicit comparison.
@@ -111,7 +111,7 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
     private static bool AsksForCeiling(string clause)
     {
         var text = clause.Replace("`", "").Replace("**", "").Replace('-', ' ').Trim();
-        text = text.Replace(">=", ">");
+        text = text.Replace(">=", ">").Replace("no more than", "at most", StringComparison.OrdinalIgnoreCase);
         if (Excluded.IsMatch(text)) return false;
         if (Edit.IsMatch(text) && Row.IsMatch(text)) return true;
         if (!Assertion.IsMatch(text) && !(Artifact.IsMatch(text) && (Request.IsMatch(text) || text.StartsWith("Test ", StringComparison.OrdinalIgnoreCase))))
