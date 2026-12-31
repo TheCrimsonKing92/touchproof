@@ -205,10 +205,16 @@ internal static class WorktreeDirtyTreeHasher
                     return node.Value.Entries;
                 }
         }
-        var listing = run(root, new() { ["GIT_OPTIONAL_LOCKS"] = "0" },
-            ["ls-tree", "-r", "-t", "-z", "--full-tree", id]);
-        if (listing.ExitCode != 0 || listing.TimedOut) return null;
-        Dictionary<string, Entry>? entries = ParseHead(listing.Output, id);
+        var entries = run == WorktreeTreeDigest.Run &&
+            HeadTreeListingReader.TryRead(root, id, Environment.GetEnvironmentVariable) is { } text
+            ? ParseHead(text, id) : null;
+        if (entries is null)
+        {
+            var listing = run(root, new() { ["GIT_OPTIONAL_LOCKS"] = "0" },
+                ["ls-tree", "-r", "-t", "-z", "--full-tree", id]);
+            if (listing.ExitCode != 0 || listing.TimedOut) return null;
+            entries = ParseHead(listing.Output, id);
+        }
         lock (CacheLock)
         {
             // Concurrent fills for one immutable tree are equivalent.
