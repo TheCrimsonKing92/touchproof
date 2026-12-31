@@ -40,20 +40,24 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
     private static readonly Regex Quantity = Pattern(
         @"\b(?:launch(?:es|ing)?|git (?:process )?(?:starts?|invocations?|calls?|runs?|launches)|invocations?|" +
         @"(?:file|source) sizes?|size ceilings?|line counts?|bytes?|[kmgt]i?b|durations?|wall (?:clock )?time|elapsed(?: time)?|runtime|ms|milliseconds?|seconds?|minutes?|hours?)\b");
-    private const string Bound = @"(?:\b(?:at most|at or below|no greater than|up to|fewer than|less than|under|below|exactly|equals?|maximum|max|upper bound|ceiling|budget|cap|total|fixed)\b|≤|<=?|==?)";
+    private const string Comparison = @"(?:\b(?:at most|at or below|no greater than|fewer than|less than)\b|≤|<=?)";
+    private const string Bound = @"(?:\b(?:up to|under|below|exactly|equals?|maximum|max|upper bound|ceiling|budget|cap|total|fixed)\b|==?)";
     private static readonly Regex Minimum = Pattern(@"\b(?:at least|more than|minimum|lower bound|no fewer than|over|above)\b\s*$|[>≥]\s*$");
-    private const string Count = @"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|hundred|thousand|(?-i:[A-Z][A-Z_0-9]*_[A-Z_0-9]+|(?:Max|Limit|Ceiling)\w+))";
+    private const string Number = @"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|hundred|thousand)";
+    private const string Count = @"(?:" + Number + @"|(?-i:[A-Z][A-Z_0-9]*_[A-Z_0-9]+|(?:Max|Limit|Ceiling)\w+))";
     // A runner name or CLI acronym only denotes an amount behind an explicit comparison.
     private const string Amount = @"(?:" + Count + @"|(?-i:[A-Z][A-Z_0-9]*|[A-Z][a-z]+[A-Z]\w*))";
     private static readonly Regex CountBefore = Pattern(
         @"(?:\b" + Count + @"\s+(?:total |process |source |code |cold |warm |fixture |test |additional |cached |new ){0,3}|" +
-        Bound + @"\s*(?:of\s+)?" + Amount + @"\s+(?:\w+ ){0,3})$");
+        @"(?:" + Comparison + @"\s*(?:of\s+)?" + Amount + "|" + Bound + @"\s*(?:of\s+)?" + Number + @")\s+(?:\w+ ){0,3})$");
     private const string ModifierGap = @"(?<gap>(?:[\p{L}_]\w* ){0,3})";
     private static readonly Regex GapBoundary = Pattern(@"\b(?:per|for each|at least|more than|minimum|over|above|under|below|than|after|when)\b|\b" + Count + @"\b");
     private const string Link = @"(?:is|are|(?:(?:must|should|shall) )?(?:be|stays?|remains?)|(?:(?:do|does|must|should) not )?exceeds?|of|to|within|count of|total of)\s+";
     private static readonly Regex CountAfter = Pattern(
         @"^\s*(?:for the )?(?:(?:" + ModifierGap + Link + @")?(?:" + Count + @"\b|once\b|twice\b)|" +
-        ModifierGap + "(?:" + Link + ")?" + Bound + @"(?:\s+(?:of|is|to))?\s*" + Amount + @"\b)");
+        ModifierGap + "(?:" + Link + ")?(?:" + Comparison + @"(?:\s+(?:of|is|to))?\s*" + Amount + "|" +
+        Bound + @"(?:\s+(?:of|is|to))?\s*" + Number + @")\b)");
+    private static readonly Regex ClauseOpener = Pattern(@"^\s+(?:the|a|an|it|its|this|that|all|each|every)\b");
     private const string LimitNoun = @"(?:count|budget|ceiling|cap|upper bound)";
     private static readonly Regex LimitBefore = Pattern(@"\b" + LimitNoun + @" (?:on|for|of) " + ModifierGap + "$");
     private static readonly Regex LimitAfter = Pattern(@"^\s*" + LimitNoun + @"\b");
@@ -147,7 +151,8 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         if (!Assertion.IsMatch(text) && !(Artifact.IsMatch(text) && (Request.IsMatch(text) || text.StartsWith("Test ", StringComparison.OrdinalIgnoreCase))))
             return false;
 
-        if (CommandCount.IsMatch(clause)) return true;
+        foreach (Match command in CommandCount.Matches(clause))
+            if (IsCount(command, clause)) return true;
         foreach (Match lines in LineAmount.Matches(text))
             if (!Minimum.IsMatch(text[..lines.Index])) return true;
 
@@ -161,10 +166,17 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
             var after = text[(quantity.Index + quantity.Length)..end];
             var count = CountBefore.Match(before);
             if (LimitAfter.IsMatch(after) || Attached(LimitBefore.Match(before)) ||
-                (count.Success && !Minimum.IsMatch(before[..count.Index])) || Attached(CountAfter.Match(after))) return true;
+                (count.Success && !Minimum.IsMatch(before[..count.Index]))) return true;
+            var following = CountAfter.Match(after);
+            if (Attached(following) && IsCount(following, after)) return true;
         }
         return false;
     }
+
+    private static bool IsCount(Match match, string text) =>
+        !(match.Value.EndsWith("once", StringComparison.OrdinalIgnoreCase) ||
+          match.Value.EndsWith("twice", StringComparison.OrdinalIgnoreCase)) ||
+        !ClauseOpener.IsMatch(text[(match.Index + match.Length)..]);
 
     private static bool Attached(Match match) =>
         match.Success && !GapBoundary.IsMatch(match.Groups["gap"].Value);
