@@ -213,6 +213,7 @@ public sealed class WorkerDispatchTestsSubscriptionPreflight : WorkerDispatchTes
         workingDirectory,
         DateTimeOffset.Parse("2026-06-13T12:00:00Z"),
         sandboxOptions: sandbox,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: _ => true,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli));
 
@@ -315,6 +316,7 @@ public sealed class WorkerDispatchTestsSubscriptionPreflight : WorkerDispatchTes
         DateTimeOffset.Parse("2026-06-13T12:00:00Z"),
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
 
     Assert.False(preflight.Allowed);
@@ -412,6 +414,7 @@ public sealed class WorkerDispatchTestsSubscriptionPreflight : WorkerDispatchTes
         DateTimeOffset.Parse("2026-06-13T12:00:00Z"),
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent).Dispatches;
 
     Assert.Equal(1, results.Count);
@@ -895,6 +898,7 @@ public sealed class WorkerDispatchTestsSubscriptionPreflight : WorkerDispatchTes
         DateTimeOffset.UtcNow,
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
     var preparedRisk = SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(goal, nextTask);
 
@@ -1458,6 +1462,7 @@ private static TaskVerificationRecord ProviderConnectivityVerification(
         failureAt.AddMinutes(30),
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent).Dispatches;
 
     Assert.False(results.Any(result => result.Task.Id == developer.Id));
@@ -1475,6 +1480,7 @@ private static TaskVerificationRecord ProviderConnectivityVerification(
         failureAt.AddMinutes(30),
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
     Assert.Contains("Subscription preflight failed", ex.Message, StringComparison.Ordinal);
     Assert.Contains("subscription retry deferred until", ex.Message, StringComparison.Ordinal);
@@ -1545,6 +1551,7 @@ private static TaskVerificationRecord ProviderConnectivityVerification(
         failureAt.AddMinutes(10),
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent).Dispatches;
 
     Assert.False(sameProviderItem.CanPrepare);
@@ -1693,6 +1700,7 @@ private static TaskVerificationRecord ProviderConnectivityVerification(
         retryWindowPassed,
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent).Dispatches;
 
     Assert.Equal(2, item.RecoverableSubscriptionLimitFailureCount);
@@ -1712,6 +1720,7 @@ private static TaskVerificationRecord ProviderConnectivityVerification(
         retryWindowPassed,
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent));
     Assert.Contains("Subscription preflight failed", ex.Message, StringComparison.Ordinal);
     Assert.Contains("repeated recoverable subscription limits require operator review", ex.Message, StringComparison.Ordinal);
@@ -1730,6 +1739,7 @@ private static TaskVerificationRecord ProviderConnectivityVerification(
         retryWindowPassed,
         sandboxOptions: DisabledSandbox,
         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+        repositoryFacts: WorkerTargetRepositoryFacts.Unavailable,
         commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent);
 
     Assert.True(reviewedItem.CanPrepare);
