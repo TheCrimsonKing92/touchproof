@@ -13,6 +13,28 @@ public sealed class ReviewFindingRoutingTests
         Assert.Null(route.TargetRole);
     }
 
+    // When a Reviewer rejects a round for an operator-owned blocker with no matching obligation,
+    // the operator-evidence-required route prevents worker retries even with a test-evidence blocker.
+    [Xunit.Fact]
+    public void ResolveUnboundOperatorOwnedBlockerRequiresOperatorEvidenceWithoutWorkerRetry()
+    {
+        var route = ReviewFindingRouting.Resolve([Finding(FindingCategory.OperatorOwned)], "");
+
+        Assert.True(route.EscalateToOperator);
+        Assert.Null(route.TargetRole);
+    }
+
+    [Xunit.Fact]
+    public void ResolveOperatorOwnedBlockerWithTestEvidenceRequiresOperatorEvidence()
+    {
+        var route = ReviewFindingRouting.Resolve(
+            [Finding(FindingCategory.OperatorOwned), Finding(FindingCategory.TestEvidence)],
+            "tester");
+
+        Assert.True(route.EscalateToOperator);
+        Assert.Null(route.TargetRole);
+    }
+
     [Xunit.Fact]
     public void ResolveRoutesTestCoverageToDeveloperAndEvidenceToTester()
     {
