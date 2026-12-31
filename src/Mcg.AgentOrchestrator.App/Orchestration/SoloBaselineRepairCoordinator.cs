@@ -293,7 +293,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (!hasFindings && !SoloBaselineRepairTransitions.HasEscalatedAttribution(_store, goal.Id.Value)) return null;
         var current = observeRevisions(goal);
         if (!hasFindings)
-            return HoldForEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision);
+            return ResolveEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision);
         (retained, current) = RetireSuperseded(goal, retained, current, observeRevisions);
         if (current is { BranchRevision: { } branch, MainRevision: { } main } &&
             goal.LatestAcceptanceFailure?.SoloFailureReceipt is { } receipt &&
@@ -303,7 +303,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 (clock ?? TimeProvider.System).GetUtcNow()) is { Failure: { } reproduced } &&
             AttributedFailureDeveloperRoute.Decide(goal, reproduced, branch, main) is { IsRoute: true } rerunRoute &&
             observeRevisions(goal) == current)
-            return HoldForEscalatedAttribution(goal, prefix, policy, branch, main) ??
+            return ResolveEscalatedAttribution(goal, prefix, policy, branch, main) ??
                 failureHandler().RouteIntroduced(goal, prefix, policy, reproduced, rerunRoute);
 
         var scope = new Lazy<SoloRepairRecheckScope?>(() => current is { BranchRevision: { } candidate, MainRevision: { } main }
@@ -398,13 +398,13 @@ internal sealed class SoloBaselineRepairCoordinator(
             .Concat(currentIntroduced.Where(finding => finding.Reason is not null)).Concat(rechecks).ToArray();
         var introduced = SoloAcceptanceFailureReceiptReader.RestoreIntroduced(currentIntroduced);
         var repair = ReconcileSoloRepairs(goal, prefix, policy, findings, current, eligibility, scope,
-            observeRevisions, recheckPairs, allowFreshGate: introduced is null, pass, out var revisionWaitEscalated);
-        if (revisionWaitEscalated) return repair;
+            observeRevisions, recheckPairs, allowFreshGate: introduced is null, pass, out var attributionHandled);
+        if (attributionHandled) return repair;
 
         introduced = ReadIntroduced(goal, current);
         if (introduced is not null && current is not null && observeRevisions(goal) == current &&
             AttributedFailureDeveloperRoute.Decide(goal, introduced, current.BranchRevision, current.MainRevision) is { IsRoute: true } route)
-            return HoldForEscalatedAttribution(goal, prefix, policy, current.BranchRevision, current.MainRevision) ??
+            return ResolveEscalatedAttribution(goal, prefix, policy, current.BranchRevision, current.MainRevision) ??
                 failureHandler().RouteIntroduced(goal, prefix, policy, introduced, route);
         return repair;
     }
@@ -614,11 +614,11 @@ internal sealed class SoloBaselineRepairCoordinator(
         IReadOnlyList<SoloRepairFinding> findings, GateReadyCandidateRevisionPair? current,
         Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope,
         Func<Goal, GateReadyCandidateRevisionPair?> observeRevisions,
-        IReadOnlySet<SoloRepairAttributionPair> recheckPairs, bool allowFreshGate, Guid? pass, out bool revisionWaitEscalated)
+        IReadOnlySet<SoloRepairAttributionPair> recheckPairs, bool allowFreshGate, Guid? pass, out bool attributionHandled)
     {
         var pending = new Dictionary<string, SoloRepairCheckRequest>(StringComparer.Ordinal);
         var result = ReconcileSoloRepairFindings(goal, prefix, policy, findings, current, eligibility, scope, observeRevisions,
-            recheckPairs, allowFreshGate, pending, pass, out revisionWaitEscalated);
+            recheckPairs, allowFreshGate, pending, pass, out attributionHandled);
         if (checkAttempts is null || pending.Count == 0) return result;
 
         var batches = SoloRepairCheckBatch.Plan(goal.Id.Value, pending.Values.Where(request => request.LinkedBaseline is null),
@@ -637,13 +637,13 @@ internal sealed class SoloBaselineRepairCoordinator(
         IReadOnlyList<SoloRepairFinding> findings, GateReadyCandidateRevisionPair? current,
         Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope,
         Func<Goal, GateReadyCandidateRevisionPair?> observeRevisions, IReadOnlySet<SoloRepairAttributionPair> recheckPairs, bool allowFreshGate,
-        Dictionary<string, SoloRepairCheckRequest> pending, Guid? pass, out bool revisionWaitEscalated)
+        Dictionary<string, SoloRepairCheckRequest> pending, Guid? pass, out bool attributionHandled)
     {
         string? ScopeReason() => scope.IsValueCreated ? scope.Value?.Reason : null;
         ConductorAdvanceResult Hold(string reason, string detail) =>
             SoloRepairHold(goal, prefix, policy, reason, detail, ScopeReason(), revisions: current);
 
-        revisionWaitEscalated = false;
+        attributionHandled = false;
         if (pass is { } tick && (tick != _observedPass || !_observedRevisions.Contains(goal.Id.Value)))
         {
             var missingRevisions = SoloRepairMissingRevisions.None;
@@ -657,13 +657,13 @@ internal sealed class SoloBaselineRepairCoordinator(
             var wait = SoloBaselineRepairTransitions.Apply(_store, observation);
             if (wait.State == SoloRepairRevisionWaitState.RevisionWaitEscalated)
             {
-                revisionWaitEscalated = true;
+                attributionHandled = true;
                 return HoldForEscalatedRevisionWait(goal, prefix, policy, wait.Missing);
             }
         }
 
         if (findings.Count == 0)
-            return HoldForEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision);
+            return ResolveEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision);
         if (current?.BranchRevision is not { } candidate || current.MainRevision is not { } main)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, CurrentRevisionsRequired);
 
@@ -1044,8 +1044,11 @@ internal sealed class SoloBaselineRepairCoordinator(
             return Hold(SoloHoldReasons.RepairOwnerActionRequired, repairOwnerAction);
         if (bindingDisposition is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, bindingDisposition);
-        if (HoldForEscalatedAttribution(goal, prefix, policy, candidate, main, ScopeReason()) is { } attributionHold)
-            return attributionHold;
+        if (ResolveEscalatedAttribution(goal, prefix, policy, candidate, main, ScopeReason(), findings, observeRevisions) is { } attribution)
+        {
+            attributionHandled = true;
+            return attribution;
+        }
         if (unrecordedAttributionDisposition is not null)
         {
             // Only the owning tick can record the disposition and publish its operator escalation.
@@ -1154,15 +1157,28 @@ internal sealed class SoloBaselineRepairCoordinator(
             Receipt: evidence));
     }
 
-    private ConductorAdvanceResult? HoldForEscalatedAttribution(Goal goal, string prefix, ConductorAutonomyPolicy policy,
-        string? candidate, string? main, string? scopeReason = null)
+    private ConductorAdvanceResult? ResolveEscalatedAttribution(Goal goal, string prefix, ConductorAutonomyPolicy policy,
+        string? candidate, string? main, string? scopeReason = null,
+        IReadOnlyList<SoloRepairFinding>? active = null, Func<Goal, GateReadyCandidateRevisionPair?>? observeRevisions = null)
     {
         var findings = SoloBaselineRepairTransitions.ReadEscalatedAttributionFindings(_store, goal.Id.Value, candidate, main);
         if (findings.Count == 0) return null;
 
+        var decision = active is not null && candidate is not null && main is not null
+            ? SoloUnresolvedCandidateRoute.Decide(goal, _store, active, findings, candidate, main)
+            : null;
+        if (decision is { IsRoute: true, Failure: { } failure })
+        {
+            if (observeRevisions?.Invoke(goal) == new GateReadyCandidateRevisionPair(candidate, main))
+                return failureHandler().RouteIntroduced(goal, prefix, policy, failure, decision);
+            decision = AttributedFailureRouteDecision.Decline(SoloHoldReasons.CandidateMismatch);
+        }
+
         var identity = AttributionEscalationIdentity(goal.Id.Value);
         var list = string.Join(Environment.NewLine, findings.Select(finding => $"- [{finding.FindingKey}] {finding.Detail}"));
         var detail = $"{AttributionEscalationHeading}{Environment.NewLine}{list}{Environment.NewLine}";
+        if (decision?.DeclineReason is { } decline)
+            detail += $"Developer route declined: {decline}.{Environment.NewLine}";
         var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)),
             SoloHoldReasons.RepairEvidenceRequired, detail, scopeReason, escalatedAttribution: true, identity: identity);
         PublishSoloRepairEscalation(goal, hold.State, hold.Reason, identity,
@@ -1606,7 +1622,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             return HoldForEscalatedRevisionWait(goal, prefix, policy, escalatedMissing);
 
         if (!HasObligations(goal, current) && _store.ReadFindings(goal.Id.Value, introduced: true).Count == 0) return null;
-        if (HoldForEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision) is { } attributionHold)
+        if (ResolveEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision) is { } attributionHold)
             return attributionHold;
         var (findings, scopeReason) = ReadFindingsWithScopeReason(goal, current?.BranchRevision, current?.MainRevision);
         return _store.IsEvidenceCurrent(goal.Id.Value, findings, current?.BranchRevision, current?.MainRevision)
@@ -1625,7 +1641,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (!acceptance.Passed || acceptance.RequiredUnmetCriteria.Count > 0) return null;
         if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is { } escalatedMissing)
             return HoldForEscalatedRevisionWait(goal, prefix, policy, escalatedMissing);
-        if (HoldForEscalatedAttribution(goal, prefix, policy, acceptance.BranchHeadSha, acceptance.MainHeadSha) is { } attributionHold)
+        if (ResolveEscalatedAttribution(goal, prefix, policy, acceptance.BranchHeadSha, acceptance.MainHeadSha) is { } attributionHold)
             return attributionHold;
 
         var (findings, scopeReason) = ReadFindingsWithScopeReason(goal, acceptance.BranchHeadSha, acceptance.MainHeadSha);

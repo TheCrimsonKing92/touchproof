@@ -90,6 +90,7 @@ internal static class FindingEvidenceRequestNormalization
         var crosswalk = CrosswalkFocusedEvidence.Applies(engineSettings);
         var nextest = RustNextestFocusedEvidence.Applies(engineSettings);
         var selections = new List<FindingEvidenceSelection>();
+        var unsupportedProjects = new List<string>();
         foreach (var selection in request.Selections)
         {
             if (selection is null)
@@ -119,11 +120,8 @@ internal static class FindingEvidenceRequestNormalization
                     engineSettings,
                     out var resolvedProject))
             {
-                refusalReason = FindingEvidenceNotHonouredReason.UnsupportedProject;
-                refusalDetail =
-                    $"Focused evidence does not support test project '{project}'. Accepted forms: " +
-                    $"{GoalAcceptanceVerifier.FocusedEvidenceSupportedProjectForms(engineSettings)}.";
-                return false;
+                unsupportedProjects.Add(project);
+                continue;
             }
 
             var canonicalProject = GoalAcceptanceVerifier.ProjectLabel(resolvedProject);
@@ -147,6 +145,21 @@ internal static class FindingEvidenceRequestNormalization
                         filterPrefix + siblingClass));
                 }
             }
+        }
+
+        refusalDetail = string.Empty;
+        if (unsupportedProjects.Count > 0)
+        {
+            refusalReason = FindingEvidenceNotHonouredReason.UnsupportedProject;
+            var forms = GoalAcceptanceVerifier.FocusedEvidenceSupportedProjectForms(engineSettings);
+            if (selections.Count == 0)
+            {
+                refusalDetail = $"Focused evidence does not support test project '{unsupportedProjects[0]}'. Accepted forms: {forms}.";
+                return false;
+            }
+
+            var omitted = string.Join("', '", unsupportedProjects.Distinct(StringComparer.Ordinal));
+            refusalDetail = $"Skipped unsupported test projects: '{omitted}'. Accepted forms: {forms}.";
         }
 
         var distinct = selections

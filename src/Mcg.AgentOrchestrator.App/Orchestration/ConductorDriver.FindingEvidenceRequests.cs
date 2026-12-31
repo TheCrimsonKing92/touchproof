@@ -124,6 +124,9 @@ internal sealed partial class ConductorDriver
 
             var identity = BuildFindingEvidenceIdentity(typedRequest);
             var requestCandidateSha = repositoryTarget?.CandidateHead ?? telemetryCandidateSha;
+            if (!string.IsNullOrEmpty(refusalDetail))
+                _recordFindingEvidenceRequest(goal.Id, requestingTask.Id,
+                    $"finding_id={finding.StableId} candidate_sha={requestCandidateSha} {refusalDetail}");
             var requestSettings = repositoryTarget?.EngineSettings ?? findingEvidenceEngineSettings;
             var requestBasis = repositoryTarget is null ? executionBasisIdentity
                 : FindingRoundBatchCoordinator.ExecutionContext.TargetBasis(repositoryTarget);
@@ -524,10 +527,7 @@ internal sealed partial class ConductorDriver
             _recordFindingEvidenceRequestDispositions(goal.Id, requestingTask.Id, requestDispositions);
             foreach (var finding in runnable.Findings)
             {
-                _recordFindingEvidenceOutcome(
-                    goal.Id,
-                    requestingTask.Id,
-                    finding.StableId,
+                _recordFindingEvidenceOutcome(goal.Id, requestingTask.Id, finding.StableId,
                     new FindingEvidenceOutcome(
                         Honoured: false,
                         ReceiptId: receiptId,
