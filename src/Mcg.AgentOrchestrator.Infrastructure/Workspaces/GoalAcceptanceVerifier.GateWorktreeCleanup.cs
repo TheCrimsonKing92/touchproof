@@ -4,13 +4,13 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed partial class GoalAcceptanceVerifier
 {
-    private sealed record GateUntrackedSnapshot(
+    internal sealed record GateUntrackedSnapshot(
         string Root,
         HashSet<string> Paths,
         HashSet<string> IgnoredDirectories,
         HashSet<string> ExistingRootDirectories);
 
-    private GateUntrackedSnapshot? CaptureGateWorktreeUntrackedSnapshot(string worktreePath, GoalId? goalId)
+    internal GateUntrackedSnapshot? CaptureGateWorktreeUntrackedSnapshot(string worktreePath, GoalId? goalId)
     {
         string? root = null;
         try
@@ -31,15 +31,15 @@ public sealed partial class GoalAcceptanceVerifier
                 EmitGateWorktreeCleanupLine($"GATE_WORKTREE_UNTRACKED_SKIPPED goal={goalId?.Value ?? "unknown"} reason=baseline-inspection-failed");
                 return null;
             }
-            var tracked = GitCli.Run(root, "ls-files", "-z", "--cached");
+            var tracked = GateWorktreeTrackedPaths.ReadWithFallback(root);
             var ignored = GitCli.Run(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
-            if (!GateWorktreeStatusReader.InspectionSucceeded(tracked) || !GateWorktreeStatusReader.InspectionSucceeded(ignored))
+            if (tracked is null || !GateWorktreeStatusReader.InspectionSucceeded(ignored))
             {
                 EmitGateWorktreeCleanupLine($"GATE_WORKTREE_UNTRACKED_SKIPPED goal={goalId?.Value ?? "unknown"} reason=baseline-inspection-failed");
                 return null;
             }
 
-            paths.UnionWith(tracked.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries));
+            paths.UnionWith(tracked);
             var ignoredPaths = ignored.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
             paths.UnionWith(ignoredPaths);
             return new GateUntrackedSnapshot(

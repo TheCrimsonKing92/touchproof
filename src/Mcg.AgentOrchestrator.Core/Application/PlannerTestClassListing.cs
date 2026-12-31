@@ -17,7 +17,8 @@ internal static class PlannerTestClassListing
     internal static IReadOnlyList<string>? Snapshot(IEnumerable<string> selectors,
         Goal goal, TaskSpec task, Func<Goal, TaskSpec, IReadOnlyList<string>?>? source)
     {
-        if (!selectors.Any(PlannerCommandSelectorValidation.IsClassSelector)) return null;
+        if (!selectors.Any(selector => PlannerCommandSelectorValidation.IsClassSelector(selector) ||
+                PlannerQualifiedClassSelectorRefusal.IsQualifiedSelector(selector))) return null;
         try
         {
             var listing = (source ?? Volatile.Read(ref defaultSource))?.Invoke(goal, task);

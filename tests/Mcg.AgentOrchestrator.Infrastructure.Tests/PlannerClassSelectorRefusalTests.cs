@@ -194,6 +194,130 @@ public sealed class PlannerClassSelectorRefusalTests
         Assert.Equal(GateObligationSelectorPreAdmissionClassifier.IsClassOnly(selector),
             PlannerTestClassListing.IsBareIdentifier(selector));
 
+    [Theory]
+    [InlineData("Mcg.Fixture.GlobalTests", "GlobalTests")]
+    [InlineData("Mcg.Fixture.GlobalTests.Method", "GlobalTests.Method")]
+    public void QualifiedSelectorForGlobalClass_RefusesWithExactFullName(string selector, string correction)
+    {
+        using var fixture = new Fixture();
+        var root = Directory.GetParent(fixture.ManifestPath)!.Parent!.FullName;
+        File.WriteAllText(Path.Combine(root, "tests", "GlobalTests.cs"),
+            "public class GlobalTests { [Xunit.Fact] public void Method() { } }");
+        var listing = DotnetTestClassListing.Read(fixture.Goal, fixture.Planner)!;
+        Assert.Contains("GlobalTests", listing);
+        Assert.Contains($"Fixture.{Present}", listing);
+
+        fixture.Record(Directive([selector]));
+
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
+        var diagnostic = fixture.Planner.LastVerification!.OrchestratorFailureReason!;
+        Assert.Contains($"'{selector}' (use {correction})", diagnostic);
+        Assert.DoesNotContain("match no declared test class", diagnostic);
+    }
+
+    [Theory]
+    [InlineData("GlobalTests")]
+    [InlineData("GlobalTests.Method")]
+    [InlineData("Fixture.Tests.Present")]
+    [InlineData("Fixture.Tests.Present.Runs")]
+    public void ExactQualifiedSelector_RecordsOriginalObligation(string selector)
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.SetTestClassListingSource((_, _) => ["GlobalTests", "Fixture.Tests.Present"]);
+
+        fixture.Record(Directive([selector]));
+
+        AssertRecorded(fixture, selector);
+    }
+
+    [Theory]
+    [InlineData("Tests.Present")]
+    [InlineData("Tests.Present.Runs")]
+    [InlineData("fixture.Tests.Present")]
+    public void DotBoundarySuffixSelector_RefusesWithListedFullName(string selector)
+    {
+        using var fixture = new Fixture("Create tests.Present later.");
+        fixture.Kernel.SetTestClassListingSource((_, _) => ["Fixture.Tests.Present"]);
+
+        fixture.Record(Directive([selector]));
+
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
+        var correction = selector.EndsWith(".Runs", StringComparison.Ordinal) ? "Fixture.Tests.Present.Runs" : "Fixture.Tests.Present";
+        Assert.Contains($"'{selector}' (use {correction})", fixture.Planner.LastVerification!.OrchestratorFailureReason!);
+    }
+
+    [Theory]
+    [InlineData("Mcg.Fixture.GlobalTests.Method", null, 1)]
+    [InlineData("Unknown.Missing.Runs", null, 1)]
+    [InlineData("Unknown.globaltests", null, 1)]
+    [InlineData("Wrong..GlobalTests", null, 0)]
+    [InlineData("Wrong.GlobalTests", "sibling", 0)]
+    public void ExemptQualifiedSelector_RecordsOriginalObligation(string selector, string? repository, int expectedCalls)
+    {
+        using var fixture = new Fixture("Create Mcg.Fixture.GlobalTests.Method.");
+        int calls = 0;
+        fixture.Kernel.SetTestClassListingSource((_, _) =>
+        {
+            calls++;
+            return ["GlobalTests"];
+        });
+
+        fixture.Record(Directive([selector], repository: repository));
+
+        Assert.Equal(expectedCalls, calls);
+        AssertRecorded(fixture, selector);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("empty")]
+    [InlineData("throws")]
+    public void QualifiedSelectorUnavailableListing_RecordsOriginalObligation(string state)
+    {
+        using var fixture = new Fixture();
+        int calls = 0;
+        fixture.Kernel.SetTestClassListingSource((_, _) =>
+        {
+            calls++;
+            return state switch
+            {
+                "missing" => null,
+                "empty" => [],
+                _ => throw new IOException("Listing unavailable")
+            };
+        });
+
+        fixture.Record(Directive(["Wrong.GlobalTests.Method"]));
+
+        Assert.Equal(1, calls);
+        AssertRecorded(fixture, "Wrong.GlobalTests.Method");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefusedQualifiedSelector_RejectsRoundBeforePublishing(bool legacy)
+    {
+        using var fixture = new Fixture();
+        int calls = 0;
+        fixture.Kernel.SetTestClassListingSource((_, _) =>
+        {
+            calls++;
+            return ["GlobalTests", "Other.GlobalTests", "Fixture.Method"];
+        });
+
+        fixture.Record(Directive(["Fixture.Method", "Wrong.GlobalTests.Method"]), legacy);
+
+        Assert.Equal(1, calls);
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
+        var verification = fixture.Planner.LastVerification!;
+        Assert.Equal("planner-output-contract-rejected", verification.CompletionVerdictRule);
+        Assert.Contains("'Wrong.GlobalTests.Method' (use Fixture.Method or GlobalTests.Method or Other.GlobalTests.Method)",
+            verification.OrchestratorFailureReason!);
+        Assert.Empty(fixture.Goal.GateTestObligations);
+        Assert.Empty(fixture.Kernel.ExportSnapshot().HumanInputRequests);
+    }
+
     private static void AssertRecorded(Fixture fixture, string selector)
     {
         Assert.Equal([selector], Assert.Single(fixture.Goal.GateTestObligations).Selectors);

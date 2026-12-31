@@ -1,10 +1,9 @@
-using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
+using IndexEntry = Mcg.AgentOrchestrator.Infrastructure.GitIndexFileReader.IndexEntry;
 using System.Text;
 using ConfigSetting = Mcg.AgentOrchestrator.Infrastructure.GitScanConfigRelevance.Setting;
 
@@ -279,7 +278,6 @@ internal static partial class WorktreeChangeSetScanner
         private HashSet<string>? statusIndexDirectories;
         private readonly List<StatusEntry>? statusTracked = reportStatus ? [] : null;
         private readonly List<string>? statusUntracked = reportStatus ? [] : null;
-        private string? cacheTreeRoot;
         private bool fileMode = true;
         private bool? symlinks = OperatingSystem.IsWindows() ? null : true;
         private bool ignoreCase;
@@ -375,14 +373,15 @@ internal static partial class WorktreeChangeSetScanner
                 stream.ReadExactly(bytes);
                 if (stream.ReadByte() != -1) return Decline("index grew during read");
             }
-            if (!ReadIndex(bytes, out var index)) return false;
+            var problem = GitIndexFileReader.ReadIndex(bytes, out var index, out var cacheTreeRoot);
+            if (problem is not null) return Decline(problem);
             var head = resolveHeadTree(root, environment);
             if (head is null || head.Length != 40 || !head.All(Uri.IsHexDigit))
                 return Decline("HEAD tree identity or object format");
             head = head.ToLowerInvariant();
             // A valid root cache-tree for this index identifies the same entries as HEAD.
             // In reporting mode this can satisfy a process-free caller on a cold tree cache.
-            var headFromIndex = cacheTreeRoot == head;
+            var headFromIndex = (ignoredFilePredicate is not null || reportStatus) && cacheTreeRoot == head;
             if (combined && !headFromIndex) PlanningProblem = "unsupported HEAD listing";
             var headEntries = headFromIndex
                 ? index.ToDictionary(pair => pair.Key,
@@ -447,7 +446,7 @@ internal static partial class WorktreeChangeSetScanner
                     if (worktreeChange == 'M') touched[path] = mode;
                     continue;
                 }
-                if (entry.StatMatches(current, indexState)) continue;
+                if (StatMatches(entry, current, indexState)) continue;
                 if (!TryHashTrackedBlob(path, fullPath, entry, mode, current.Length, out var id))
                     return Decline("tracked blob hash or carriage return");
                 if (id != entry.Id) touched[path] = mode;
@@ -533,7 +532,7 @@ internal static partial class WorktreeChangeSetScanner
                     if (current.Kind != FileKind.Regular) return DeclineStatus("tracked path changed file kind");
                     var mode = fileMode ? (current.Executable ? "100755" : "100644") : index.Mode;
                     if (mode != index.Mode) y = 'M';
-                    else if (!index.StatMatches(current, indexState))
+                    else if (!StatMatches(index, current, indexState))
                     {
                         if (!TryHashTrackedBlob(path, fullPath, index, mode, current.Length, out var id))
                             return DeclineStatus("tracked blob hash or carriage return");
@@ -652,108 +651,6 @@ internal static partial class WorktreeChangeSetScanner
             }
             return true;
         }
-
-        private bool ReadIndex(byte[] bytes, out Dictionary<string, IndexEntry> index)
-        {
-            index = new(StringComparer.Ordinal);
-            var end = bytes.Length - 20;
-            if (!bytes.AsSpan(0, 4).SequenceEqual("DIRC"u8)) return Decline("index signature");
-            var version = ReadUInt(bytes, 4);
-            if (version is not (2 or 3)) return Decline("index version");
-            if (!SHA1.HashData(bytes.AsSpan(0, end)).AsSpan().SequenceEqual(bytes.AsSpan(end)))
-                return Decline("index checksum");
-            var count = ReadUInt(bytes, 8);
-            var offset = 12;
-            ReadOnlySpan<byte> previous = default;
-            for (uint i = 0; i < count; i++)
-            {
-                const int headerLength = 62;
-                var start = offset;
-                if (end - start < headerLength) return Decline("truncated index entry");
-                var flags = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(start + 60));
-                if ((flags & 0x8000) != 0) return Decline("assume-valid index entry");
-                if ((flags & 0x3000) != 0) return Decline("nonzero index stage");
-                if ((flags & 0x4000) != 0) return Decline("extended index entry flags");
-                var mode = ReadUInt(bytes, start + 24) switch
-                {
-                    0x81a4 => "100644",
-                    0x81ed => "100755",
-                    0xa000 => "120000",
-                    0xe000 => "160000",
-                    _ => null,
-                };
-                if (mode is null) return Decline("unsupported index mode");
-                var nameLength = flags & 0xfff;
-                var nameStart = start + headerLength;
-                offset = start + ((headerLength + nameLength + 8) & ~7);
-                if (nameLength is 0 or 0xfff || offset > end ||
-                    bytes.AsSpan(nameStart + nameLength, offset - nameStart - nameLength).ContainsAnyExcept((byte)0))
-                    return Decline("index name length or padding");
-                var name = bytes.AsSpan(nameStart, nameLength);
-                if (previous.SequenceCompareTo(name) >= 0) return Decline("unsorted or duplicate index entry");
-                previous = name;
-                var path = Utf8.GetString(name);
-                var ctime = ReadTime(bytes, start);
-                var mtime = ReadTime(bytes, start + 8);
-                if (ctime.Nanoseconds >= 1_000_000_000 || mtime.Nanoseconds >= 1_000_000_000)
-                    return Decline("invalid index timestamp");
-                var id = Convert.ToHexStringLower(bytes.AsSpan(start + 40, 20));
-                index.Add(path, new(mode, id, ctime, mtime,
-                    ReadUInt(bytes, start + 16), ReadUInt(bytes, start + 20), ReadUInt(bytes, start + 28),
-                    ReadUInt(bytes, start + 32), ReadUInt(bytes, start + 36)));
-            }
-            if (version != 2) return Decline("index version without extended flags");
-            if (offset < end)
-            {
-                if (end - offset < 8) return Decline("truncated index extension");
-                if (!bytes.AsSpan(offset, 4).SequenceEqual("TREE"u8))
-                    return Decline("unmodeled index extension");
-                var size = ReadUInt(bytes, offset + 4);
-                if (size > end - offset - 8) return Decline("index extension length");
-                if (!ReadCacheTree(bytes.AsSpan(offset + 8, (int)size), index.Count)) return false;
-                if (offset + 8 + size != end) return Decline("additional index extension");
-            }
-            return true;
-        }
-
-        private bool ReadCacheTree(ReadOnlySpan<byte> bytes, int indexEntryCount)
-        {
-            var pending = new Stack<int>();
-            pending.Push(1);
-            var rootNode = true;
-            while (pending.TryPop(out var remaining))
-            {
-                if (remaining == 0) continue;
-                var nameEnd = bytes.IndexOf((byte)0);
-                if (nameEnd < 0 || (nameEnd == 0) != rootNode || bytes[..nameEnd].Contains((byte)'/'))
-                    return Decline("cache tree path");
-                bytes = bytes[(nameEnd + 1)..];
-                var headerEnd = bytes.IndexOf((byte)'\n');
-                if (headerEnd < 0) return Decline("cache tree header");
-                var header = bytes[..headerEnd];
-                var separator = header.IndexOf((byte)' ');
-                if (separator < 1 ||
-                    !System.Buffers.Text.Utf8Parser.TryParse(header[..separator], out int entries, out var entryDigits) ||
-                    entryDigits != separator || entries < -1 ||
-                    !System.Buffers.Text.Utf8Parser.TryParse(header[(separator + 1)..], out int children, out var childDigits) ||
-                    childDigits != header.Length - separator - 1 || children < 0)
-                    return Decline("cache tree counts");
-                var headerSize = headerEnd + 1 + (entries >= 0 ? 20 : 0);
-                if (headerSize > bytes.Length) return Decline("cache tree object id");
-                if ((ignoredFilePredicate is not null || reportStatus) && rootNode && entries == indexEntryCount)
-                    cacheTreeRoot = Convert.ToHexStringLower(bytes.Slice(headerEnd + 1, 20));
-                bytes = bytes[headerSize..];
-                pending.Push(remaining - 1);
-                pending.Push(children);
-                rootNode = false;
-            }
-            return bytes.IsEmpty || Decline("trailing cache tree data");
-        }
-
-        private static uint ReadUInt(byte[] bytes, int offset) => BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(offset));
-
-        private static Timestamp ReadTime(byte[] bytes, int offset) =>
-            new(ReadUInt(bytes, offset), ReadUInt(bytes, offset + 4));
 
         private bool RegisterTracked(string path, string mode)
         {
@@ -998,20 +895,16 @@ internal static partial class WorktreeChangeSetScanner
     private sealed record IgnoreRule(string Prefix, bool DirectoryOnly, bool FullPath,
         WorktreeIgnorePatternMatcher Pattern, bool Negated);
 
-    private sealed record IndexEntry(string Mode, string Id, Timestamp Creation, Timestamp Write,
-        uint Device, uint Inode, uint Uid, uint Gid, uint Size)
-    {
-        internal bool StatMatches(FileState file, FileState index) =>
-            // Require an older whole second even if this Git build stores nanoseconds.
-            // A zero-size (possibly smudged) index entry is never trusted.
-            Size != 0 && file.Length == Size && file.Write.Seconds < index.Write.Seconds &&
-            file.Creation == Creation && file.Write == Write && file.Device == Device &&
-            file.Inode == Inode && file.Uid == Uid && file.Gid == Gid;
-    }
+    private static bool StatMatches(IndexEntry entry, FileState file, FileState index) =>
+        // Require an older whole second even if this Git build stores nanoseconds.
+        // A zero-size (possibly smudged) index entry is never trusted.
+        entry.Size != 0 && file.Length == entry.Size && file.Write.Seconds < index.Write.Seconds &&
+        file.Creation == entry.Creation && file.Write == entry.Write && file.Device == entry.Device &&
+        file.Inode == entry.Inode && file.Uid == entry.Uid && file.Gid == entry.Gid;
 
     private enum FileKind { Missing, Regular, Directory, Link, Unsupported }
 
-    private readonly record struct Timestamp(long Seconds, uint Nanoseconds)
+    internal readonly record struct Timestamp(long Seconds, uint Nanoseconds)
     {
         internal static Timestamp FromUtc(DateTime value)
         {
