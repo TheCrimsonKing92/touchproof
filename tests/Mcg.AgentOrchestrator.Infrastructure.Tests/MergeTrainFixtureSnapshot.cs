@@ -14,12 +14,16 @@ public sealed class MergeTrainFixtureSnapshot<TTestClass> : IDisposable
             preparedRepositories++;
         });
 
-    internal string OpenSeed(string recipe, Func<string> createRepository, Action<string>? prepare = null) =>
-        template.Copy(recipe, 0, (repo, _) =>
+    internal CohortCandidateTemplate.PreparedRepository Open(string recipe, int candidateCount,
+        Action<string, GoalId[]> prepare, Func<string> createRepository) =>
+        template.Copy(recipe, candidateCount, (repo, ids) =>
         {
-            prepare?.Invoke(repo);
+            prepare(repo, ids);
             preparedRepositories++;
-        }, createRepository).Repo;
+        }, createRepository);
+
+    internal string OpenSeed(string recipe, Func<string> createRepository, Action<string>? prepare = null) =>
+        Open(recipe, 0, (repo, _) => prepare?.Invoke(repo), createRepository).Repo;
 
     private static bool IsCheckoutFile(string relativePath) =>
         // Only checkout files have timestamps recorded in a Git index.

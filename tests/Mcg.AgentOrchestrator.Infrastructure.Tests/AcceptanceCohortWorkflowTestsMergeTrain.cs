@@ -303,24 +303,19 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(
     [InlineData(true)]
     public void ExactTestedMergeTrainCommit_OperatorOwnedObligationHoldsWholeTrainBeforeMutation(bool missingObligations)
     {
-        var repo = snapshot.OpenSeed("full-manifest", CreateAcceptanceCohortRepository, preparedRepo => AddAcceptanceManifest(preparedRepo));
+        var copy = OpenHeldTrain();
+        var repo = copy.Repo;
         try
         {
             var kernel = new AgentOrchestratorKernel();
             var goals = new[]
             {
-                CreateCompletedGoal(kernel, "First held train member", repo),
-                CreateCompletedGoal(kernel, "Second held train member", repo),
-                CreateCompletedGoal(kernel, "Third held train member", repo)
+                copy.CreateCompletedGoal(kernel, 0, "First held train member"),
+                copy.CreateCompletedGoal(kernel, 1, "Second held train member"),
+                copy.CreateCompletedGoal(kernel, 2, "Third held train member")
             };
             var main = RunGitOutput(repo, "rev-parse", "main").Trim();
-            var candidates = new[]
-            {
-                CreateCandidate(repo, goals[0].Id.Value, "src/HeldTrainFirst.cs", "first"),
-                CreateCandidate(repo, goals[1].Id.Value, "tests/HeldTrainSecond.cs", "second"),
-                CreateCandidate(repo, goals[2].Id.Value, "docs/held-train-third.md", "third")
-            };
-            foreach (var (goal, candidate) in goals.Zip(candidates))
+            foreach (var (goal, revision) in goals.Zip(copy.Revisions))
             {
                 if (missingObligations && goal == goals[0])
                     continue;
@@ -332,20 +327,20 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(
                     []));
                 kernel.MapCriterionEvidenceOwner(
                     goal.Id, 0, 1, CriterionEvidenceOwner.Acceptance, "test",
-                    CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: candidate.Revision);
+                    CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: revision);
                 if (goal == goals[0])
                 {
                     kernel.MapCriterionEvidenceOwner(
                         goal.Id, 1, 1, CriterionEvidenceOwner.Operator, "test",
-                        "operator:native-observation", expectedCandidateSha: candidate.Revision);
+                        "operator:native-observation", expectedCandidateSha: revision);
                 }
             }
 
             var bindings = new[]
             {
-                TrainBind(candidates[0].GoalId, candidates[0].Revision, "src/HeldTrainFirst.cs", "resource:first"),
-                TrainBind(candidates[1].GoalId, candidates[1].Revision, "tests/HeldTrainSecond.cs", "resource:second"),
-                TrainBind(candidates[2].GoalId, candidates[2].Revision, "docs/held-train-third.md", "resource:third")
+                TrainBind(goals[0].Id, copy.Revisions[0], "src/HeldTrainFirst.cs", "resource:first"),
+                TrainBind(goals[1].Id, copy.Revisions[1], "tests/HeldTrainSecond.cs", "resource:second"),
+                TrainBind(goals[2].Id, copy.Revisions[2], "docs/held-train-third.md", "resource:third")
             };
             var workspace = OrchestratorWorkspace.ForDirectory(repo);
             var databasePath = Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db");
@@ -532,30 +527,17 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(
     [Fact]
     public void ProductionMergeTrain_InconclusiveRedFallsBackWithoutLanding()
     {
-        var repo = OpenReducedRepositoryWithManifest();
+        var copy = OpenReducedThreeCandidateTrain();
+        var repo = copy.Repo;
         var cleanupContext = CreateIsolatedCleanupContext(repo);
         try
         {
             var kernel = new AgentOrchestratorKernel();
-            var firstGoal = CreateCompletedGoal(kernel, "First RED train member", repo);
-            var secondGoal = CreateCompletedGoal(kernel, "Second RED train member", repo);
-            var thirdGoal = CreateCompletedGoal(kernel, "Newest RED train member", repo);
+            var firstGoal = copy.CreateCompletedGoal(kernel, 0, "First RED train member");
+            var secondGoal = copy.CreateCompletedGoal(kernel, 1, "Second RED train member");
+            var thirdGoal = copy.CreateCompletedGoal(kernel, 2, "Newest RED train member");
             RecordTrainAcceptanceOwnership(kernel, firstGoal, secondGoal, thirdGoal);
-            _ = CreateWorktreeCandidate(
-                repo,
-                firstGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Core.Tests/RedTrainFirst.cs",
-                "first");
-            _ = CreateWorktreeCandidate(
-                repo,
-                secondGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/RedTrainSecond.cs",
-                "second");
-            _ = CreateWorktreeCandidate(
-                repo,
-                thirdGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Dashboard.Tests/RedTrainNewest.cs",
-                "newest");
+
             var verifier = new SequenceAcceptanceVerifier(
             [
                 FailedVerification(repo, "train-three-red.trx", "three-member train"),
@@ -622,6 +604,25 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(
         }
     }
 
+    private CohortCandidateTemplate.PreparedRepository OpenHeldTrain() =>
+        snapshot.Open("full-manifest-held-train", 3, (repo, ids) =>
+        {
+            AddAcceptanceManifest(repo);
+            CreateCandidate(repo, ids[0].Value, "src/HeldTrainFirst.cs", "first");
+            CreateCandidate(repo, ids[1].Value, "tests/HeldTrainSecond.cs", "second");
+            CreateCandidate(repo, ids[2].Value, "docs/held-train-third.md", "third");
+        }, CreateAcceptanceCohortRepository);
+
+    // The fallback cases need three independent projects. Only the RED case checks filenames.
+    private CohortCandidateTemplate.PreparedRepository OpenReducedThreeCandidateTrain() =>
+        snapshot.Open("reduced-red-train", 3, (repo, ids) =>
+        {
+            AddAcceptanceManifest(repo);
+            CreateWorktreeCandidate(repo, ids[0], "tests/Mcg.AgentOrchestrator.Core.Tests/RedTrainFirst.cs", "first");
+            CreateWorktreeCandidate(repo, ids[1], "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/RedTrainSecond.cs", "second");
+            CreateWorktreeCandidate(repo, ids[2], "tests/Mcg.AgentOrchestrator.Dashboard.Tests/RedTrainNewest.cs", "newest");
+        });
+
     private CohortCandidateTemplate.PreparedRepository OpenThreeMemberTrain() =>
         snapshot.Open("exact-train", 3, (repo, ids) =>
         {
@@ -654,28 +655,15 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(
     [Fact]
     public void ProductionMergeTrain_StaleMaterializationReturnsTypedFallback()
     {
-        var repo = OpenReducedRepositoryWithManifest();
+        var copy = OpenReducedThreeCandidateTrain();
+        var repo = copy.Repo;
         try
         {
             var kernel = new AgentOrchestratorKernel();
-            var firstGoal = CreateCompletedGoal(kernel, "First stale train member", repo);
-            var secondGoal = CreateCompletedGoal(kernel, "Second stale train member", repo);
-            var thirdGoal = CreateCompletedGoal(kernel, "Third stale train member", repo);
-            _ = CreateWorktreeCandidate(
-                repo,
-                firstGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Core.Tests/StaleTrainFirst.cs",
-                "first");
-            _ = CreateWorktreeCandidate(
-                repo,
-                secondGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StaleTrainSecond.cs",
-                "second");
-            _ = CreateWorktreeCandidate(
-                repo,
-                thirdGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Dashboard.Tests/StaleTrainThird.cs",
-                "third");
+            var firstGoal = copy.CreateCompletedGoal(kernel, 0, "First stale train member");
+            var secondGoal = copy.CreateCompletedGoal(kernel, 1, "Second stale train member");
+            var thirdGoal = copy.CreateCompletedGoal(kernel, 2, "Third stale train member");
+
             var verifier = new FakeAcceptanceVerifier(
                 result: null,
                 exception: new InvalidOperationException("A stale train must not invoke the gate."));
@@ -710,28 +698,15 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(
     [Fact]
     public void ProductionMergeTrain_ManifestFailureReturnsTypedFallback()
     {
-        var repo = OpenReducedRepositoryWithManifest();
+        var copy = OpenReducedThreeCandidateTrain();
+        var repo = copy.Repo;
         try
         {
             var kernel = new AgentOrchestratorKernel();
-            var firstGoal = CreateCompletedGoal(kernel, "First manifest-failure train member", repo);
-            var secondGoal = CreateCompletedGoal(kernel, "Second manifest-failure train member", repo);
-            var thirdGoal = CreateCompletedGoal(kernel, "Third manifest-failure train member", repo);
-            _ = CreateWorktreeCandidate(
-                repo,
-                firstGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Core.Tests/ManifestTrainFirst.cs",
-                "first");
-            _ = CreateWorktreeCandidate(
-                repo,
-                secondGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ManifestTrainSecond.cs",
-                "second");
-            _ = CreateWorktreeCandidate(
-                repo,
-                thirdGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Dashboard.Tests/ManifestTrainThird.cs",
-                "third");
+            var firstGoal = copy.CreateCompletedGoal(kernel, 0, "First manifest-failure train member");
+            var secondGoal = copy.CreateCompletedGoal(kernel, 1, "Second manifest-failure train member");
+            var thirdGoal = copy.CreateCompletedGoal(kernel, 2, "Third manifest-failure train member");
+
             var verifier = new ManifestThrowingAcceptanceVerifier(
                 new InvalidOperationException("acceptance manifest changed during train materialization"));
             var workspace = OrchestratorWorkspace.ForDirectory(repo);
