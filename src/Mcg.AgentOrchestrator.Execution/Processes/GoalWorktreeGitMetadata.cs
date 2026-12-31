@@ -8,7 +8,10 @@ public sealed record GoalWorktreeGitMetadataAccess(
     bool WorkerCanWriteIndexLock,
     string WorkerWriteDisposition,
     string CommitContract,
-    string? Error);
+    string? Error)
+{
+    internal bool IndexPathResolved { get; init; } = true;
+}
 
 public static class GoalWorktreeGitMetadata
 {
@@ -22,7 +25,8 @@ public static class GoalWorktreeGitMetadata
         var currentCanWrite = false;
         string? error = null;
 
-        if (string.IsNullOrWhiteSpace(indexLockPath))
+        var indexPathResolved = !string.IsNullOrWhiteSpace(indexLockPath);
+        if (!indexPathResolved)
         {
             indexLockPath = Path.Combine(fullWorktreePath, ".git", "index.lock");
             error = "git rev-parse --git-path index.lock failed";
@@ -47,7 +51,7 @@ public static class GoalWorktreeGitMetadata
             workerCanWrite,
             disposition,
             "workers edit worktree files; orchestrator commits verified dirty edits on behalf",
-            error);
+            error) { IndexPathResolved = indexPathResolved };
     }
 
     private static string ResolveGitPath(string workingDirectory, string path)

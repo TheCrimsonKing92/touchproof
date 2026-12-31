@@ -7,7 +7,8 @@ public static partial class WorkerProfileDispatcher
     private static (string Directory, string? Pointer) WriteDispatchContextArtifacts(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task,
         string workingDirectory, IReadOnlyList<string>? preflightFindings, string? providerName, string? modelName,
         CitedPriorEvidenceResolver? resolver, DateTimeOffset dispatchedAt, string? orchestratorSkillDirectory, WorkerTargetHome? targetHome = null,
-        string? backlogStorePath = null, ReviewerChangedFileScope? reviewerScope = null)
+        string? backlogStorePath = null, ReviewerChangedFileScope? reviewerScope = null,
+        WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         var prerequisiteAnswers = kernel.HumanInputRequests
             .Where(request => request.GoalId == goal.Id && request.Kind == HumanWaitKind.PlannerPrerequisiteEvidence
@@ -32,7 +33,8 @@ public static partial class WorkerProfileDispatcher
             resolver?.Resolve(goal, task), providerName, modelName,
             orchestratorStoreRoot: resolver?.OrchestratorDirectory,
             answeredEvidenceTexts: prerequisiteAnswers.Concat(clarificationAnswers).ToArray(), clock: new DispatchContextClock(dispatchedAt),
-            linkedBacklogRecord: linkedBacklog?.Record, reviewerScope: reviewerScope, reviewerScopePrepared: true);
+            linkedBacklogRecord: linkedBacklog?.Record, reviewerScope: reviewerScope, reviewerScopePrepared: true,
+            repositoryFacts: repositoryFacts);
         try
         {
             var path = Path.Combine(contextDirectory, LinkedBacklogRecordEvidence.FileName);

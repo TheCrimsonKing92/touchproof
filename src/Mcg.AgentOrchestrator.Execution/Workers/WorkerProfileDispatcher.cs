@@ -248,7 +248,7 @@ public static partial class WorkerProfileDispatcher
         var generatedHandoff = WorkerCommandTemplate.WriteHandoffFile(goal.Tasks, task.Id, workingDirectory);
         var (contextDirectory, linkedBacklogPointer) = WriteDispatchContextArtifacts(kernel, goal, task, workingDirectory,
             preflightFindings, providerName, modelName, citedPriorEvidenceResolver, dispatchedAt, orchestratorSkillDirectory,
-            targetHome, backlogStorePath, excerptScope);
+            targetHome, backlogStorePath, excerptScope, repositoryFacts);
         var currentMainIdentity = excerptScope?.IntegrationCommit ??
             (reviewerScopeMissingFromDispatch ? null : ReadMainIdentity(repositoryFacts, workingDirectory, integrationBranch));
         var reviewerRoundTouchScope = ReadReviewRoundTouchScope(
@@ -676,8 +676,14 @@ public static partial class WorkerProfileDispatcher
 
             AddSkillAvailabilityFindings(findings, goal, task, workingDirectory, orchestratorSkillDirectory, targetHome);
             AddBuildEnvironmentFinding(findings, goal, task);
-            AddWorktreeCleanlinessFinding(findings, task, workingDirectory, () => targetHome?.AdmitsConflictRoundBlockerRetry?.Invoke(goal, task, workingDirectory) == true);
-            AddGitMetadataAccessFinding(findings, task, workingDirectory, sandbox);
+            var metadata = task.RequiredRole is AgentRole.Developer or AgentRole.Tester &&
+                File.Exists(Path.Combine(workingDirectory, ".git"))
+                ? GoalWorktreeGitMetadata.Inspect(workingDirectory, sandbox) : null;
+            if (metadata is { IndexPathResolved: false })
+                findings.Add($"warning: worktree cleanliness unavailable before dispatch ({metadata.Error}); verify git status from the goal workspace");
+            else
+                AddWorktreeCleanlinessFinding(findings, task, workingDirectory, () => targetHome?.AdmitsConflictRoundBlockerRetry?.Invoke(goal, task, workingDirectory) == true);
+            AddGitMetadataAccessFinding(findings, task, metadata);
             reviewerScope = AddReviewerChangedFileScopeFindings(findings, task, workingDirectory, integrationBranch);
             reviewerMergeTree = AddReviewerMergeTreeStatusFindings(findings, task, workingDirectory, integrationBranch, reviewerScope);
 
@@ -864,38 +870,6 @@ public static partial class WorkerProfileDispatcher
         var researcherIndex = goal.Tasks.ToList().FindIndex(candidate => candidate.RequiredRole == AgentRole.Researcher);
         var taskIndex = goal.Tasks.ToList().FindIndex(candidate => candidate.Id == task.Id);
         return researcherIndex >= 0 && plannerIndex > researcherIndex && taskIndex > researcherIndex;
-    }
-
-    private static void AddGitMetadataAccessFinding(
-        List<string> findings,
-        TaskSpec task,
-        string workingDirectory,
-        WorkerSandboxOptions sandbox)
-    {
-        if (task.RequiredRole is not (AgentRole.Developer or AgentRole.Tester))
-        {
-            findings.Add("git metadata: write check not required for read-only role");
-            return;
-        }
-
-        if (!File.Exists(Path.Combine(workingDirectory, ".git")))
-        {
-            findings.Add("git metadata: unavailable before dispatch; goal workspace is not a linked worktree");
-            return;
-        }
-
-        var access = GoalWorktreeGitMetadata.Inspect(workingDirectory, sandbox);
-        var status = access.Error is null ? "ok" : "warn";
-        findings.Add(
-            $"{status}: git metadata index_lock={access.IndexLockPath}; " +
-            $"current_identity={access.CurrentIdentity}; " +
-            $"current_process_can_write={access.CurrentProcessCanWriteIndexLock}; " +
-            $"worker_git_write={access.WorkerWriteDisposition}; " +
-            $"commit_contract={access.CommitContract}");
-        if (access.Error is not null)
-        {
-            findings.Add($"git metadata warning: {access.Error}");
-        }
     }
 
     private static void AddProfileFinding(List<string> findings, bool blocked, string blockedMessage, string okMessage)
