@@ -11,7 +11,8 @@ internal sealed record AttentionJsonReadContext(
     IReadOnlyList<AttentionPostLandingDuty>? PostLandingDuties = null,
     IReadOnlyCollection<Goal>? Goals = null,
     IReadOnlyList<PlannerBriefAmendmentHoldAttentionView.Wait>? AmendmentHolds = null,
-    IReadOnlyList<AttentionGoalReadFacts>? GoalFacts = null)
+    IReadOnlyList<AttentionGoalReadFacts>? GoalFacts = null,
+    IReadOnlyList<AttentionEvidenceTranscriptionHoldView.Row>? EvidenceTranscriptionHolds = null)
 {
     internal static async Task<AttentionJsonReadContext> ReadAsync(IOrchestratorStateQueries queries,
         OrchestratorWorkspace workspace, DateTimeOffset now, CancellationToken cancellationToken = default)
@@ -93,13 +94,27 @@ internal sealed record AttentionJsonReadContext(
         var kernel = ids.Length == 0 ? new AgentOrchestratorKernel()
             : await queries.LoadGoalsAsync(ids, cancellationToken);
         IReadOnlyCollection<Goal> goals = kernel.Goals;
+        var kernels = new List<AgentOrchestratorKernel> { kernel };
         if (options.IncludeGateEvidence && projection.OperatorPreLandingGoalIds is { Count: > 0 } evidenceGoalIds)
         {
             var extraIds = evidenceGoalIds.Select(id => new GoalId(id)).Except(ids).ToArray();
             if (extraIds.Length > 0)
             {
                 var evidenceKernel = await queries.LoadGoalsAsync(extraIds, cancellationToken);
+                kernels.Add(evidenceKernel);
                 goals = goals.Concat(evidenceKernel.Goals).ToArray();
+            }
+        }
+        if (options.IncludeGateEvidence && queries is IOrchestratorStateRepository repository)
+        {
+            var candidates = projection.Goals.Where(goal => goal.Status is not
+                    (GoalStatus.Parked or GoalStatus.Failed or GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded))
+                .Select(goal => new GoalId(goal.GoalId)).Except(goals.Select(goal => goal.Id)).ToArray();
+            if (candidates.Length > 0)
+            {
+                var answered = await repository.ListGoalIdsWithCompletedHumanInputAsync(candidates, cancellationToken);
+                if (answered.Count > 0)
+                    kernels.Add(await queries.LoadGoalsAsync(answered, cancellationToken));
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -111,7 +126,8 @@ internal sealed record AttentionJsonReadContext(
                 facts.TryGetValue(hold.GoalId, out var owner) && owner.Status is not
                     (GoalStatus.Parked or GoalStatus.Failed or GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded))
                 .Select(ReadOwnerQuestion).ToArray(), projection.PostLandingDuties, goals,
-            PlannerBriefAmendmentHoldAttentionView.Waits(kernel), projection.Goals);
+            PlannerBriefAmendmentHoldAttentionView.Waits(kernel), projection.Goals,
+            options.IncludeGateEvidence ? AttentionEvidenceTranscriptionHoldView.Rows(kernels) : null);
         cancellationToken.ThrowIfCancellationRequested();
         return result;
     }
@@ -130,7 +146,8 @@ internal sealed record AttentionJsonReadContext(
             .Select(item => new AttentionPostLandingDuty(goal.Id.Value, item))).ToArray(), kernel.Goals,
         PlannerBriefAmendmentHoldAttentionView.Waits(kernel),
         kernel.Goals.Select(goal => new AttentionGoalReadFacts(goal.Id.Value, goal.Status,
-            goal.AuthoritativeBrief.Version, SourceBacklogItemId: goal.SourceBacklogItemId, Title: goal.Objective)).ToArray());
+            goal.AuthoritativeBrief.Version, SourceBacklogItemId: goal.SourceBacklogItemId, Title: goal.Objective)).ToArray(),
+        options.IncludeGateEvidence ? AttentionEvidenceTranscriptionHoldView.Rows([kernel]) : null);
 
     private static OwnerQuestionHoldBlocker ReadOwnerQuestion(AttentionOwnerQuestionEvidence evidence)
     {
