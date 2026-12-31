@@ -12,7 +12,8 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
 
     private static readonly Regex Numbered = Pattern(@"^(\d+)[.)](?:\s+|$)");
     private static readonly Regex Clauses = Pattern(
-        @"[;!?]|\.(?:\s+|$)|\b(?:but|instead)\b|,\s+(?:and |then )|\band (assert|add|pin|write|create|introduce|verify|ensure|commit)\b");
+        @"[;!?]|\.(?:\s+|$)|\b(?:but|instead|in favou?r of)\b|,\s+(?:and |then )|" +
+        @"(?:\band |,\s+)(assert|add|pin|write|create|introduce|verify|ensure|commit|require|define|enforce|raise|bump|lift|loosen|relax)\b");
     private static readonly Regex Excluded = Pattern(
         @"^(?:(?:the |a |an )?(?:existing |previous |committed )?(?:\w*tests?|code|implementation|criterion|draft|author) )?" +
         @"(?:never|do not|does not|must not|should not|don't|avoid|without adding|no new|previously|historically|used to|currently|already|" +
@@ -23,8 +24,11 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         @"\b(?:tests?|assertions?|constants?|guards?|ratchets?|checks?)\b|\b\w+Tests?\b|\b(?-i:(?:Max|Limit|Ceiling)\w+|MAX_\w+)\b");
     private static readonly Regex Assertion = Pattern(
         @"\b(?:assert(?:s|ing)?|pins?|verif(?:y|ies)|ensures?|expects?|proves?|guarantees?|limits?|caps?|bounds?|checks? that)\b");
+    private const string Raise = @"\b(?:raise|increase|bump|lift|loosen|relax)\b";
     private static readonly Regex Edit = Pattern(
-        @"\b(?:raise|increase|bump|lift|loosen|tighten|edit|change|update|adjust|set|modify|lower|disable|remove|relax|rewrite|replace|amend|weaken)\b");
+        Raise + @"|\b(?:tighten|edit|change|update|adjust|set|modify|lower|disable|remove|rewrite|replace|amend|weaken)\b");
+    private static readonly Regex RaiseCeiling = Pattern(Raise + @" .*\b(?:ceiling|ratchet)\b");
+    private static readonly Regex SourceOrSize = Pattern(@"\w\.(?:cs|fs|vb|ps1|js|ts|py|cpp|h|java|go|rs)\b|\b[\d,]+ (?:lines?|bytes?|[kmgt]i?b)\b");
     private static readonly Regex Row = Pattern(
         @"\b(?:ceiling|ratchet|budget|cap)\b.{0,40}\b(?:rows?|entries|entry|constants?|enforcement|limits?)\b|" +
         @"\bSourceSize(?:Ceiling|Ratchet)\w*|\bexisting\b.{0,30}\bceiling\b|\bsize (?:ceiling|ratchet)\b|\bin the ratchet\b");
@@ -44,11 +48,14 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
     private static readonly Regex CountBefore = Pattern(
         @"(?:\b" + Count + @"\s+(?:total |process |source |code |cold |warm |fixture |test |additional |cached |new ){0,3}|" +
         Bound + @"\s*(?:of\s+)?" + Amount + @"\s+(?:\w+ ){0,3})$");
+    private const string ModifierGap = @"(?<gap>(?:[\p{L}_]\w* ){0,3})";
+    private static readonly Regex GapBoundary = Pattern(@"\b(?:per|for each|at least|more than|minimum|over|above|under|below|than|after|when)\b|\b" + Count + @"\b");
+    private const string Link = @"(?:is|are|(?:(?:must|should|shall) )?(?:be|stays?|remains?)|(?:(?:do|does|must|should) not )?exceeds?|of|to|within|count of|total of)\s+";
     private static readonly Regex CountAfter = Pattern(
-        @"^\s*(?:(?:is|are|(?:(?:must|should|shall) )?(?:be|stays?|remains?)|(?:(?:do|does|must|should) not )?exceeds?|of|to|within|count of|total of)\s+)?(?:" + Count + @"\b|once\b|twice\b|" +
-        Bound + @"(?:\s+(?:of|is|to))?\s*" + Amount + @"\b)");
+        @"^\s*(?:for the )?(?:(?:" + ModifierGap + Link + @")?(?:" + Count + @"\b|once\b|twice\b)|" +
+        ModifierGap + "(?:" + Link + ")?" + Bound + @"(?:\s+(?:of|is|to))?\s*" + Amount + @"\b)");
     private const string LimitNoun = @"(?:count|budget|ceiling|cap|upper bound)";
-    private static readonly Regex LimitBefore = Pattern(@"\b" + LimitNoun + @" (?:on|for|of) $");
+    private static readonly Regex LimitBefore = Pattern(@"\b" + LimitNoun + @" (?:on|for|of) " + ModifierGap + "$");
     private static readonly Regex LimitAfter = Pattern(@"^\s*" + LimitNoun + @"\b");
     private static readonly Regex LineAmount = Pattern(@"\b" + Count + @" lines\b");
     private static readonly Regex CommandCount = Pattern(
@@ -133,6 +140,7 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         text = text.Replace("not more than", "at most", StringComparison.OrdinalIgnoreCase);
         if (Excluded.IsMatch(text)) return false;
         if (Edit.IsMatch(text) && Row.IsMatch(text)) return true;
+        if (RaiseCeiling.IsMatch(text) && SourceOrSize.IsMatch(text)) return true;
         var description = Description.Match(text);
         if (description.Success && !Request.IsMatch(text[..description.Index]))
             text = text[..description.Index];
@@ -148,13 +156,16 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         foreach (var quantity in quantities)
         {
             var start = Math.Max(0, quantity.Index - 80);
-            var end = Math.Min(text.Length, quantity.Index + quantity.Length + 60);
+            var end = Math.Min(text.Length, quantity.Index + quantity.Length + 100);
             var before = text[start..quantity.Index];
             var after = text[(quantity.Index + quantity.Length)..end];
             var count = CountBefore.Match(before);
-            if (LimitAfter.IsMatch(after) || LimitBefore.IsMatch(before) ||
-                (count.Success && !Minimum.IsMatch(before[..count.Index])) || CountAfter.IsMatch(after)) return true;
+            if (LimitAfter.IsMatch(after) || Attached(LimitBefore.Match(before)) ||
+                (count.Success && !Minimum.IsMatch(before[..count.Index])) || Attached(CountAfter.Match(after))) return true;
         }
         return false;
     }
+
+    private static bool Attached(Match match) =>
+        match.Success && !GapBoundary.IsMatch(match.Groups["gap"].Value);
 }
