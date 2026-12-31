@@ -55,7 +55,7 @@ internal static class GoalTargetImpactPlanScope
             {
                 observe?.Invoke("cost-history");
                 return ReverseDependencyEvidenceCostHistory.Read(repositoryRoot, orchestratorDirectory, selections,
-                    changedFiles, targetHome?.ProjectHomeDirectory);
+                    changedFiles, targetHome?.ProjectHomeDirectory, candidateSha: candidateSha);
             }));
         return ConductorTickStepLedger.MeasureWalkSubstep("candidate-context-build",
             () => PreReviewEvidenceContextBuilder.Build(candidateSha, changeSummary, plan, goal: goal, worktreePath: repositoryRoot));
