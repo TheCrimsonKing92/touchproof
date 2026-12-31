@@ -45,7 +45,8 @@ internal sealed partial class WorkerArtifactWriter
         string? linkedBacklogRecord = null,
         string? integrationBranch = null,
         ReviewerChangedFileScope? reviewerScope = null,
-        bool reviewerScopePrepared = false)
+        bool reviewerScopePrepared = false,
+        WorkerTargetRepositoryFacts? repositoryFacts = null)
     {
         var preserveCompleteArtifacts = WorkerContextHelpers.UsesTypedContextPackage(
             task.RequiredRole,
@@ -148,7 +149,7 @@ internal sealed partial class WorkerArtifactWriter
         }
         else
         {
-            changedFiles = _gitContext.ReadChangedFilesForTestImpact(workingDirectory);
+            changedFiles = repositoryFacts?.ChangedFiles ?? _gitContext.ReadChangedFilesForTestImpact(workingDirectory);
         }
         var testImpactPlan = WorkerTestImpactPlanSelection.For(changedFiles, workingDirectory, _targetHome);
         if (task.RequiredRole == AgentRole.Reviewer && (reviewerScopeError is not null || !testImpactPlan.RequiresBuild))
@@ -188,7 +189,7 @@ internal sealed partial class WorkerArtifactWriter
         }
         WriteText(
             Path.Combine(contextDirectory, WorkerContextFileNames.DiffSummary),
-            _gitContext.BuildDiffSummary(workingDirectory, preserveCompleteArtifacts));
+            _gitContext.BuildDiffSummary(workingDirectory, preserveCompleteArtifacts, repositoryFacts?.DiffSummary));
         if (preflightFindings is { Count: > 0 })
         {
             WriteText(Path.Combine(contextDirectory, WorkerContextFileNames.SubscriptionPreflight), BuildPreflight(preflightFindings));

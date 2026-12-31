@@ -9,7 +9,8 @@ internal static class ReverseDependencyEvidenceCostHistory
     internal static ReverseDependencyEvidenceCostInputs Read(string? worktree, string? orchestratorDirectory,
         IReadOnlyList<string> selections, IReadOnlyList<string> changedFiles, string? projectHomeDirectory = null,
         Func<DateTimeOffset>? utcNow = null, SelectionSourceTexts? sourceTexts = null,
-        ReverseDependencyEvidenceAttemptReceiptMemo? memo = null)
+        ReverseDependencyEvidenceAttemptReceiptMemo? memo = null, string? candidateSha = null,
+        ReverseDependencyEvidenceGateClassMemo? gateClassMemo = null)
     {
         var now = (utcNow ?? (() => DateTimeOffset.UtcNow))();
         if (string.IsNullOrWhiteSpace(worktree) || string.IsNullOrWhiteSpace(orchestratorDirectory))
@@ -26,7 +27,8 @@ internal static class ReverseDependencyEvidenceCostHistory
             });
             if (failure is not null) return ReverseDependencyEvidenceCostInputs.Unavailable(failure);
             var classes = ConductorTickStepLedger.MeasureWalkSubstep("cost-history-gate-classes", () =>
-                ReverseDependencyEvidenceGateClasses.Read(worktree, changedFiles, projectHomeDirectory, sourceTexts));
+                (gateClassMemo ?? ReverseDependencyEvidenceGateClassMemo.Shared).Read(
+                    worktree, changedFiles, projectHomeDirectory, candidateSha, sourceTexts));
             // Preserve Compute's lazy short-circuit before materializing the history.
             if (ReverseDependencyEvidenceCostInputs.CreateSerialDurationEstimator(medians, settings.DefaultClassSecondsWhenNoHistory) is null)
                 return ReverseDependencyEvidenceCostInputs.Unavailable("invalid duration input");

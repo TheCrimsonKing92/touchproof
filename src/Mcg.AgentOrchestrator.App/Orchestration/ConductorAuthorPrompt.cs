@@ -62,6 +62,9 @@ internal static class ConductorAuthorPrompt
         If you cannot quote a defect, apply the main proposal only if it meets the same checks and all question-specific rules.
         Step 4. Otherwise return ask-owner with the proposal from Step 1 in the recommendation field.
         In question, quote the recommendation line that crosses the boundary or limit and name that boundary or limit.
+        If the proposal would grant a worker an action its broker, role contract or brief forbids, quote the granting line in question
+        and put the alternative that grants nothing in the recommendation field as the offered default instead of the Step 1 proposal.
+        For example, if a build-only Developer asks to run tests, recommend that the operator supply the baseline counts and CPU profile.
         If evidence is insufficient, quote the unsupported recommendation line and identify the missing support.
         For a Planner amendment or worker scope request, when one or more of these conditions fail, state exactly one matching label in question and quote the supporting defect.
         Use `bar-not-kept` when the changed criterion weakens the bar, removes a negative control or assigns evidence to a weaker role.

@@ -49,11 +49,15 @@ internal sealed record AuthorOwnerQuestionHold(
 
         var recommendation = blocker[recommendationStart..];
         var reversibility = Classify(reason);
-        if (reversibility == OwnerQuestionReversibility.Reversible &&
-            AuthorRecommendationActionClassifier.AssignsUnownedAction(recommendation))
+        if (reversibility == OwnerQuestionReversibility.Reversible)
         {
-            reason = UnownedActionReason;
-            reversibility = OwnerQuestionReversibility.Irreversible;
+            var ownerReason = ConductorAuthorOwnerClassCheck.FirstRuleReason(question)
+                ?? ConductorAuthorOwnerClassCheck.FirstRuleReason(recommendation);
+            if (ownerReason is not null)
+                reason = ownerReason;
+            else if (AuthorRecommendationActionClassifier.AssignsUnownedAction(recommendation))
+                reason = UnownedActionReason;
+            reversibility = Classify(reason);
         }
 
         return new(item[..colon], item[(colon + 1)..], reason, question, recommendation, reversibility);

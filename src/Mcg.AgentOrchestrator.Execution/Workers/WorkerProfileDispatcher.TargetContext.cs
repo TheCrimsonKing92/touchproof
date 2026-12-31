@@ -1,7 +1,39 @@
+using Mcg.AgentOrchestrator.Core;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public static partial class WorkerProfileDispatcher
 {
+    private static void AddGitMetadataAccessFinding(
+        List<string> findings,
+        TaskSpec task,
+        GoalWorktreeGitMetadataAccess? access)
+    {
+        if (task.RequiredRole is not (AgentRole.Developer or AgentRole.Tester))
+        {
+            findings.Add("git metadata: write check not required for read-only role");
+            return;
+        }
+
+        if (access is null)
+        {
+            findings.Add("git metadata: unavailable before dispatch; goal workspace is not a linked worktree");
+            return;
+        }
+
+        var status = access.Error is null ? "ok" : "warn";
+        findings.Add(
+            $"{status}: git metadata index_lock={access.IndexLockPath}; " +
+            $"current_identity={access.CurrentIdentity}; " +
+            $"current_process_can_write={access.CurrentProcessCanWriteIndexLock}; " +
+            $"worker_git_write={access.WorkerWriteDisposition}; " +
+            $"commit_contract={access.CommitContract}");
+        if (access.Error is not null)
+        {
+            findings.Add($"git metadata warning: {access.Error}");
+        }
+    }
+
     internal static TargetContext? ReadTargetContext(
         WorkerTargetRepositoryFacts? facts, string workingDirectory, string? pinnedHead)
     {

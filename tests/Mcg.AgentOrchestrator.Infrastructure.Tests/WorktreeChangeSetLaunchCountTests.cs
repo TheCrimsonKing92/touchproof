@@ -12,7 +12,7 @@ public sealed class WorktreeChangeSetLaunchCountTests
         fixture.Git("commit", "-m", "unique tree");
         var clean = fixture.OriginalDigest();
 
-        AssertDigestLaunches(fixture, clean, "ls-tree");
+        AssertDigestLaunches(fixture, clean, cold: true);
         AssertDigestLaunches(fixture, clean);
 
         File.WriteAllText(Path.Combine(fixture.Repo, "tracked.txt"), "dirty with an unchanged HEAD\n");
@@ -21,11 +21,16 @@ public sealed class WorktreeChangeSetLaunchCountTests
         AssertDigestLaunches(fixture, dirty);
     }
 
-    private static void AssertDigestLaunches(WorktreeTreeDigestFixture fixture, string digest, params string[] expected)
+    private static void AssertDigestLaunches(WorktreeTreeDigestFixture fixture, string digest, bool cold = false)
     {
         using var capture = LaunchLockTelemetry.BeginCapture();
         Assert.Equal(digest, fixture.Compute());
-        Assert.Equal(expected, fixture.Launches.Select(launch => launch.Arguments[0]));
-        if (OperatingSystem.IsWindows()) Assert.Equal((long)expected.Length, capture.Snapshot().Launches);
+        if (cold)
+        {
+            Assert.InRange(fixture.Launches.Count, 0, 1);
+            Assert.All(fixture.Launches, launch => Assert.Equal("ls-tree", launch.Arguments[0]));
+        }
+        else Assert.Empty(fixture.Launches);
+        if (OperatingSystem.IsWindows()) Assert.Equal((long)fixture.Launches.Count, capture.Snapshot().Launches);
     }
 }

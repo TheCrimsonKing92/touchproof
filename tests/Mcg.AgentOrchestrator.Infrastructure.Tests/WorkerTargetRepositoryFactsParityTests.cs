@@ -95,6 +95,55 @@ public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestS
         AssertContained(baseline.Commands, supplied.Commands);
         AssertContained(baseline.Arguments.Select(args => JsonSerializer.Serialize(args)),
             supplied.Arguments.Select(args => JsonSerializer.Serialize(args)));
+        Assert.Contains(baseline.Commands, command => command is "status" or "diff");
+        Assert.DoesNotContain(supplied.Commands, command => command is "status" or "diff");
+        Assert.DoesNotContain(supplied.Arguments, args => args.Contains("status") || args.Contains("diff"));
+
+        var noMarker = Directory.CreateDirectory(Path.Combine(CreateTempDirectory(), "repo")).FullName;
+        var git = new WorkerGitContext();
+        Assert.Equal(git.BuildDiffSummary(noMarker).Replace(noMarker, Path.Combine("<root>", "repo"), StringComparison.Ordinal),
+            supplied.DiffSummary);
+        Assert.Equal(git.ReadChangedFilesForTestImpact(noMarker), WorkerTargetRepositoryFacts.Unavailable.ChangedFiles);
+        AssertArtifactParity(baseline, supplied);
+    }
+
+    [Fact]
+    public void SuppliedChangedFilesAndDiffSummaryMatchDefaultGitPathOnRealWorktree()
+    {
+        var first = RealWorktree();
+        var second = RealWorktree();
+        var firstDirectory = GoalWorktrees.Ensure(first.Root, GoalKey);
+        var secondDirectory = GoalWorktrees.Ensure(second.Root, GoalKey);
+        const string tracked = "seed.txt";
+        const string untracked = "dispatch-parity.cs";
+        foreach (var directory in new[] { firstDirectory, secondDirectory })
+        {
+            File.AppendAllText(Path.Combine(directory, tracked), "tracked edit\n");
+            File.WriteAllText(Path.Combine(directory, untracked), "// untracked edit\n");
+        }
+
+        var git = new WorkerGitContext();
+        var files = git.ReadChangedFilesForTestImpact(secondDirectory);
+        var facts = second.Facts with
+        {
+            ChangedFiles = files,
+            DiffSummary = WorkerGitContext.ReadDiffSummarySections(secondDirectory)
+        };
+        var baseline = Prepare(first.Root, AgentRole.Developer);
+        var supplied = Prepare(second.Root, AgentRole.Developer, facts);
+
+        Assert.Contains(tracked, files);
+        Assert.Contains(untracked, files);
+        Assert.Equal(git.ReadChangedFilesForTestImpact(firstDirectory), facts.ChangedFiles);
+        Assert.Contains(baseline.Arguments, args => args is [.., "diff", "--name-status", "HEAD", "--"]);
+        Assert.Contains(baseline.Arguments, args => args is [.., "diff", "--stat", "HEAD", "--"]);
+        Assert.Contains(tracked, baseline.DiffSummary, StringComparison.Ordinal);
+        Assert.Contains(untracked, baseline.DiffSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("git data unavailable", baseline.DiffSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain(supplied.Arguments, args => args is [.., "status", "--short"] or
+            [.., "diff", "--name-only" or "--name-status" or "--stat", "HEAD", "--"]);
+        AssertParity(baseline, supplied);
+        AssertArtifactParity(baseline, supplied);
     }
 
     [Fact]
@@ -222,11 +271,14 @@ public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestS
                 promptName.Replace($"-{nonce}-", "-<nonce>-", StringComparison.Ordinal), StringComparison.Ordinal);
             string Normalize(string value) => value.ReplaceLineEndings("\n").Replace(root, "<root>", StringComparison.Ordinal)
                 .Replace(root.Replace('\\', '/'), "<root>", StringComparison.Ordinal);
-            var report = Path.Combine(directory, ".orchestrator-context", goal.Id.Value, "subscription-preflight.md");
+            var context = Path.Combine(directory, ".orchestrator-context", goal.Id.Value);
+            string Artifact(string name) => Normalize(File.ReadAllText(Path.Combine(context, name)));
+            var report = Path.Combine(context, "subscription-preflight.md");
             var snapshot = new Snapshot(Normalize(File.ReadAllText(prepared.PromptPath)), Normalize(command),
                 dispatch.ModelName, dispatch.ReasoningEffort, Normalize(File.ReadAllText(report)),
                 task.Status,
-                goal.Timeline.Where(e => e.TaskId == task.Id).Select(e => e.Kind).ToArray(), commands, arguments.ToArray());
+                goal.Timeline.Where(e => e.TaskId == task.Id).Select(e => e.Kind).ToArray(), commands, arguments.ToArray(),
+                Artifact("diff-summary.md"), Artifact("deterministic-verification.md"), Artifact("workflow-brokers.md"));
             return (snapshot, dispatch.DispatchedAt);
         }
     }
@@ -270,7 +322,8 @@ public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestS
     }
 
     private sealed record Snapshot(string Prompt, string Command, string? Model, string? Effort,
-        string Findings, WorkTaskStatus Status, ProgressKind[] Events, string[] Commands, string[][] Arguments);
+        string Findings, WorkTaskStatus Status, ProgressKind[] Events, string[] Commands, string[][] Arguments,
+        string DiffSummary, string DeterministicVerification, string WorkflowBrokers);
 
     private static Snapshot Prepare(string root, AgentRole role, WorkerTargetRepositoryFacts? facts = null,
         ReviewerChangedFileScope? scope = null)
@@ -313,13 +366,23 @@ public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestS
         }
 
         var dispatch = task.LastDispatch!;
-        var report = Path.Combine(directory, ".orchestrator-context", goal.Id.Value, "subscription-preflight.md");
+        var context = Path.Combine(directory, ".orchestrator-context", goal.Id.Value);
+        string Artifact(string name) => Normalize(File.ReadAllText(Path.Combine(context, name)));
+        var report = Path.Combine(context, "subscription-preflight.md");
         if (marker && role is AgentRole.Planner or AgentRole.Developer)
             Assert.True(File.Exists(report), report);
         return new Snapshot(Normalize(File.ReadAllText(result.PromptPath)), Normalize(dispatch.Command),
             dispatch.ModelName, dispatch.ReasoningEffort, File.Exists(report) ? Normalize(File.ReadAllText(report)) : "",
             task.Status, goal.Timeline.Where(e => e.TaskId == task.Id).Select(e => e.Kind).ToArray(),
-            commands, arguments.ToArray());
+            commands, arguments.ToArray(), Artifact("diff-summary.md"),
+            Artifact("deterministic-verification.md"), Artifact("workflow-brokers.md"));
+    }
+
+    private static void AssertArtifactParity(Snapshot baseline, Snapshot supplied)
+    {
+        Assert.Equal(baseline.DiffSummary, supplied.DiffSummary);
+        Assert.Equal(baseline.DeterministicVerification, supplied.DeterministicVerification);
+        Assert.Equal(baseline.WorkflowBrokers, supplied.WorkflowBrokers);
     }
 
     private static void AssertParity(Snapshot baseline, Snapshot supplied)

@@ -41,6 +41,13 @@ public interface ICollaborationItemStore
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This collaboration store does not support bounded attention resolution.");
 
+    Task<int> ResolveOpenSpecClarificationsRaisedBeforeAsync(
+        string goalId,
+        string resolution,
+        DateTimeOffset raisedBefore,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This collaboration store does not support spec clarification supersession.");
+
     Task<bool> TryMarkDeliveredAsync(
         string correlationKey,
         CancellationToken cancellationToken = default);
