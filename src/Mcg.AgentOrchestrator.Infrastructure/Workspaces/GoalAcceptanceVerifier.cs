@@ -579,8 +579,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             executionOwner.AttributionLaneScope is not null, _testOverrides, executionOwner.ProjectHomeDirectory, executionOwner.GateTestObligationSelectors, IntegrationBranch).ConfigureAwait(false);
         var effectivePlan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings,
             executionOwner.ProjectHomeDirectory, executionOwner.AttributionLaneScope is null ? null :
-                AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath), selectedExecution: selectedExecution,
-            balanceFocusedSelection: true, obligationSelectors: executionOwner.GateTestObligationSelectors);
+                AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath, executionOwner.ExcludeFullVerificationOnly),
+            selectedExecution: selectedExecution, balanceFocusedSelection: true, obligationSelectors: executionOwner.GateTestObligationSelectors,
+            excludeFullVerificationOnly: executionOwner.ExcludeFullVerificationOnly);
         if (effectivePlan.UndeclaredTestProjects.Count > 0)
         {
             var message = StructuralCoverageFailureMessage.Build(worktreePath, executionOwner.ProjectHomeDirectory,
@@ -591,7 +592,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 FailureClassification: AcceptanceFailureClassifications.StructuralCoverageFailed);
             return new AcceptanceVerificationResult(false, false, 1, message, Checks: [check]);
         }
-
         var manifest = effectivePlan.Manifest;
         var infrastructureTestLanes = effectivePlan.InfrastructureTestLanes;
         var policyShardPlan = effectivePlan.PolicyShardPlan;
@@ -1732,7 +1732,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         bool balanceFocusedSelection = false,
         IReadOnlyList<string>? obligationSelectors = null,
         Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>>? obligationProjectClasses = null,
-        AcceptanceManifest? manifest = null)
+        AcceptanceManifest? manifest = null, bool excludeFullVerificationOnly = true)
     {
         manifest ??= AcceptanceManifest.Load(worktreePath, changedFiles, projectHomeDirectory);
         var dotnetShardDisposition = ClassifyDotnetShardDisposition(changedFiles);
@@ -1743,7 +1743,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
         // Omitted shards need no repository-wide lane scan. Obligations read each project independently.
         var laneExpansion = infrastructureLaneExpansion ?? (dotnetShardDisposition == DotnetShardDisposition.RunDotnetShards
-            ? AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath) : new([], null));
+            ? AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath, excludeFullVerificationOnly) : new([], null));
         var candidateLanes = laneExpansion.Lanes;
         var infrastructureTestLanes = SelectInfrastructureTestLanes(
             candidateLanes,

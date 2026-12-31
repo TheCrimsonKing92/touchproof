@@ -10,7 +10,7 @@ internal static class AcceptanceBalancedLaneExpander
         IReadOnlyList<AcceptanceTestClassDescriptor> classes, IReadOnlyDictionary<string, double> medians,
         AcceptanceBalancedLanePoolSettings settings,
         IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>? modelInputs = null,
-        AcceptanceClassLaunchCosts? launchCosts = null)
+        AcceptanceClassLaunchCosts? launchCosts = null, bool excludeFullVerificationOnly = true)
     {
         var (handLanes, pool, constraints) = Partition(lanes, classes, settings);
         var isolated = (settings.IsolationConstraints ?? []).SelectMany(constraint =>
@@ -22,13 +22,14 @@ internal static class AcceptanceBalancedLaneExpander
                 HistoryWindow = settings.HistoryWindow,
                 DefaultClassSecondsWhenNoHistory = settings.DefaultClassSecondsWhenNoHistory
             }, modelInputs, launchCosts).Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
-                constraint.ExclusiveResourceKeys, lane.PredictedSeconds, constraint.RequiresBuildSystemChange) with
+                constraint.ExclusiveResourceKeys, lane.PredictedSeconds, constraint.RequiresBuildSystemChange,
+                excludeFullVerificationOnly) with
                 { PackerWallSeconds = lane.PredictedWallSeconds }));
         var layout = AcceptanceBalancedLanePacker.Pack(pool, medians, settings, modelInputs, launchCosts);
         var balanced = layout.Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
-            settings.ExclusiveResourceKeys, lane.PredictedSeconds) with
+            settings.ExclusiveResourceKeys, lane.PredictedSeconds, excludeFullVerificationOnly: excludeFullVerificationOnly) with
             { PackerWallSeconds = lane.PredictedWallSeconds });
-        return new([.. handLanes, .. isolated, .. balanced, CreateResidualLane(classes, settings)], layout);
+        return new([.. handLanes, .. isolated, .. balanced, CreateResidualLane(classes, settings, excludeFullVerificationOnly)], layout);
     }
 
     internal static (AcceptanceTestLane[] HandLanes, List<AcceptanceTestClassDescriptor> Pool,
@@ -81,7 +82,7 @@ internal static class AcceptanceBalancedLaneExpander
     }
 
     internal static AcceptanceTestLane CreateResidualLane(IReadOnlyList<AcceptanceTestClassDescriptor> classes,
-        AcceptanceBalancedLanePoolSettings settings)
+        AcceptanceBalancedLanePoolSettings settings, bool excludeFullVerificationOnly = true)
     {
         // Complement the scanner, not hand-maintained fragments: every missed class runs,
         // including a class missed inside a constrained lane's explicit exclusions.
@@ -89,19 +90,25 @@ internal static class AcceptanceBalancedLaneExpander
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
         // A sentinel exclusion selects everything when there are no scanned or constrained classes.
         if (residual.Length == 0) residual = "FullyQualifiedName!=Mcg.NoScannedInfrastructureClasses";
-        return CreateLane(settings.ResidualLaneName, residual, settings, settings.ExclusiveResourceKeys) with
+        return CreateLane(settings.ResidualLaneName, residual, settings, settings.ExclusiveResourceKeys, excludeFullVerificationOnly) with
             { AllowsEmptySelection = true };
     }
 
     internal static AcceptanceTestLane CreateMemberLane(string name, IEnumerable<string> members,
         AcceptanceBalancedLanePoolSettings settings, IReadOnlyList<string> exclusiveResourceKeys,
-        double predictedSeconds = 0, bool requiresBuildSystemChange = false) =>
+        double predictedSeconds = 0, bool requiresBuildSystemChange = false, bool excludeFullVerificationOnly = true) =>
         CreateLane(name, string.Join('|', members.Select(member => "FullyQualifiedName=" + member)),
-            settings, exclusiveResourceKeys, predictedSeconds) with { RequiresBuildSystemChange = requiresBuildSystemChange };
+            settings, exclusiveResourceKeys, excludeFullVerificationOnly, predictedSeconds) with
+            { RequiresBuildSystemChange = requiresBuildSystemChange };
 
     private static AcceptanceTestLane CreateLane(string name, string filter,
-        AcceptanceBalancedLanePoolSettings settings, IReadOnlyList<string> exclusiveResourceKeys, double predictedSeconds = 0) =>
-        new(name, settings.TraitExclusions.Count == 0 ? filter :
-            $"({filter})&{string.Join('&', settings.TraitExclusions)}", predictedSeconds)
-        { ExclusiveResourceKeys = exclusiveResourceKeys };
+        AcceptanceBalancedLanePoolSettings settings, IReadOnlyList<string> exclusiveResourceKeys,
+        bool excludeFullVerificationOnly, double predictedSeconds = 0)
+    {
+        var exclusions = excludeFullVerificationOnly ? settings.TraitExclusions :
+            settings.TraitExclusions.Where(expression => !AcceptanceCheckCommandBuilder.HasMtpTraitExclusion(
+                AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(expression).ToArray(), "Category=FullVerificationOnly")).ToArray();
+        return new(name, exclusions.Count == 0 ? filter : $"({filter})&{string.Join('&', exclusions)}", predictedSeconds)
+            { ExclusiveResourceKeys = exclusiveResourceKeys };
+    }
 }

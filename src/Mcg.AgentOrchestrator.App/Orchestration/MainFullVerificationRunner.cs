@@ -445,9 +445,18 @@ internal sealed class MainFullVerificationRunner(
         OrchestratorWorkspace workspace, AcceptanceMainTreeReuse? exclusions = null, IReadOnlySet<string>? shardClasses = null) =>
         AcceptanceExecutionRunner.RunAttempt(verifier, checkout, goalId: null, changedFiles: null,
             lease?.Environment.BuildPermitIndex, lease, cancellationToken,
-            AcceptanceExecutionRunner.WithWorkspaceBudget(workspace, new(RunId: RunId(commit),
+            BuildMainVerificationOptions(workspace, commit, exclusions, shardClasses));
+
+    internal static AcceptanceRunExecutionOptions BuildMainVerificationOptions(OrchestratorWorkspace workspace,
+        string commit, AcceptanceMainTreeReuse? exclusions = null, IReadOnlySet<string>? shardClasses = null) =>
+        AcceptanceExecutionRunner.WithWorkspaceBudget(workspace, new(RunId: RunId(commit),
                 ProjectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, IntegrationBranch: workspace.IntegrationBranch,
-                PinnedMainCommit: commit) { MainTreeReuse = exclusions, MainShardClasses = shardClasses }));
+                PinnedMainCommit: commit)
+        {
+            MainTreeReuse = exclusions,
+            MainShardClasses = shardClasses,
+            ExcludeFullVerificationOnly = false
+        });
 
     internal static MainFullVerificationResult ExecutePlan(
         IReadOnlyDictionary<string, MainFullVerificationClassEvidence> reuse,
