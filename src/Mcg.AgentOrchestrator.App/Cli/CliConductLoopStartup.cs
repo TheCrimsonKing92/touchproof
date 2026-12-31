@@ -43,18 +43,28 @@ internal static class CliConductLoopStartup
     }
 
     internal static ConductLoopHandoffOptions CreateHandoffOptions(CliExecutionContext context,
-        IReadOnlyList<string> parts, string stopFilePath) => new(
-        Args: parts.ToArray(),
-        ExecutionDirectory: context.Workspace.ExecutionDirectory,
-        OrchestratorDirectory: context.Workspace.OrchestratorDirectory,
-        LogDirectory: context.Workspace.LogDirectory,
-        RunEventStorePath: context.Workspace.RunEventStorePath,
-        StopFilePath: stopFilePath,
-        RenewalCount: ConductorLoopHandoff.ParseRenewalCount(parts),
-        MaxRenewals: ConductorLoopHandoff.DefaultMaxRenewalsWithoutLanding,
-        ReleaseCurrentLease: context.ReleaseConductLoopLease,
-        ReacquireCurrentLease: context.ReacquireConductLoopLease,
-        StopFailedSuccessor: ConductorLoopHandoff.StopFailedSuccessor);
+        IReadOnlyList<string> parts, string stopFilePath)
+    {
+        IReadOnlyList<AcceptanceHolderLeaseRecord> LiveGateHolders() =>
+            AcceptanceHolderLease.LiveHolders(context.Workspace.OrchestratorDirectory);
+        IReadOnlyList<SpawnRegistryEntry> ActiveWorkers() =>
+            new SpawnRegistry(context.Workspace.SqliteStatePath).ListActive();
+
+        return new(
+            Args: parts.ToArray(),
+            ExecutionDirectory: context.Workspace.ExecutionDirectory,
+            OrchestratorDirectory: context.Workspace.OrchestratorDirectory,
+            LogDirectory: context.Workspace.LogDirectory,
+            RunEventStorePath: context.Workspace.RunEventStorePath,
+            StopFilePath: stopFilePath,
+            RenewalCount: ConductorLoopHandoff.ParseRenewalCount(parts),
+            MaxRenewals: ConductorLoopHandoff.DefaultMaxRenewalsWithoutLanding,
+            ReleaseCurrentLease: context.ReleaseConductLoopLease,
+            ReacquireCurrentLease: context.ReacquireConductLoopLease,
+            StopFailedSuccessor: identity => ConductorLoopHandoff.StopFailedSuccessor(identity, LiveGateHolders, ActiveWorkers),
+            LiveGateHolders: LiveGateHolders,
+            ActiveWorkers: ActiveWorkers);
+    }
 
     internal static void PrintConductorPolicyWarnings(ConductorPolicyResolution resolution)
     {

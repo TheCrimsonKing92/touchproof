@@ -7,43 +7,71 @@ public sealed class StateOnlyPendingEvidenceExitReconcileTests
 {
     [Fact]
     public void TerminalSweep_MissingHistory_CompletesFromStoredState()
-        => RunStateOnlyMissing();
+        => RunStateOnly("missing");
 
     [Fact]
     public async Task TerminalSweep_MissingHistory_NativeMatchesStateOnly()
     {
-        var native = await RunNativeMissing();
-        var stored = RunStateOnlyMissing();
+        var native = await RunNative("missing");
+        var stored = RunStateOnly("missing");
         Assert.Equal(native.Completion, stored.Completion);
         Assert.Equal(native.SecondSweepRepairKinds, stored.SecondSweepRepairKinds);
     }
 
-    private static async Task<(CompletionOutcome Completion, string[] SecondSweepRepairKinds)> RunNativeMissing()
+    [Fact]
+    public void TerminalSweep_TreeChange_CompletesFromStoredState()
+        => RunStateOnly("tree");
+
+    [Fact]
+    public async Task TerminalSweep_TreeChange_NativeMatchesStateOnly()
+    {
+        var native = await RunNative("tree");
+        var stored = RunStateOnly("tree");
+        Assert.Equal(native.Completion, stored.Completion);
+        Assert.Equal(native.SecondSweepRepairKinds, stored.SecondSweepRepairKinds);
+    }
+
+    private static async Task<(CompletionOutcome Completion, string[] SecondSweepRepairKinds)> RunNative(string control)
     {
         using var fixture = new ExitReconcileBuildFixture();
         var invocation = await fixture.CompleteNativeDispatch();
-        ApplyControl(fixture, invocation, "missing");
+        ApplyControl(fixture, invocation, control);
         Assert.Equal(1, fixture.TerminalSweep(runner: fixture.ControlledCompletionRunner()));
-        return AssertMissingCompletion(fixture);
+        return AssertCompletion(fixture, control == "tree" ? invocation : null);
     }
 
-    private static (CompletionOutcome Completion, string[] SecondSweepRepairKinds) RunStateOnlyMissing()
+    private static (CompletionOutcome Completion, string[] SecondSweepRepairKinds) RunStateOnly(string control)
     {
         using var state = new StateOnlyExitReconcileFixture();
         var fixture = state.Inner;
         var invocation = state.Seed();
-        ApplyControl(fixture, invocation, "missing");
+        ApplyControl(fixture, invocation, control);
         Assert.Equal(1, fixture.TerminalSweep(runner: fixture.ControlledCompletionRunner()));
-        state.AssertOnlyReservedProcessIdentities(invocationRetained: false);
-        var outcome = AssertMissingCompletion(fixture);
+        state.AssertOnlyReservedProcessIdentities(invocationRetained: control == "tree");
+        var outcome = AssertCompletion(fixture, control == "tree" ? invocation : null);
         Assert.Equal(invocation.Worker.Pid, fixture.Task.LastProcess!.ChildProcessId);
         return outcome;
     }
 
-    private static (CompletionOutcome Completion, string[] SecondSweepRepairKinds) AssertMissingCompletion(
-        ExitReconcileBuildFixture fixture)
+    private static (CompletionOutcome Completion, string[] SecondSweepRepairKinds) AssertCompletion(
+        ExitReconcileBuildFixture fixture, WorkerBuildInvocation? retained)
     {
         var build = fixture.Build;
+        void AssertHistory(TaskSpec task)
+        {
+            if (retained is null)
+            {
+                Assert.Empty(task.WorkerBuildInvocations);
+                return;
+            }
+
+            var after = Assert.Single(task.WorkerBuildInvocations);
+            Assert.Equal(retained.Id, after.Id);
+            Assert.False(after.Consumed);
+            Assert.Equal(retained.Version, after.Version);
+        }
+
+        AssertHistory(fixture.Task);
         TerminalGoalSweepResult? secondSweep = null;
         var outcome = AssertPendingCompletion(fixture, afterReload: secondRunner =>
         {
@@ -59,9 +87,10 @@ public sealed class StateOnlyPendingEvidenceExitReconcileTests
             Assert.Equal(pending.Id, operation.Id);
             Assert.Equal(CompletionBuildEvidencePhase.Pending, operation.Phase);
             Assert.Equal(pending.TreeDigest, operation.TreeDigest);
-            Assert.Empty(stored.WorkerBuildInvocations);
+            AssertHistory(stored);
         });
-        Assert.Equal(0, outcome.StoredInvocationCount);
+        AssertHistory(build.Operations.Load(build.GoalId.Value).GetTask(build.GoalId, build.TaskId));
+        Assert.Equal(retained is null ? 0 : 1, outcome.StoredInvocationCount);
         Assert.NotNull(secondSweep);
         // Preserve one entry per reported repair so the comparison also checks multiplicity.
         var repairKinds = secondSweep.Goals.SelectMany(goal => goal.Repairs)
