@@ -7,13 +7,17 @@ public sealed class ConductorJudgePanelIncrementalTriggerTests
     public async Task IdleTickReadsNoLinesOrGoals()
     {
         using var h = new PanelIncrementalTestFixture();
+        var start = h.SourceLines();
         await h.Fixture.SaveCriteria();
+        const int escalationLines = 1;
         h.Escalate(1);
+        var appended = h.SourceLines() - start;
+        Assert.True(appended > escalationLines);
         h.Tick();
         var first = Assert.Single(h.Fixture.Panel.Store.Cases());
         Assert.Equal(h.FullReadKey(first.Key.TriggerId), first.Key);
-        Assert.Equal(1, h.Reads.EventLines);
-        Assert.Equal(1, h.Reads.ParsedLines);
+        Assert.Equal(appended, h.Reads.EventLines);
+        Assert.Equal(appended, h.Reads.ParsedLines);
         Assert.Equal(1, h.Reads.GoalReads);
         h.Reads.Reset();
         h.Tick();
