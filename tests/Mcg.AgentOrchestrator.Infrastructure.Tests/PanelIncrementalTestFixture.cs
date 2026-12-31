@@ -47,6 +47,25 @@ internal sealed class PanelIncrementalTestFixture : IDisposable
         return new(snapshot?.Id ?? trigger.GoalId, trigger.CandidateSha, trigger.BaseSha, criteria.Version,
             trigger.TriggerId, trigger.KindToken, Fixture.Packets.Build(trigger, criteria).Text);
     }
+    internal int SourceLines()
+    {
+        var journals = Directory.Exists(Fixture.Events)
+            ? Directory.EnumerateFiles(Fixture.Events, "*.jsonl")
+            : Enumerable.Empty<string>();
+        var conduct = Directory.EnumerateFiles(Fixture.Panel.Root, "conduct-events*.log");
+        var lines = 0;
+        foreach (var path in journals.Concat(conduct))
+        {
+            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            int value;
+            while ((value = file.ReadByte()) != -1)
+            {
+                if (value == '\n')
+                    lines++;
+            }
+        }
+        return lines;
+    }
     internal void LedgerSql(string sql)
     {
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
