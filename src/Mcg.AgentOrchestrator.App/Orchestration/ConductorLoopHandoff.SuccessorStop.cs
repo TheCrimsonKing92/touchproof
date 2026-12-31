@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -15,20 +16,28 @@ internal interface ISuccessorProcessHandle : IDisposable
     bool HasExited { get; }
     DateTimeOffset? StartedAt { get; }
     void KillTree();
+    void KillRoot() => throw new NotSupportedException();
     bool WaitForExit(int milliseconds);
 }
 
 internal static partial class ConductorLoopHandoff
 {
     internal static void StopFailedSuccessor(ConductorSupervisorProcessIdentity identity) =>
+        StopFailedSuccessor(identity, liveGateHolders: null, activeWorkers: null);
+
+    internal static void StopFailedSuccessor(ConductorSupervisorProcessIdentity identity,
+        Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders,
+        Func<IReadOnlyList<SpawnRegistryEntry>>? activeWorkers) =>
         StopFailedSuccessor(identity, SystemSuccessorProcessFacts.Instance, line =>
         {
             Console.WriteLine(line);
             Console.Out.Flush();
-        });
+        }, liveGateHolders, activeWorkers);
 
     internal static void StopFailedSuccessor(ConductorSupervisorProcessIdentity identity,
-        ISuccessorProcessFacts facts, Action<string> emit)
+        ISuccessorProcessFacts facts, Action<string> emit,
+        Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders = null,
+        Func<IReadOnlyList<SpawnRegistryEntry>>? activeWorkers = null)
     {
         if (identity.ProcessId == Environment.ProcessId)
             throw new InvalidOperationException("Refusing to stop the incumbent conductor process.");
@@ -47,8 +56,19 @@ internal static partial class ConductorLoopHandoff
         }
 
         // The handle keeps the observed process object; the timestamp is checked immediately before the stop.
-        process.KillTree();
-        if (!process.WaitForExit(5000) || !process.HasExited)
+        bool ConfirmExit() => process.WaitForExit(5000) && process.HasExited;
+        bool stopped;
+        if (OperatingSystem.IsWindows() && (liveGateHolders is not null || activeWorkers is not null))
+        {
+            stopped = ConductorForcedStop.Stop(identity.ProcessId, identity.StartedAt,
+                process.KillRoot, ConfirmExit, liveGateHolders, activeWorkers);
+        }
+        else
+        {
+            process.KillTree();
+            stopped = ConfirmExit();
+        }
+        if (!stopped)
             throw new InvalidOperationException(
                 $"Conduct loop successor pid {identity.ProcessId} did not terminate within 5 seconds.");
     }
@@ -133,6 +153,7 @@ internal static partial class ConductorLoopHandoff
         }
 
         public void KillTree() => process.Kill(entireProcessTree: true);
+        public void KillRoot() => process.Kill();
         public bool WaitForExit(int milliseconds) => process.WaitForExit(milliseconds);
         public void Dispose() => process.Dispose();
     }

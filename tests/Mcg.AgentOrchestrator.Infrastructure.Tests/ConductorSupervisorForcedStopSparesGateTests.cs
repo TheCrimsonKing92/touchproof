@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each tree owns its processes, events and attempt directory.
@@ -223,6 +226,97 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
         Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Holder));
         Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Custodian));
         Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.UnassociatedChild));
+    }
+
+    [Fact]
+    public async Task LoopStopFailedSuccessor_SparesRegisteredWorkerAndDescendants()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+
+        ConductorLoopHandoff.StopFailedSuccessor(
+            new ConductorSupervisorProcessIdentity(tree.Conductor.ProcessId, tree.Conductor.StartedAt),
+            liveGateHolders: null, activeWorkers: () => [WorkerEntry(tree.Holder)]);
+
+        AssertWorkerSpared(tree);
+    }
+
+    [Fact]
+    public async Task LoopStopFailedSuccessor_SparesLiveHolderAndCustodian()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+        var (lease, _) = tree.ClaimGate(grouped: false);
+
+        ConductorLoopHandoff.StopFailedSuccessor(
+            new ConductorSupervisorProcessIdentity(tree.Conductor.ProcessId, tree.Conductor.StartedAt),
+            liveGateHolders: () => AcceptanceHolderLease.LiveHolders(tree.Root, lease), activeWorkers: null);
+
+        AssertGateSpared(tree);
+    }
+
+    [Fact]
+    public async Task LoopStopFailedSuccessor_WithoutSources_StopsWholeTree()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+
+        ConductorLoopHandoff.StopFailedSuccessor(
+            new ConductorSupervisorProcessIdentity(tree.Conductor.ProcessId, tree.Conductor.StartedAt));
+
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Conductor));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.NonGate));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Holder));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.Custodian));
+        Assert.Equal(SpawnTrackedProcessStatus.DeadOrRecycled, Classify(tree.UnassociatedChild));
+    }
+
+    [Fact]
+    public async Task LoopStopFailedSuccessor_IdentityMismatch_LeavesProcessRunning()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+
+        ConductorLoopHandoff.StopFailedSuccessor(
+            new ConductorSupervisorProcessIdentity(tree.Conductor.ProcessId, tree.Conductor.StartedAt.AddTicks(-1)),
+            liveGateHolders: null, activeWorkers: () => []);
+
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Conductor));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.NonGate));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Holder));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.Custodian));
+        Assert.Equal(SpawnTrackedProcessStatus.LiveMatch, Classify(tree.UnassociatedChild));
+    }
+
+    [Fact]
+    public async Task CreateHandoffOptions_FailedSuccessorStop_SparesActiveWorkspaceWorker()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var tree = new StandInTree();
+        tree.Start();
+
+        var root = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+            var context = new CliExecutionContext(new AgentOrchestratorKernel(), workspace,
+                new InMemoryModelProviderRegistry([]), AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), null);
+            var options = CliConductLoopStartup.CreateHandoffOptions(context, [], Path.Combine(root, "stop"));
+            new SpawnRegistry(workspace.SqliteStatePath).Register($"{Guid.NewGuid():N}:{Guid.NewGuid():N}", tree.Holder);
+
+            options.StopFailedSuccessor!(new ConductorSupervisorProcessIdentity(tree.Conductor.ProcessId, tree.Conductor.StartedAt));
+
+            AssertWorkerSpared(tree);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(root);
+        }
     }
 
     private static SpawnRegistryEntry WorkerEntry(SpawnProcessIdentity identity) =>
