@@ -970,14 +970,14 @@ public sealed partial class AgentOrchestratorKernel
             task.RequiredRole == AgentRole.Reviewer &&
             workerBlockingFindings.Length > 0)
         {
-            var openIds = string.Join(
-                ", ",
-                workerBlockingFindings.Select(finding => finding.StableId));
+            var openIds = string.Join(", ", workerBlockingFindings.Select(finding => finding.StableId));
+            var findingDetails = string.Join("; ", workerBlockingFindings.Select(finding =>
+                $"{finding.StableId}: severity={finding.Severity.ToString().ToLowerInvariant()} category={FindingCategoryJsonConverter.ToWireValue(finding.Category)}"));
             ReportWorkerTaskProgress(
                 goalId,
                 task.Id,
                 WorkTaskStatus.Failed,
-                $"Reviewer WORKER_RESULT verdict rejected: merged structured finding state still has open blocking stable_id(s): {openIds}.");
+                $"Reviewer WORKER_RESULT verdict rejected: merged structured finding state still has open blocking stable_id(s): {openIds}; {findingDetails}.");
             return true;
         }
 
