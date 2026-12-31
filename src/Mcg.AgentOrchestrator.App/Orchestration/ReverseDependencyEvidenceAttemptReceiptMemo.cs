@@ -6,13 +6,27 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class ReverseDependencyEvidenceAttemptReceiptMemo
 {
-    internal static ReverseDependencyEvidenceAttemptReceiptMemo Shared { get; } = new();
-
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly StringComparer Paths = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    internal static ReverseDependencyEvidenceAttemptReceiptMemo Shared { get; } = new();
+
     private readonly object sync = new();
-    private readonly Dictionary<string, Dictionary<string, Entry>> windows = new(Paths);
+    private readonly Dictionary<string, Window> windows = new(Paths);
+    private readonly Func<string, (string[] Receipts, string[] Children)> list;
+
+    private sealed record Window(Dictionary<string, Entry> Receipts, Dictionary<string, Listing> Directories);
+    private sealed record Listing(DateTime Write, DateTime ScanStart, string[] Receipts, string[] Children);
+
+    internal ReverseDependencyEvidenceAttemptReceiptMemo(
+        Func<string, (string[] Receipts, string[] Children)>? list = null)
+    {
+        this.list = list ?? ListDirectory;
+    }
+
+    internal static (string[] Receipts, string[] Children) ListDirectory(string directory) =>
+        (Directory.GetFiles(directory, AttemptReceiptEnumerator.SearchPattern, SearchOption.TopDirectoryOnly),
+         Directory.GetDirectories(directory, "*", SearchOption.TopDirectoryOnly));
 
     private sealed record Entry(DateTime AttemptWrite, ConductorParallelAcceptanceAttempt Metadata,
         DateTime? ResultWrite = null, ConductorParallelAcceptanceRunArtifact? Result = null);
@@ -24,12 +38,13 @@ internal sealed class ReverseDependencyEvidenceAttemptReceiptMemo
         lock (sync)
         {
             windows.TryGetValue(root, out var previous);
-            var next = new Dictionary<string, Entry>(Paths);
+            var next = new Window(new(Paths), new(Paths));
             var attempts = new List<ReverseDependencyEvidenceCostInputs.Attempt>();
-            foreach (var path in AttemptReceiptEnumerator.Enumerate(root, bound))
+            foreach (var path in ReceiptPaths(root, previous, next))
             {
                 var write = File.GetLastWriteTimeUtc(path);
-                var entry = previous is not null && previous.TryGetValue(path, out var cached) && cached.AttemptWrite == write
+                if (write < bound.UtcDateTime) continue;
+                var entry = previous is not null && previous.Receipts.TryGetValue(path, out var cached) && cached.AttemptWrite == write
                     ? cached
                     : new Entry(write, Parse<ConductorParallelAcceptanceAttempt>(path, "attempt"));
                 if (entry.Metadata.CompletedAt is null) continue;
@@ -43,11 +58,47 @@ internal sealed class ReverseDependencyEvidenceAttemptReceiptMemo
                     if (ResultWrite(resultPath) != entry.ResultWrite) continue;
                 }
                 if (File.GetLastWriteTimeUtc(path) == write)
-                    next[path] = entry;
+                    next.Receipts[path] = entry;
             }
             // Publish only a complete scan. A failed enumeration cannot establish absence.
             windows[root] = next;
             return attempts;
+        }
+    }
+
+    private IEnumerable<string> ReceiptPaths(string root, Window? previous, Window next)
+    {
+        var scanStart = DateTime.UtcNow;
+        var pending = new Queue<string>();
+        pending.Enqueue(root);
+        while (pending.TryDequeue(out var directory))
+        {
+            Listing listing;
+            try
+            {
+                var write = Directory.GetLastWriteTimeUtc(directory);
+                // A racing write can share the timestamp observed before the original listing.
+                if (previous is not null && previous.Directories.TryGetValue(directory, out var cached)
+                    && cached.Write == write && write < cached.ScanStart.AddSeconds(-2))
+                {
+                    listing = cached;
+                }
+                else
+                {
+                    var (receipts, children) = list(directory);
+                    listing = new Listing(write, scanStart, receipts, children);
+                }
+            }
+            catch (DirectoryNotFoundException) when (directory != root)
+            {
+                continue;
+            }
+
+            next.Directories[directory] = listing;
+            foreach (var child in listing.Children)
+                pending.Enqueue(child);
+            foreach (var path in listing.Receipts)
+                yield return path;
         }
     }
 
