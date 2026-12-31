@@ -140,9 +140,13 @@ public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestS
     }
 
     [Fact]
-    public void GoalDispatchReadyBatchUnavailableFactsLaunchesNoGitAndMatchesStaticPreparation()
+    public void GoalReadyBatchUnavailableFactsMatchesStaticPathWithoutGit()
     {
-        var agents = new[] { TestSubscriptionAgent("planner", "Planner", AgentRole.Planner) };
+        var agents = new[]
+        {
+            TestSubscriptionAgent("researcher", "Researcher", AgentRole.Researcher),
+            TestSubscriptionAgent("planner", "Planner", AgentRole.Planner)
+        };
         var profiles = new WorkerProfileCatalog(
         [
             new WorkerProfile("test-subscription", "worker --model {subscriptionModelName} --reasoning {subscriptionReasoningEffort} --prompt {promptPath} --cd {workingDirectory}")
@@ -173,9 +177,14 @@ public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestS
             var home = OrchestratorHome.ForInstallRoot(root);
             var kernel = new AgentOrchestratorKernel(new TestClock(At));
             var task = new TaskSpec(new TaskId("abcdef1234567890abcdef1234567890"), "Check dispatch parity.", AgentRole.Planner);
-            var goal = kernel.CreateGoal(GoalKey, "Check dispatch parity", [task]);
+            var researcher = new TaskSpec(new TaskId("1234567890abcdef1234567890abcdef"), "Survey the repository.", AgentRole.Researcher);
+            var goal = kernel.CreateGoal(GoalKey, "Check dispatch parity", [researcher, task]);
             MarkGoalRefined(kernel, goal);
             kernel.ActivateGoal(goal.Id, agents);
+            // Give the sole ready Planner durable research so it needs no fresh git source inventory.
+            kernel.ReportTaskProgress(goal.Id, researcher.Id, WorkTaskStatus.Running, "Research started.");
+            CompleteResearcherArtifact(kernel, goal);
+            Assert.Equal(WorkTaskStatus.Completed, researcher.Status);
 
             WorkerProfileReadyBatchResult batch;
             var arguments = new ConcurrentQueue<string[]>();
@@ -223,7 +232,7 @@ public sealed class WorkerTargetRepositoryFactsParityTests : WorkerDispatchTestS
     }
 
     [Fact]
-    public void GoalDispatchReadyBatchWithoutFactsReadsRealBranchAndHead()
+    public void GoalReadyBatchWithoutFactsReadsSeededWorktreeBranchAndHead()
     {
         var (root, facts) = RealWorktree();
         var workspace = CreateRefinedWorkspace(root);
