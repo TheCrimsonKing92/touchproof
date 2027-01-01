@@ -91,7 +91,7 @@ public static class AgentOutputDirectives
         "Use bare criterion number followed by a period. " +
         "`plan=`: non-empty one-sentence summary on that same line; detail bullets that follow must not begin with a digit and a period. " +
         "An undecidable criterion does not block other criteria and requires `blockers: none` when no operator action is needed. " +
-        "Repeat `PLANNER_EVIDENCE_REQUEST:` JSON-object lines per criterion_index/evidence_key (max 16 lines/65536 UTF-8 payload bytes total). " +
+        "Repeat `PLANNER_EVIDENCE_REQUEST:` JSON-object lines for Acceptance gate/Operator only; skip workers (≤16 lines/65536 UTF-8 bytes). " +
         "Mix historical/future Acceptance/Operator items; none only alone; no substantive HUMAN_INPUT. " +
         "Each object requires criterion_index, evidence_key, availability, needed, and reason; needed is a non-empty string naming the evidence, never true or false. " +
         "In that directive criterion_index is the 1-based criterion number used on the mapping lines, so the first criterion is 1; this differs from the 0-based criterion_index of criteria_verdicts. " +

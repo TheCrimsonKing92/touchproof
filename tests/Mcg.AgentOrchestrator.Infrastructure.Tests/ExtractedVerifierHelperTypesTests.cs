@@ -32,7 +32,8 @@ public sealed class ExtractedVerifierHelperTypesTests
             "infrastructure tests", new GoalAcceptanceVerifier.CommandResult(1, string.Empty), []);
 
         Assert.Equal(
-            "[FAIL] infrastructure tests: failed — no TRX produced (shard was killed or crashed before reporter flushed)",
+            "[FAIL] infrastructure tests: failed — no TRX produced (shard was killed or crashed before reporter flushed)" + Environment.NewLine +
+            "reason: host-exited code=1; elapsed=unknown; stdout=0 bytes; stderr=0 bytes; last started test unknown",
             output);
     }
 
