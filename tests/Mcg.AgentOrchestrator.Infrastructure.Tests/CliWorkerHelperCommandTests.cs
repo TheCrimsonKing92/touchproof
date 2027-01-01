@@ -40,6 +40,30 @@ public sealed class CliWorkerHelperCommandTests : IDisposable
         Assert.Equal(before.Append("accepted result.json").Order(StringComparer.Ordinal), Files(_root));
     }
 
+    [Fact]
+    public async Task Submit_UnsupportedFixtureProject_RejectsWithAcceptedForms()
+    {
+        const string project = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/RealProcessShardProbe/Mcg.AgentOrchestrator.RealProcessShardProbe.csproj";
+        var file = Path.Combine(_root, project);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, string.Empty);
+        Directory.CreateDirectory(Path.Combine(_root, "config"));
+        const string manifest = "config/acceptance-manifest.json";
+        File.Copy(Path.Combine(VerifiedRepositoryRoot.Find(), manifest), Path.Combine(_root, manifest));
+        var forms = GoalAcceptanceVerifier.FocusedEvidenceSupportedProjectForms(AcceptanceGateEngineSettings.Load(_root));
+        File.WriteAllText(Path.Combine(_root, "input file.json"),
+            WorkerResultSubmissionTests.Fixture.Replace(WorkerResultSubmissionTests.Project, project, StringComparison.Ordinal));
+        var path = Path.Combine(_root, "result.json");
+
+        var result = await CliChildProcessRunner.RunAsync(AppStart(_root, SubmissionArguments(_root, path)));
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StandardOutput);
+        Assert.Contains($"REJECTED: findings[0].evidence_request.selections[0].test_project unsupported for focused evidence: {project}. Accepted forms: {forms}",
+            result.StandardError);
+        Assert.False(File.Exists(path));
+    }
+
     [Theory]
     [InlineData("invalid", 1, "REJECTED:")]
     [InlineData("missing-option", 2, "REJECTED: usage:")]
