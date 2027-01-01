@@ -112,14 +112,54 @@ public sealed class FocusedReverseDependentLaneSplitterTests
     [InlineData(-1d)]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
-    public void UnpricedClassSchedulesFullGateWithKnownSubtotal(double? unavailable)
+    [InlineData(double.NegativeInfinity)]
+    public void UnpricedClassSchedulesItsOwnShard(double? unavailable)
     {
         var timings = new Dictionary<string, double> { ["Estimated"] = 7 };
         if (unavailable is { } value) timings.Add("Unestimated", value);
         var focused = Focused("Estimated", "Unestimated");
 
-        AssertFullGate(focused, new AcceptanceClassDurationHistoryAdapter(timings), null,
-            "total estimate unknown", "known subtotal 7 seconds", "no usable estimate for Unestimated");
+        var expansion = FocusedReverseDependentLaneSplitter.Plan(focused, Broad, Pool, 10, 10,
+            new AcceptanceClassDurationHistoryAdapter(timings), ["Estimated", "Unestimated"]);
+
+        Assert.Null(expansion.FullGateReason);
+        Assert.Equal(new[] { "FullyQualifiedName=Estimated", "FullyQualifiedName=Unestimated" },
+            Schedule(focused, expansion).Select(check => check.Arguments[3]).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Missing", "no usable estimate for Missing")]
+    [InlineData("Category=Fast", "unsupported class selection filter")]
+    public void UnknownCoverageRequiresFullGate(string term, string reason)
+    {
+        var focused = Focused("Untimed", term);
+        var expansion = FocusedReverseDependentLaneSplitter.Plan(focused, Broad, Pool, 10, 10,
+            new AcceptanceClassDurationHistoryAdapter(new Dictionary<string, double>()), ["Untimed"]);
+
+        Assert.Same(Broad, Assert.Single(expansion.Checks));
+        Assert.Contains(reason, expansion.FullGateReason);
+        Assert.DoesNotContain("Untimed", expansion.FullGateReason);
+    }
+
+    [Theory]
+    [InlineData(115.7, new double[] { 60.2, 35.5, 20 })]
+    [InlineData(9371.6, new double[] { 1800, 1500, 1200, 1100, 1000, 900, 800, 571.6, 300, 200 })]
+    public void RecordedPlansDispatchEachMatchedClassOnce(double subtotal, double[] seconds)
+    {
+        Assert.Equal(subtotal, seconds.Sum(), 1);
+        var pool = Enumerable.Range(1, 8).Select(i => new AcceptanceTestLane($"Balanced {i}", "")).ToArray();
+        var timings = seconds.Select((duration, i) => (Name: $"Tests.Known{i}", Duration: duration))
+            .ToDictionary(item => item.Name, item => item.Duration);
+        string[] inventory = [.. timings.Keys, "Tests.Untimed"];
+        var focused = Focused(inventory);
+        var expansion = FocusedReverseDependentLaneSplitter.Plan(focused, Broad, pool, 2400, 2400,
+            new AcceptanceClassDurationHistoryAdapter(timings), inventory);
+
+        Assert.Null(expansion.FullGateReason);
+        var filters = Schedule(focused, expansion).Select(check => check.Arguments[3]).ToArray();
+        Assert.Contains("FullyQualifiedName=Tests.Untimed", filters);
+        Assert.Equal(inventory.Select(name => "FullyQualifiedName=" + name).Order(StringComparer.Ordinal),
+            filters.SelectMany(filter => filter.Split('|')).Order(StringComparer.Ordinal));
     }
 
     [Theory]
@@ -205,17 +245,18 @@ public sealed class FocusedReverseDependentLaneSplitterTests
                 ["Tests.AlphaTests"] = 36
             });
             var settings = new AcceptanceGateEngineSettings { Timeouts = new() { DefaultMinutes = 1 } };
+            var layout = reinclude ? new AcceptanceBalancedLaneLayout(5, 1,
+                Pool.Select(lane => new AcceptanceBalancedLanePrediction(lane.Name, 50, [])).ToArray(), "Residual", []) : null;
             var expansion = FocusedReverseDependentLaneSplitter.Resolve([focused], [Broad], Policy,
-                new AcceptanceBalancedLaneExpansion(Pool, null), settings, root,
+                new AcceptanceBalancedLaneExpansion(Pool, layout), settings, root,
                 sourceTexts: shareSourceTexts ? new SelectionSourceTexts() : null, history: history);
 
             Assert.NotNull(expansion);
             if (reinclude)
             {
-                var reason = Assert.IsType<string>(expansion.FullGateReason);
-                Assert.Contains("known subtotal 36 seconds", reason);
-                Assert.Contains("no usable estimate for Tests.AlphaTestsCli", reason);
-                Assert.DoesNotContain("AlphaTestsOther", reason);
+                Assert.Null(expansion.FullGateReason);
+                Assert.Equal(new[] { "FullyQualifiedName=Tests.AlphaTests", "FullyQualifiedName=Tests.AlphaTestsCli" },
+                    Schedule(focused, expansion).Select(check => check.Arguments[3]).Order(StringComparer.Ordinal));
             }
             else
             {

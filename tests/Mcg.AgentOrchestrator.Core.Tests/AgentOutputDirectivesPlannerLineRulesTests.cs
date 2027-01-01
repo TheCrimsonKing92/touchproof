@@ -52,6 +52,15 @@ public sealed class AgentOutputDirectivesPlannerLineRulesTests
     }
 
     [Xunit.Fact]
+    public void PlannerEvidenceLinesDescribeExecutionOwnership()
+    {
+        var directive = PlannerDirective();
+        Xunit.Assert.Contains("for Acceptance gate/Operator only", directive, StringComparison.Ordinal);
+        Xunit.Assert.Contains("skip workers", directive, StringComparison.Ordinal);
+        Xunit.Assert.DoesNotContain("per criterion_index/evidence_key", directive, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
     public void PlannerDirectiveRetainsRequiredPlanAndEvidenceRules()
     {
         var directive = PlannerDirective();
@@ -64,7 +73,7 @@ public sealed class AgentOutputDirectivesPlannerLineRulesTests
             "Map every numbered acceptance criterion, and state valid/invalid premise evidence, backticked file/symbol citations, the owner/lifecycle decision, external and unhappy-path contracts, integration sequence, ",
             "For every criterion mapping use `disposition=planned; plan=<mapping>` or `disposition=undecidable; would-settle=<evidence>; required-source=<producer/store>; unavailable-because=<reason>`. ",
             "An undecidable criterion does not block other criteria and requires `blockers: none` when no operator action is needed. ",
-            "Repeat `PLANNER_EVIDENCE_REQUEST:` JSON-object lines per criterion_index/evidence_key (max 16 lines/65536 UTF-8 payload bytes total). ",
+            "Repeat `PLANNER_EVIDENCE_REQUEST:` JSON-object lines for Acceptance gate/Operator only; skip workers (≤16 lines/65536 UTF-8 bytes). ",
             "Mix historical/future Acceptance/Operator items; none only alone; no substantive HUMAN_INPUT. ",
             "Each object requires criterion_index, evidence_key, availability, needed, and reason; needed is a non-empty string naming the evidence, never true or false. ",
             "Unreadable store: availability=retrievable plus store. Never-recorded: prefer undecidable; operator action requires availability=never-recorded, no store. ",

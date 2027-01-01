@@ -304,7 +304,7 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
     }
 
     [Fact]
-    public async Task AnswerAfterGatePassOnNewerHeadPrintsRebindBeforeGatedRecordCommand()
+    public async Task AnswerAfterGatePassOnNewerHeadRebindsAndPrintsGatedRecordCommand()
     {
         using var scenario = new Scenario();
         var bound = scenario.CurrentObligation;
@@ -320,12 +320,11 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
         var applied = await scenario.SingleIntent();
 
         Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
-        Assert.Equal(bound, scenario.CurrentObligation);
+        Assert.Equal(OtherCandidate, scenario.CurrentObligation.ExpectedCandidateSha);
+        Assert.DoesNotContain("criterion-evidence-map", applied.Outcome);
         var goalId = scenario.Goal.Id.Value;
-        var rebind = $"criterion-evidence-map --goal {goalId} --criterion 2 --version {bound.CriterionVersion} " +
-            $"operator \"{Scope}\" {bound.Id} {OtherCandidate}";
         var record = $"criterion-evidence-record --goal {goalId} {bound.Id} operator {OtherCandidate} <receipt-id>";
-        Assert.Contains($"`{rebind}`; then Operator record: `{record}", applied.Outcome);
+        Assert.Contains($"Operator record: `{record}", applied.Outcome);
         Assert.DoesNotContain($"operator {Candidate} <receipt-id>", applied.Outcome);
     }
 

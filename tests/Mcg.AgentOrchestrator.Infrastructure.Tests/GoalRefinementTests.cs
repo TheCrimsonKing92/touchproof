@@ -1877,6 +1877,117 @@ public sealed class GoalRefinementTests
         return (workspace, goal, store);
     }
 
+    private static async Task<(OrchestratorWorkspace Workspace, AgentOrchestratorKernel Kernel, Goal Goal, CollaborationItemStore Store)>
+        ReviseActiveGoalWithClarificationsAsync()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(CreateTempDirectory());
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Benchmark throughput");
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        foreach (var topic in new[] { "host", "sample-size" })
+        {
+            await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+                topic, $"Question: Choose {topic}?", SpecClarificationKey.Build(goal.Id, topic));
+        }
+
+        kernel.ReviseGoalBrief(goal.Id, "Measure throughput on the test host");
+        goal = kernel.GetGoal(goal.Id);
+        Xunit.Assert.Equal(2, goal.AuthoritativeBrief.Version);
+        Xunit.Assert.NotEqual(GoalStatus.Draft, goal.Status);
+        foreach (var item in await store.ListAsync(goal.Id.Value))
+            await SetClarificationRaisedAtAsync(workspace, item.Id, goal.AuthoritativeBrief.RecordedAt.AddTicks(-1));
+        return (workspace, kernel, goal, store);
+    }
+
+    [Xunit.Fact]
+    public async Task TickFactsSupersedePriorBriefClarificationsSoRevisedGoalLeavesAwaitingClarification()
+    {
+        var (workspace, _, goal, store) = await ReviseActiveGoalWithClarificationsAsync();
+        var before = await store.ListAsync(goal.Id.Value);
+        Xunit.Assert.Equal(2, before.Count);
+        Xunit.Assert.All(before, item => Xunit.Assert.Equal(CollaborationItemStatus.Raised, item.Status));
+        var open = GoalRefinementGate.HasOpenClarification(workspace, goal);
+        Xunit.Assert.True(open);
+        Xunit.Assert.Equal(GoalLifecycleState.AwaitingClarification,
+            GoalLifecycle.ResolveState(goal, new GoalLifecycleFacts(HasOpenClarification: open)));
+
+        var pending = GoalRefinementGate.HasOpenClarificationAfterPriorBriefSupersession(workspace, goal);
+
+        Xunit.Assert.False(pending);
+        var after = (await store.ListAsync(goal.Id.Value)).ToDictionary(item => item.Id);
+        foreach (var original in before)
+        {
+            var item = after[original.Id];
+            Xunit.Assert.Equal(CollaborationItemStatus.Resolved, item.Status);
+            Xunit.Assert.StartsWith("item-superseded", item.Resolution!, StringComparison.Ordinal);
+        }
+        Xunit.Assert.NotEqual(GoalLifecycleState.AwaitingClarification,
+            GoalLifecycle.ResolveState(goal, new GoalLifecycleFacts(HasOpenClarification: pending)));
+    }
+
+    [Xunit.Fact]
+    public Task TickFactsKeepClarificationRaisedAtCurrentBriefCutoffOpen() =>
+        AssertCurrentClarificationBlocksAsync(0);
+
+    [Xunit.Fact]
+    public Task TickFactsKeepClarificationRaisedAfterCurrentBriefCutoffOpen() =>
+        AssertCurrentClarificationBlocksAsync(1);
+
+    private static async Task AssertCurrentClarificationBlocksAsync(int ticksAfterCutoff)
+    {
+        var (workspace, _, goal, store) = await ReviseActiveGoalWithClarificationsAsync();
+        var current = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+            "api-version", "Question: Which API version?", SpecClarificationKey.Build(goal.Id, "api-version"));
+        await SetClarificationRaisedAtAsync(workspace, current.Id,
+            goal.AuthoritativeBrief.RecordedAt.AddTicks(ticksAfterCutoff));
+
+        var pending = GoalRefinementGate.HasOpenClarificationAfterPriorBriefSupersession(workspace, goal);
+
+        Xunit.Assert.True(pending);
+        var remaining = Xunit.Assert.Single(await store.ListAsync(goal.Id.Value),
+            item => item.Status == CollaborationItemStatus.Raised);
+        Xunit.Assert.Equal(current.Id, remaining.Id);
+        Xunit.Assert.Equal(GoalLifecycleState.AwaitingClarification,
+            GoalLifecycle.ResolveState(goal, new GoalLifecycleFacts(HasOpenClarification: pending)));
+    }
+
+    [Xunit.Fact]
+    public async Task BoardAndMonitoringReadsLeavePriorBriefClarificationOpenAndUnwritten()
+    {
+        var (workspace, kernel, goal, store) = await ReviseActiveGoalWithClarificationsAsync();
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(kernel);
+        var before = await store.ListAsync(goal.Id.Value);
+        Xunit.Assert.Equal(2, before.Count);
+
+        async Task AssertStillOpenAsync()
+        {
+            var items = (await store.ListAsync(goal.Id.Value)).ToDictionary(item => item.Id);
+            Xunit.Assert.Equal(before.Count, items.Count);
+            foreach (var original in before)
+            {
+                var item = items[original.Id];
+                Xunit.Assert.Equal(CollaborationItemStatus.Raised, item.Status);
+                Xunit.Assert.Null(item.Resolution);
+                Xunit.Assert.Empty(item.AnswerHistory ?? []);
+            }
+        }
+
+        var output = CaptureConsole(() => GoalBoardCommand.Run(
+            ["goals", "--board", "--all"], repository, workspace,
+            processSnapshotFactory: () => ProcessCommandLineSnapshot.Empty));
+        Xunit.Assert.Contains("attention=2", output, StringComparison.Ordinal);
+        await AssertStillOpenAsync();
+
+        Xunit.Assert.True(GoalMonitoringSubscriptionCommand.ReadLifecycleFacts(workspace, goal).HasOpenClarification);
+        await AssertStillOpenAsync();
+        Xunit.Assert.Contains(goal.Id, GoalRefinementGate.OpenClarificationGoalIds(workspace, [goal.Id]));
+        await AssertStillOpenAsync();
+
+        Xunit.Assert.False(GoalRefinementGate.HasOpenClarificationAfterPriorBriefSupersession(workspace, goal));
+    }
+
     [Xunit.Fact]
     public async Task RevisedBriefSupersedesPriorVersionClarificationsInTheEvaluatingTick()
     {

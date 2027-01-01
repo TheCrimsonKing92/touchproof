@@ -304,6 +304,81 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
                 row.Contains(state) && row.Contains(exit) && row.Contains(writer) && row.Contains("3-tick"));
     }
 
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void ExpirySeatsFourthGoal()
+    {
+        using var fixture = new Fixture(protectedHead: false, goalCount: 4);
+        var reserved = fixture.Goals[3];
+        ExpireReservation(fixture, reserved);
+
+        fixture.Tick();
+
+        var train = Assert.Single(fixture.Trains);
+        Assert.Contains(reserved.Id, train);
+        Assert.Contains(fixture.Goals[0].Id, train);
+        Assert.DoesNotContain(fixture.Lines, line => line.Contains("result=not-seated"));
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void ExpiryLogsExclusionOnce()
+    {
+        using var fixture = new Fixture();
+        var reserved = fixture.Goals[0];
+        ExpireReservation(fixture, reserved);
+
+        fixture.Tick();
+
+        var line = Assert.Single(fixture.Lines, entry => entry.Contains("result=not-seated"));
+        Assert.Contains($"reserved={reserved.Id.Value[..8]} filter=OwnerProtectedPath", line);
+        Assert.DoesNotContain(reserved.Id, fixture.Trains.SelectMany(train => train));
+        fixture.Lines.Clear();
+        fixture.Tick();
+        Assert.DoesNotContain(fixture.Lines, entry => entry.Contains("result=not-seated"));
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void ExpiryLogsBypassSeniorityOnce()
+    {
+        using var fixture = new Fixture(protectedHead: false);
+        var reserved = fixture.Goals[2];
+        ExpireReservation(fixture, reserved);
+        var senior = fixture.Goals[0].Id;
+        fixture.Loop.BypassSeniority.RecordRepairPendingOldest(senior);
+        fixture.Loop.BypassSeniority.RecordAdmission(fixture.Goals[1].Id, senior, 0, []);
+
+        fixture.Tick();
+
+        Assert.Empty(fixture.Trains);
+        var line = Assert.Single(fixture.Lines, entry => entry.Contains("result=not-seated"));
+        Assert.Contains($"reserved={reserved.Id.Value[..8]} filter=bypass-seniority", line);
+        fixture.Lines.Clear();
+        fixture.Tick();
+        Assert.DoesNotContain(fixture.Lines, entry => entry.Contains("result=not-seated"));
+    }
+
+    private static void ExpireReservation(Fixture fixture, Goal reserved)
+    {
+        fixture.RecordPassedFinding(reserved);
+        fixture.Occupied = true;
+        var peer = fixture.Goals.First(goal => goal.Id != reserved.Id);
+        for (var age = 1; age <= 3; age++)
+        {
+            fixture.Lines.Clear();
+            fixture.Tick();
+            Assert.Empty(fixture.Trains);
+            Assert.Contains(fixture.Lines, line => IsReservationHold(line, peer, reserved, age));
+            fixture.Occupied = false;
+            fixture.BlockedCandidate = reserved.Id;
+        }
+        Assert.Contains(fixture.Lines, line => line.Contains("result=released reason=expired") &&
+            line.Contains($"reserved={reserved.Id.Value[..8]} age=3"));
+        fixture.Lines.Clear();
+        fixture.BlockedCandidate = null;
+    }
+
     private static bool IsReservationHold(string line, Goal goal, Goal reserved, int age) =>
         line.Contains($"result=held reason=solo-repair-passed-pair-reservation goal={goal.Id.Value[..8]} " +
             $"reserved={reserved.Id.Value[..8]} age={age}/3");
@@ -371,8 +446,8 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
                 return goal;
             }).ToArray();
             Paths = Goals.Select((goal, index) => (goal.Id, Paths: (IReadOnlyList<string>)
-                ((index == 0 && protectedHead) || index == 3 ? ["config/acceptance-manifest.json"] :
-                    [$"tests/{new[] { "Mcg.AgentOrchestrator.TestSupport", "Mcg.AgentOrchestrator.Core.Tests", "Mcg.AgentOrchestrator.Infrastructure.Tests" }[index]}/Waiter.cs"])))
+                ((index == 0 && protectedHead) || (index == 3 && extraProtectedGoal) ? ["config/acceptance-manifest.json"] :
+                    [$"tests/{new[] { "Mcg.AgentOrchestrator.TestSupport", "Mcg.AgentOrchestrator.Core.Tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Mcg.TestAnalyzers.Tests" }[index]}/Waiter.cs"])))
                 .ToDictionary(item => item.Id, item => item.Paths);
             foreach (var goal in Goals)
             {

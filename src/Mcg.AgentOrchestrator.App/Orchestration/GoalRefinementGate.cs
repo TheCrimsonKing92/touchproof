@@ -185,6 +185,12 @@ internal static class GoalRefinementGate
         return true;
     }
 
+    public static bool HasOpenClarificationAfterPriorBriefSupersession(OrchestratorWorkspace workspace, Goal goal)
+    {
+        PriorBriefClarificationSupersession.Apply(workspace, goal);
+        return HasOpenClarification(workspace, goal);
+    }
+
     public static bool HasOpenClarification(OrchestratorWorkspace workspace, Goal goal) =>
         CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory)
             .ListSummariesAsync(goal.Id.Value).GetAwaiter().GetResult()

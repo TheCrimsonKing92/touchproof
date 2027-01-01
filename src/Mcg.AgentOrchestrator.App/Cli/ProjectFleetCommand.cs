@@ -42,7 +42,7 @@ internal static class ProjectFleetCommand
         Console.CancelKeyPress += cancel;
         try
         {
-            var supervisor = new ProjectFleetSupervisor(new SystemConductorSupervisorProcessHost(),
+            var supervisor = new ProjectFleetSupervisor(new FleetProjectProcessHost(registry.ListProjects),
                 ProjectEnvironmentResolver.CreateSystem(), null,
                 () => SystemConductorSupervisorHandoffSeam.ReadOwnBuild().CommitSha, homeRoot);
             return RunAsync(registry.ListProjects(), supervisor, output, cancellation.Token).GetAwaiter().GetResult();

@@ -798,6 +798,10 @@ internal static partial class TerminalGoalSweep
                 }
             }
 
+            var dispatchTime = DateTimeOffset.UtcNow;
+            var dispatchableTask = hasTerminalTaskDesync
+                ? TerminalGoalDispatchableDesyncCheck.FindCandidate(goal, dispatchTime)
+                : null;
             if ((!blockedByDirtyWorktree || AgentOrchestratorKernel.IsReopenProtectedGoalStatus(goal.Status)) &&
                 (!branchFacts.BranchAlreadyLanded || AgentOrchestratorKernel.IsReopenProtectedGoalStatus(goal.Status)) &&
                 TryBuildTerminalLiveDispatchBlocker(goal, prefix, out var liveDispatchEvidence, out var liveDispatchCommand))
@@ -811,6 +815,8 @@ internal static partial class TerminalGoalSweep
             }
             else if (!blockedByDirtyWorktree &&
                      !branchFacts.BranchAlreadyLanded &&
+                     // Only conductor ticks supply the precomputed goal observation.
+                     (buildRootGoalObservation is null || dispatchableTask is null) &&
                      onlyGoalId is null &&
                      !branchFacts.HasRegisteredWorktree &&
                      !branchFacts.HasGoalBranch &&
@@ -824,9 +830,27 @@ internal static partial class TerminalGoalSweep
                     goal.Id,
                     prefix));
             }
+            const string reopenReason = "terminal stale-goal sweep: reopened terminal goal with non-terminal task(s).";
+            // Repair before cleanup can remove the workspace needed by assigned work.
+            if (dispatchableTask is not null &&
+                !blockedByDirtyWorktree && blockers.Count == 0 && !branchFacts.BranchAlreadyLanded)
+            {
+                var hold = TerminalGoalDispatchableDesyncCheck.Repair(kernel, goal, dispatchableTask, reopenReason, dispatchTime);
+                if (hold is not null)
+                    blockers.Add(new TerminalGoalSweepBlocker("terminal-dispatchable-desync-unrepaired",
+                        hold, $"recover {prefix}", goal.Id, prefix));
+                else
+                {
+                    repairs.Add(new TerminalGoalSweepRepair("terminal-task-desync",
+                        $"{desyncEvidence}; action=reopen", $"conduct {prefix} --loop"));
+                    goal = kernel.GetGoal(originalGoal.Id);
+                    branchFacts = branchFactIndex.BuildGoalBranchFacts(goal);
+                    hasTerminalTaskDesync = false;
+                }
+            }
             if (!blockedByDirtyWorktree &&
                 blockers.Count == 0 &&
-                originalGoal.Status is GoalStatus.Cancelled or GoalStatus.Failed or GoalStatus.Superseded &&
+                goal.Status is GoalStatus.Cancelled or GoalStatus.Failed or GoalStatus.Superseded &&
                 (GoalWorktrees.TryResolve(executionDirectory, goal.Id) is not null ||
                  branchFactIndex.HasGoalBranch(GoalWorktrees.BranchName(goal.Id)) ||
                  Directory.Exists(GoalWorktrees.WorktreePath(executionDirectory, goal.Id))))
@@ -866,7 +890,7 @@ internal static partial class TerminalGoalSweep
                      blockers.Count == 0 &&
                      !branchFacts.BranchAlreadyLanded &&
                      hasTerminalTaskDesync &&
-                     kernel.NormalizeGoalLifecycleState(goal.Id, "terminal stale-goal sweep: reopened terminal goal with non-terminal task(s)."))
+                     kernel.NormalizeGoalLifecycleState(goal.Id, reopenReason))
             {
                 repairs.Add(new TerminalGoalSweepRepair(
                     "terminal-task-desync",

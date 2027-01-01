@@ -68,7 +68,9 @@ internal sealed partial class OperatorIntentCoordinator
         string? orchestratorDirectory = null,
         int ticksExaminedLimit = TaskIntentAdmissionLimits.DefaultTicksExaminedLimit,
         string? executionDirectory = null,
-        Func<Goal, (string ExecutionDirectory, string IntegrationBranch)?>? rebindCarryContext = null)
+        Func<Goal, (string ExecutionDirectory, string IntegrationBranch)?>? rebindCarryContext = null,
+        Func<Goal, ConductorParallelAcceptanceAttempt?>? failedPreReviewHold = null,
+        Func<Goal, ConductorParallelAcceptanceAttempt, bool>? requestFailedPreReviewRegate = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ticksExaminedLimit);
         _ticksExaminedLimit = ticksExaminedLimit;
@@ -86,7 +88,8 @@ internal sealed partial class OperatorIntentCoordinator
         _adjudication = decisions is null ? null : new OperatorIntentAdjudication(
             decisions, goalStateVersionResolver!, evidenceResolver ?? new AdjudicationEvidenceResolver(),
             goalHeadResolver, apparatusRegateIndex, apparatusRegateCap, hasLiveAcceptanceAttempt,
-            passedGateHold, requestPassedGateRegate, executionDirectory);
+            passedGateHold, requestPassedGateRegate, executionDirectory,
+            failedPreReviewHold, requestFailedPreReviewRegate, orchestratorDirectory);
     }
 
     private static Func<string, CancellationToken, Task<long?>> BuildGoalStateVersionReader(string stateDirectory)
@@ -104,6 +107,7 @@ internal sealed partial class OperatorIntentCoordinator
         var solo = new ConductorParallelAcceptanceAttemptCoordinator(
             Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts"), workspace.IntegrationBranch, workspace.ExecutionDirectory);
         var grouped = OwnedChildAttemptCoordinatorFactory.CreateGroupedGate(workspace, null);
+        var preReview = OwnedChildAttemptCoordinatorFactory.CreateFocusedEvidence(workspace, null);
         var events = new ConductEventLogWriter(workspace.ConductEventsLogPath);
         var executorsPath = RemoteLaneExecutorConfiguration.ResolveStorePath(workspace.ExecutionDirectory);
         var executorSettings = new ExecutorSettingIntentHandler(executorsPath, workspace.ConductEventsLogPath,
@@ -124,6 +128,9 @@ internal sealed partial class OperatorIntentCoordinator
             evidenceResolver: new AdjudicationEvidenceResolver(workspace.OrchestratorDirectory),
             apparatusRegateIndex: ConductorStewardCaseDSources.CreateIndex(workspace),
             hasLiveAcceptanceAttempt: BuildLiveAcceptanceAttemptQuery(solo),
+            failedPreReviewHold: goal => preReview.TryReadLatest(goal.Id.Value),
+            requestFailedPreReviewRegate: (goal, attempt) => preReview.TryRequestFailedPreReviewRegate(
+                goal, attempt.AttemptId, attempt.BranchHeadSha!, () => ResolveGoalHead(workspace.ExecutionDirectory, goal.Id)),
             passedGateHold: goal => PassedGateRegateAdmission.Resolve(goal, solo.TryReadLatest(goal.Id.Value),
                 ResolveGoalHead(workspace.ExecutionDirectory, goal.Id)),
             requestPassedGateRegate: (goal, hold, detail) =>
@@ -158,7 +165,7 @@ internal sealed partial class OperatorIntentCoordinator
                 workspace.IntegrationBranch, (g, t, n, k, c) => throw new InvalidOperationException("Intent application cannot retry integration."),
                 _ => throw new InvalidOperationException("Intent application cannot dispatch integration."), statePath: workspace.SqliteStatePath),
             GateCancellation = new(solo, grouped, events),
-            MainFix = new([solo, OwnedChildAttemptCoordinatorFactory.CreateFocusedEvidence(workspace, null)], grouped, workspace),
+            MainFix = new([solo, preReview], grouped, workspace),
             AttributionResolution = new(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName),
                 goal => ConductorGitRevisionReader.TryReadGoalPair(workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id)),
             LandingRepair = new(workspace, OrchestratorProjectRegistry.CreateDefault()),
@@ -654,6 +661,27 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Completed goals accept only evidence for their declared post-landing duties.");
     }
 
+    private CriterionEvidenceObligation MapCriterionEvidenceWithCarry(
+        AgentOrchestratorKernel kernel, Goal goal, CriterionEvidenceMappingOperatorIntentPayload mapping, string actor)
+    {
+        var carry = OperatorEvidenceRebindCarry.Plan(goal, mapping, _rebindCarryContext);
+        var mapped = kernel.MapCriterionEvidenceOwner(
+            goal.Id,
+            mapping.CriterionIndex,
+            mapping.CriterionVersion,
+            mapping.Owner,
+            actor,
+            mapping.RequiredScope,
+            mapping.FindingStableId,
+            mapping.CandidateSha);
+        if (carry is null)
+            return mapped;
+
+        return kernel.RecordCriterionEvidence(
+            goal.Id, carry.ObligationId, CriterionEvidenceOwner.Operator, carry.CandidateSha,
+            carry.ReceiptId, mapped.RequiredScope, passed: true, detail: carry.Detail);
+    }
+
     private void Apply(
         AgentOrchestratorKernel kernel,
         Goal goal,
@@ -735,22 +763,7 @@ internal sealed partial class OperatorIntentCoordinator
                 return;
             case OperatorIntentVerbs.CriterionEvidenceMap:
                 var mapping = Deserialize<CriterionEvidenceMappingOperatorIntentPayload>(intent);
-                var carry = OperatorEvidenceRebindCarry.Plan(goal, mapping, _rebindCarryContext);
-                var mapped = kernel.MapCriterionEvidenceOwner(
-                    goal.Id,
-                    mapping.CriterionIndex,
-                    mapping.CriterionVersion,
-                    mapping.Owner,
-                    intent.Actor,
-                    mapping.RequiredScope,
-                    mapping.FindingStableId,
-                    mapping.CandidateSha);
-                if (carry is not null)
-                {
-                    kernel.RecordCriterionEvidence(
-                        goal.Id, carry.ObligationId, CriterionEvidenceOwner.Operator, carry.CandidateSha,
-                        carry.ReceiptId, mapped.RequiredScope, passed: true, detail: carry.Detail);
-                }
+                MapCriterionEvidenceWithCarry(kernel, goal, mapping, intent.Actor);
                 return;
             case OperatorIntentVerbs.CriterionEvidenceRecord:
                 var receipt = Deserialize<CriterionEvidenceReceiptOperatorIntentPayload>(intent);

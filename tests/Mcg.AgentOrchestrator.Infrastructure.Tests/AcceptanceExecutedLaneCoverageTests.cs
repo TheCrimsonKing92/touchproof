@@ -29,6 +29,10 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.NotEmpty(classes);
         Assert.Empty(CoverageErrors(lanes, classes));
         Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ReverseDependencyEvidenceGateClassEquivalenceTests).FullName!)).Name, StringComparison.Ordinal);
+        Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ReverseDependencyEvidenceGateClassPredicateTests).FullName!)).Name, StringComparison.Ordinal);
+        Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(AcceptanceMainVerificationFullVerificationOnlyTests).FullName!)).Name, StringComparison.Ordinal);
         var focusedExclusionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(FocusedEvidenceFullVerificationOnlyExclusionTests).FullName!));
@@ -109,6 +113,7 @@ public sealed class AcceptanceExecutedLaneCoverageTests
             lanes, typeof(AcceptanceImpactEscapedFailureReplayTests).FullName!)).Name, StringComparison.Ordinal);
         foreach (var balancedTest in new[]
                  {
+                     typeof(TerminalGoalDispatchableDesyncTickTests).FullName!,
                      typeof(ReviewFindingScopeGrantRouteTests).FullName!,
                      typeof(AuthorBriefDraftPinnedTestScopeTests).FullName!,
                      typeof(ProjectIdleStopMonitorTests).FullName!, typeof(ProjectFleetRollingRestartTests).FullName!,

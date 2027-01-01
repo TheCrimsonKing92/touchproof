@@ -1,12 +1,5 @@
 namespace Mcg.AgentOrchestrator.Core;
 
-internal sealed record PlannerWorkerOwnedOperatorEvidenceRefusal(
-    int BriefVersion, int CriterionIndex, string EvidenceKey, string? DeclaredOwner)
-{
-    internal string Diagnostic => $"Planner evidence criterion {CriterionIndex} declares worker owner {DeclaredOwner}. " +
-        "Drop the operator request for this criterion because a worker-owned criterion needs no evidence request, and re-emit the batch.";
-}
-
 // Owns validation and routing of a complete Planner evidence batch under the kernel request lock.
 internal sealed class PlannerEvidenceRecorder(
     AgentOrchestratorKernel kernel,
@@ -75,6 +68,7 @@ internal sealed class PlannerEvidenceRecorder(
                     directive.AmendmentCriterionIndex is not > 0))
                 return "Planner brief amendment requires a positive criterion index.";
             var items = new List<(HumanInputDirective Directive, PlannerEvidenceIdentity? Identity)>();
+            var setAsideNotes = new List<string>();
             foreach (var directive in batch.Directives)
             {
                 if (directive.Kind == HumanWaitKind.PlannerBriefAmendment) continue;
@@ -82,6 +76,11 @@ internal sealed class PlannerEvidenceRecorder(
                     return "Planner evidence transport is missing a validated payload; replan.";
                 if (goal.RefinedSpec is { } spec && payload.CriterionIndex > spec.AcceptanceCriteria.Count)
                     return $"Planner evidence criterion {payload.CriterionIndex} is outside the authoritative criteria; replan.";
+                if (dispatchBriefVersion is not null && ResolveSetAside(goal, directive) is { } note)
+                {
+                    setAsideNotes.Add(note);
+                    continue;
+                }
                 var identity = dispatchBriefVersion is { } version
                     ? new PlannerEvidenceIdentity(goal.Id.Value, task.Id.Value, version, payload.CriterionIndex, payload.EvidenceKey)
                     : null;
@@ -109,10 +108,13 @@ internal sealed class PlannerEvidenceRecorder(
 
             // Requests are not authority. Validate the entire ownership delta now,
             // but publish it only after the host accepts this Planner round.
-            var ownershipDiagnostic = PlanOwnership(goal, task, batch, dispatchBriefVersion, clock.UtcNow, out _) ??
-                RefuseWorkerDeclaredOperatorEvidence(goal, batch, dispatchBriefVersion)?.Diagnostic;
+            if (setAsideNotes.Count > 0)
+                batch = batch with { Directives = items.Select(item => item.Directive).ToArray() };
+            var ownershipDiagnostic = PlanOwnership(goal, task, batch, dispatchBriefVersion, clock.UtcNow, out _);
             if (ownershipDiagnostic is not null) return ownershipDiagnostic;
 
+            foreach (var note in setAsideNotes)
+                append(goal, task.Id, ProgressKind.TaskNote, note);
             foreach (var (directive, identity) in items)
             {
                 if (directive.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
@@ -148,41 +150,24 @@ internal sealed class PlannerEvidenceRecorder(
         return null;
     }
 
-    // The kernel's recording API returns a diagnostic. Confirm that it came from the
-    // ownership check before returning metadata, since another refusal can take precedence.
-    internal static PlannerWorkerOwnedOperatorEvidenceRefusal? ResolveWorkerOwnedOperatorRefusal(
-        Goal goal, HumanInputDirectiveParseResult batch, int? briefVersion, string diagnostic)
+    internal static string? ResolveSetAside(Goal goal, HumanInputDirective directive)
     {
-        if (briefVersion != goal.AuthoritativeBrief.Version) return null;
-        var refusal = RefuseWorkerDeclaredOperatorEvidence(goal, batch, briefVersion);
-        return refusal?.Diagnostic == diagnostic ? refusal : null;
-    }
+        if (directive.Kind == HumanWaitKind.PlannerBriefAmendment || directive.PlannerEvidence is not { } payload ||
+            !string.Equals(payload.Owner, "operator", StringComparison.OrdinalIgnoreCase) ||
+            goal.AuthoritativeRefinedSpecVersion is not { } version ||
+            payload.CriterionIndex <= 0 || payload.CriterionIndex > version.Spec.AcceptanceCriteria.Count)
+            return null;
 
-    private static PlannerWorkerOwnedOperatorEvidenceRefusal? RefuseWorkerDeclaredOperatorEvidence(
-        Goal goal, HumanInputDirectiveParseResult batch,
-        int? briefVersion)
-    {
-        if (briefVersion is null || goal.AuthoritativeRefinedSpecVersion is not { } version) return null;
+        var criterionIndex = payload.CriterionIndex - 1;
+        var declared = AcceptanceCriterionOwnershipMarker.ResolveDeclaredEvidenceOwner(version.Spec.AcceptanceCriteria[criterionIndex]);
+        if (declared.Kind != DeclaredEvidenceOwnerKind.Worker) return null;
 
-        foreach (var directive in batch.Directives)
-        {
-            if (directive.Kind == HumanWaitKind.PlannerBriefAmendment || directive.PlannerEvidence is not { } payload ||
-                !string.Equals(payload.Owner, "operator", StringComparison.OrdinalIgnoreCase)) continue;
+        if (goal.CriterionEvidenceObligations.Any(item =>
+                item.CriterionVersion == version.Version && item.CriterionIndex == criterionIndex &&
+                item.State != CriterionEvidenceState.Repaired && item.Owner == CriterionEvidenceOwner.Operator &&
+                item.Provenance.StartsWith("operator mapping by ", StringComparison.Ordinal))) return null;
 
-            if (payload.CriterionIndex <= 0 || payload.CriterionIndex > version.Spec.AcceptanceCriteria.Count) return null;
-            var criterionIndex = payload.CriterionIndex - 1;
-            var declared = AcceptanceCriterionOwnershipMarker.ResolveDeclaredEvidenceOwner(version.Spec.AcceptanceCriteria[criterionIndex]);
-            if (declared.Kind != DeclaredEvidenceOwnerKind.Worker) continue;
-
-            if (goal.CriterionEvidenceObligations.Any(item =>
-                    item.CriterionVersion == version.Version && item.CriterionIndex == criterionIndex &&
-                    item.State != CriterionEvidenceState.Repaired && item.Owner == CriterionEvidenceOwner.Operator &&
-                    item.Provenance.StartsWith("operator mapping by ", StringComparison.Ordinal))) continue;
-
-            return new(briefVersion.Value, payload.CriterionIndex, payload.EvidenceKey, declared.Role);
-        }
-
-        return null;
+        return $"Planner evidence request set aside: criterion {payload.CriterionIndex} key={payload.EvidenceKey} declares worker owner {declared.Role}.";
     }
 
     internal static string? PlanOwnership(Goal goal, TaskSpec task, HumanInputDirectiveParseResult batch,

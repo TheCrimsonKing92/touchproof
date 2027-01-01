@@ -775,6 +775,16 @@ internal sealed class SoloBaselineRepairCoordinator(
                     if (eligibility.Value?.IsAffected(finding) == false && observeRevisions(goal) == current)
                         _store.Retire(goal.Id.Value, original, requestKey, active =>
                             !SoloRepairFindingRetirementPolicy.IsExactReplacement(original, active, current), focusedCheck: true);
+                    else if (!recheckingAttribution && finding.Main != main &&
+                        ProvesBaselinePassAtMain(result, finding) &&
+                        SoloRepairOperatorResolutionCarryForward.IsIntegrationOnly(
+                            workspace.ExecutionDirectory, finding.Candidate, candidate, main) &&
+                        observeRevisions(goal) == current)
+                    {
+                        // A resolved main failure must not reactivate when the affected scope changes.
+                        _store.Retire(goal.Id.Value, original, $"main-caused-resolved:{finding.Identity}@{candidate}/{main}:{requestKey}",
+                            active => !SoloRepairFindingRetirementPolicy.IsExactReplacement(original, active, current));
+                    }
                     continue;
                 }
                 if (result.Outcome is not ("inherited" or "introduced"))
@@ -1344,6 +1354,26 @@ internal sealed class SoloBaselineRepairCoordinator(
 
         var resolver = GoalIntegrationEvidenceResolver.Build(root, workspace.IntegrationBranch, main);
         return resolver.TryResolve(repair, out var evidence) ? evidence!.IntegrateSha : null;
+    }
+
+    private static bool ProvesBaselinePassAtMain(SoloRepairCheckReceipt result, SoloRepairFinding finding)
+    {
+        // An absent baseline selector can leave the candidate artifacts in both arms.
+        if (result.CandidateArtifacts is not { Count: > 0 } candidate || result.Artifacts.Count == 0 ||
+            result.Artifacts.Intersect(candidate).Any()) return false;
+
+        var matches = 0;
+        foreach (var artifact in result.Artifacts)
+        {
+            var run = AcceptanceTrxFailureReader.ReadClassOutcomes(artifact.Path);
+            if (run.Status != AcceptanceTrxReadStatus.Readable) return false;
+            foreach (var row in run.Rows)
+            {
+                if (row.Outcome != "Passed") return false;
+                if (row.TestName == finding.Identity) matches++;
+            }
+        }
+        return matches == 1;
     }
 
     private SoloRepairCheckReceipt RunSoloRepairCheck(string goalId, string key, SoloRepairFinding finding, string checkoutSha,

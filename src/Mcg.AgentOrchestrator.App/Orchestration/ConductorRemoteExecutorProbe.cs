@@ -134,6 +134,9 @@ internal sealed class ConductorRemoteExecutorProbe(
                 {
                     var reason = (stall.LastOfferReason ?? "null").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
                     detail += $" offers={stall.Offers.ToString(CultureInfo.InvariantCulture)} last_offer_reason={reason[..Math.Min(reason.Length, 160)]}";
+                    detail += " offer_outcomes=" + string.Join(",", stall.OfferOutcomeCounts
+                        .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                        .Select(pair => $"{pair.Key}:{pair.Value.ToString(CultureInfo.InvariantCulture)}"));
                 }
                 writer.AppendRequired("remote-executor-health", null, detail, now, $"remote-executor-health:{Guid.NewGuid():N}");
             }

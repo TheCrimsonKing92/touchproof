@@ -34,7 +34,7 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             (GoalId, FocusedRequest, Repository, Worktree, ExecutionDirectory, ProjectHomeDirectory);
     }
 
-    internal sealed record Request(RequestKey Key, AcceptanceGateEngineSettings? Settings);
+    internal sealed record Request(RequestKey Key, AcceptanceGateEngineSettings? Settings, TimeSpan? PriorHoldAge = null);
 
     internal sealed record Values(double CheckTimeoutSeconds, double GraceSeconds, double CleanupMarginSeconds);
 
@@ -61,7 +61,13 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             _pending.TryGetValue(goalId, out var pending);
             var sameInputs = pending is not null && pending.Key.ComputeInputs == request.Key.ComputeInputs;
             var fingerprint = sameInputs ? pending!.State.Fingerprint! : Transitions.Fingerprint(request.Key.ComputeInputs);
-            var state = pending?.State ?? new Transitions.State(Hold: _holds.TryGetValue(goalId, out var timing) ? timing : null);
+            Transitions.HoldTiming? timing = _holds.TryGetValue(goalId, out var existing) ? existing : null;
+            if (timing is null && request.PriorHoldAge is { } prior)
+            {
+                var age = prior < TimeSpan.Zero ? TimeSpan.Zero : prior;
+                timing = new Transitions.HoldTiming(now - age, age);
+            }
+            var state = pending?.State ?? new Transitions.State(Hold: timing);
             var decision = Transitions.Apply(state,
                 new Transitions.ObserveCapture(fingerprint, !sameInputs, sameInputs && pending!.Capture.IsCompleted), now);
             switch (decision.Effect)

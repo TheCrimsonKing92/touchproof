@@ -115,6 +115,65 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
         finally { release.Set(); }
     }
 
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(700, 700)]
+    [InlineData(null, 0)]
+    [InlineData(0, 0)]
+    [InlineData(-1, 0)]
+    public void TryTake_FreshStepSeedsAgeOnceAndAdvancesWithClock(int? priorSeconds, int expectedSeconds)
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step = new FocusedEvidenceDeadlineCaptureStep((_, token) =>
+        {
+            release.Task.WaitAsync(token).GetAwaiter().GetResult();
+            return Deadline;
+        }, () => now);
+        var goal = GoalId.New();
+        var request = CaptureRequest(goal, "batch", "round", null, 1);
+        if (priorSeconds is { } seconds)
+            request = request with { PriorHoldAge = TimeSpan.FromSeconds(seconds) };
+        try
+        {
+            Assert.Null(step.TryTake(request, out var key, out var first));
+            Assert.Contains($" age={expectedSeconds}s ", first!.Detail, StringComparison.Ordinal);
+            Assert.True(step.IsPendingWithinBound(goal, key));
+
+            now += TimeSpan.FromSeconds(5);
+            Assert.Null(step.TryTake(request with { PriorHoldAge = TimeSpan.FromSeconds(900) }, out var nextKey, out var next));
+            Assert.Equal(key, nextKey);
+            Assert.Contains($" age={expectedSeconds + 5}s ", next!.Detail, StringComparison.Ordinal);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    private const string PendingDetail = "FOCUSED_EVIDENCE_LAUNCH_PENDING: waiting for the focused-evidence launch deadline. " +
+        "capture=83ef2ebcaeb8 age=0s status=running restarts=0";
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    [InlineData("WorkspaceReady", "pre-tester-deferred: " + PendingDetail, 700, 700)]
+    [InlineData("WorkspaceReady", PendingDetail, 0, 0)]
+    [InlineData("WorkspaceReady", PendingDetail, -1, 0)]
+    [InlineData("WorkspaceReady", "PRE_TESTER_BUILD_PHASE_REFRESH: waiting", 700, null)]
+    [InlineData("OtherState", PendingDetail, 700, null)]
+    [InlineData(null, null, 700, null)]
+    public async Task PreTesterLaunch_OnlyRestoredLaunchPendingHoldSuppliesPriorAge(
+        string? state, string? blocker, int elapsedSeconds, int? expectedSeconds)
+    {
+        using var fixture = new EvidenceFixture();
+        var (goal, driver) = fixture.PreTester();
+        if (state is not null)
+            goal.RestoreHold(new GoalHoldSnapshot("restored", state, blocker!, StartedAt.AddSeconds(-elapsedSeconds)));
+
+        var held = Advance(driver, goal);
+        Assert.Contains("FOCUSED_EVIDENCE_LAUNCH_PENDING", held.Reason, StringComparison.Ordinal);
+        await TestHangGuard.WaitAsync(fixture.Entered.Task, "launch request received");
+        TimeSpan? expected = expectedSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
+        Assert.Equal(expected, fixture.CapturedRequest!.PriorHoldAge);
+        await fixture.CompleteCapture(goal);
+    }
+
     private static FocusedEvidenceDeadlineCaptureStep.Request CaptureRequest(GoalId goal, string batchId,
         string findingRound, string? superseded, int briefVersion) =>
         new(new(goal, CandidateSha, briefVersion, "Infrastructure.Tests:FullyQualifiedName~SampleTests", findingRound,
@@ -184,11 +243,13 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
         internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int CaptureCount => Volatile.Read(ref _captureCount);
+        internal FocusedEvidenceDeadlineCaptureStep.Request? CapturedRequest { get; private set; }
 
         internal EvidenceFixture()
         {
-            _capture = new((_, cancellation) =>
+            _capture = new((request, cancellation) =>
             {
+                CapturedRequest = request;
                 Interlocked.Increment(ref _captureCount);
                 Entered.TrySetResult();
                 Release.Task.WaitAsync(cancellation).GetAwaiter().GetResult();

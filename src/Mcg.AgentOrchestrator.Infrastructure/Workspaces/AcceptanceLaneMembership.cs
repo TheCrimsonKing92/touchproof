@@ -171,8 +171,29 @@ internal static class AcceptanceLaneMembership
                 default: throw new InvalidDataException($"Lane '{lane.Name}' has unsupported MTP argument '{args[index]}'.");
             }
         }
-        return classFullName => (included.Count == 0 || included.Any(pattern => Matches(classFullName, pattern))) &&
-               excluded.All(pattern => !Matches(classFullName, pattern));
+        return CreateClassMatcher(included, excluded);
+    }
+
+    internal static Func<string, bool> CreateClassMatcher(IReadOnlyList<string> included, IReadOnlyList<string> excluded)
+    {
+        var includes = CompilePatterns(included);
+        var excludes = CompilePatterns(excluded);
+        return name => (included.Count == 0 || includes(name)) && !excludes(name);
+    }
+
+    private static Func<string, bool> CompilePatterns(IReadOnlyList<string> patterns)
+    {
+        var exact = new HashSet<string>(StringComparer.Ordinal);
+        var substrings = new List<string>();
+        foreach (var pattern in patterns)
+        {
+            if (pattern.StartsWith('*') && pattern.EndsWith('*'))
+                substrings.Add(pattern.Trim('*'));
+            else
+                exact.Add(pattern);
+        }
+        return name => exact.Contains(name) ||
+            substrings.Any(value => name.Contains(value, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool Matches(string classFullName, string pattern) =>

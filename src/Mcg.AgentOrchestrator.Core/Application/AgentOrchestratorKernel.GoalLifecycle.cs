@@ -1588,9 +1588,9 @@ public sealed partial class AgentOrchestratorKernel
         TaskStatusTransitionRecorder.Record(_eventWriter, goalId, task.SetStatus(HumanInputAnswerRouting.GetRetryResetStatus(task)), TaskStatusTransitionRecorder.GoalLifecycleResetTaskForRetry);
     }
 
-    private bool ReopenTerminalGoalWithNonTerminalTasks(Goal goal, string reason)
+    internal bool ReopenTerminalGoalWithNonTerminalTasks(Goal goal, string reason)
     {
-        if (IsReopenProtectedGoalStatus(goal.Status) ||
+        if (goal.IsExplicitlyParked || IsReopenProtectedGoalStatus(goal.LifecycleStatus) ||
             !IsTerminalGoalStatus(goal.Status) ||
             goal.Tasks.All(task => task.Status is WorkTaskStatus.Completed or WorkTaskStatus.Cancelled))
         {
