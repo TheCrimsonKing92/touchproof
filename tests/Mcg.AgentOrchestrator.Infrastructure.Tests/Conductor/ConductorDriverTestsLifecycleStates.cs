@@ -359,12 +359,10 @@ public sealed partial class ConductorDriverTestsLifecycleStates
                     line.Contains("result=ran", StringComparison.Ordinal));
     }
 
-    [Xunit.Fact(DisplayName = "ConductorDriver_dispatch_remediation_timeout_is_bounded_and_preserves_failure")]
-    public void ConductorDriverDispatchRemediationTimeoutIsBoundedAndPreservesFailure()
+    [Xunit.Fact(DisplayName = "ConductorDriver_dispatch_remediation_shutdown_error_preserves_failure")]
+    public void ConductorDriverDispatchRemediationShutdownErrorPreservesFailure()
     {
-        var (_, goal) = SimpleGoal("Timed out remediation");
-        using var shutdownEntered = new ManualResetEventSlim();
-        using var releaseShutdown = new ManualResetEventSlim();
+        var (_, goal) = SimpleGoal("Throwing shutdown");
         var phaseTimings = new List<string>();
         var startCalls = 0;
         const string spawnFailReason = "worker spawn failed with access denied";
@@ -373,33 +371,17 @@ public sealed partial class ConductorDriverTestsLifecycleStates
             dispatchAndStart: _ => ++startCalls == 1
                 ? DispatchStartOutcome.SpawnFailed(spawnFailReason)
                 : DispatchStartOutcome.EmptyBatch("retry started no processes"),
-            buildServerShutdown: () =>
-            {
-                shutdownEntered.Set();
-                releaseShutdown.Wait();
-            },
-            buildServerShutdownTimeout: TimeSpan.FromMilliseconds(25));
+            buildServerShutdown: () => throw new InvalidOperationException("Shutdown failed"));
         driver.PhaseTimingSink = phaseTimings.Add;
 
-        try
-        {
-            var advance = Task.Run(() =>
-                driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative));
+        var advance = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
 
-            Assert.True(shutdownEntered.Wait(TestHangGuard.Bound), "Dispatch remediation never entered build server shutdown.");
-            Assert.True(advance.Wait(TestHangGuard.Bound), "AdvanceOnce did not return while shutdown was blocked.");
-            var escalated = Assert.IsType<ConductorAdvanceOutcome.Escalated>(advance.Result.Outcome);
-
-            Assert.Equal(spawnFailReason, escalated.Reason);
-            Assert.Contains(
-                phaseTimings,
-                line => line.Contains("phase=dispatch-remediation", StringComparison.Ordinal) &&
-                        line.Contains("result=timeout", StringComparison.Ordinal));
-        }
-        finally
-        {
-            releaseShutdown.Set();
-        }
+        var escalated = Assert.IsType<ConductorAdvanceOutcome.Escalated>(advance.Outcome);
+        Assert.Equal(spawnFailReason, escalated.Reason);
+        var remediationTiming = Assert.Single(
+            phaseTimings,
+            line => line.Contains("phase=dispatch-remediation", StringComparison.Ordinal));
+        Assert.Contains("result=error", remediationTiming, StringComparison.Ordinal);
     }
 
     // ── Running state ─────────────────────────────────────────────────────

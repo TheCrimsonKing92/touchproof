@@ -92,6 +92,52 @@ public sealed class WorkerResultSubmissionTests : IDisposable
     }
 
     [Fact]
+    public void SupportCheckRejectsOnlyUnsupportedSelection()
+    {
+        const string unsupported = "tests/Probe.csproj";
+        File.WriteAllText(Path.Combine(_root, unsupported), string.Empty);
+        var input = JsonNode.Parse(Fixture)!;
+        var selections = input["findings"]![0]!["evidence_request"]!["selections"]!.AsArray();
+        var second = selections[0]!.DeepClone();
+        second["test_project"] = unsupported;
+        selections.Add(second);
+
+        var verdict = WorkerResultSubmission.Validate(AgentRole.Tester, input.ToJsonString(), _root,
+            project => project == Project ? null : "Core.Tests or Infrastructure.Tests");
+
+        Assert.False(verdict.Accepted);
+        Assert.Equal("findings[0].evidence_request.selections[1].test_project unsupported for focused evidence: " +
+            "tests/Probe.csproj. Accepted forms: Core.Tests or Infrastructure.Tests", Assert.Single(verdict.Errors));
+    }
+
+    [Fact]
+    public void SupportCheckAcceptsSupportedSelectionsWithUnchangedBlock()
+    {
+        var baseline = WorkerResultSubmission.Validate(AgentRole.Tester, Fixture, _root);
+        var verdict = WorkerResultSubmission.Validate(AgentRole.Tester, Fixture, _root, project =>
+        {
+            Assert.Equal(Project, project);
+            return null;
+        });
+        Assert.True(verdict.Accepted);
+        Assert.Empty(verdict.Errors);
+        Assert.Equal(baseline.CanonicalBlock, verdict.CanonicalBlock);
+    }
+
+    [Fact]
+    public void NoSupportCheckKeepsExistingProjectResults()
+    {
+        var verdict = WorkerResultSubmission.Validate(AgentRole.Tester, Fixture, _root);
+        Assert.True(verdict.Accepted);
+        Assert.Empty(verdict.Errors);
+        Assert.True(WorkerResultSubmission.Validate(AgentRole.Tester,
+            Fixture.Replace(Project, "Infrastructure.Tests", StringComparison.Ordinal), _root, null).Accepted);
+        var missing = Fixture.Replace(Project, "missing.csproj", StringComparison.Ordinal);
+        Assert.Equal("findings[0].evidence_request.selections[0].test_project not found: missing.csproj",
+            Assert.Single(WorkerResultSubmission.Validate(AgentRole.Tester, missing, _root, null).Errors));
+    }
+
+    [Fact]
     public void BareProjectNamePassesThroughAndEscapesAreRejected()
     {
         Assert.True(WorkerResultSubmission.Validate(AgentRole.Tester,

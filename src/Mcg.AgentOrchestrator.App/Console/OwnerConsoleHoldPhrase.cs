@@ -6,21 +6,9 @@ namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
 internal static class OwnerConsoleHoldPhrase
 {
-    private static readonly IReadOnlyDictionary<string, string> Typed = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["landing-held-after-pass"] = "landing held",
-        ["criterion-evidence-hold"] = "waiting for criterion evidence",
-        ["acceptance-apparatus-hold"] = "gate apparatus problem: operator retry needed",
-        ["environmental-apparatus-hold"] = "gate apparatus problem: operator retry needed",
-        ["evidence-mutation-lease-hold"] = "waiting for another evidence run",
-        ["replacement-evidence-mutation-lease"] = "waiting for another evidence run",
-        ["acceptance-width-admission"] = "waiting for a gate slot",
-        ["gate-start-infrastructure-deferred"] = "gate start deferred",
-        ["gate-start-build-slots-busy"] = "waiting for a build slot",
-        ["gate-start-build-lock-blocked"] = "waiting for the build lock",
-        ["attempt-running-in-background"] = "focused tests running",
-        [ConductorLandingBlockerRecorder.DependencyWaitSlug] = "waiting on a dependency"
-    };
+    private static readonly IReadOnlyDictionary<string, string> Typed =
+        ConductorHoldKindDescriptor.All.Where(item => item.Phrase is not null)
+            .ToDictionary(item => item.Kind, item => item.Phrase!, StringComparer.Ordinal);
 
     internal static string For(string kind, int? queuePosition = null) =>
         TryKnown(kind, queuePosition, includeUnowned: true) ?? Plain(Slug(kind));

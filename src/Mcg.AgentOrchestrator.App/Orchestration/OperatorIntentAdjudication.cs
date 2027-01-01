@@ -19,7 +19,11 @@ internal sealed class OperatorIntentAdjudication(
     Func<GoalId, bool>? hasLiveAcceptanceAttempt = null,
     Func<Goal, PassedGateHold?>? passedGateHold = null,
     Func<Goal, PassedGateHold, string, bool>? requestPassedGateRegate = null,
-    string? executionDirectory = null)
+    string? executionDirectory = null,
+    Func<Goal, ConductorParallelAcceptanceAttempt?>? failedPreReviewHold = null,
+    Func<Goal, ConductorParallelAcceptanceAttempt, bool>? requestFailedPreReviewRegate = null,
+    string? orchestratorDirectory = null,
+    Func<AgentOrchestratorKernel, FailedRoundCheckpointPreDispatch>? closeCheckpoint = null)
 {
     private const string TemplateVersion = "operator-adjudication-v1";
     internal const string StewardAssurance = "steward";
@@ -37,6 +41,9 @@ internal sealed class OperatorIntentAdjudication(
     {
         var shape = NormalizeShape(payload.Shape);
         var verifiedRegate = shape == "reopen-regate" && goal.Status == GoalStatus.Verified;
+        var failedAttempt = shape == "reopen-regate" && task.RequiredRole == AgentRole.Reviewer &&
+            goal.Status is GoalStatus.Active or GoalStatus.WaitingForHuman &&
+            requestFailedPreReviewRegate is not null ? failedPreReviewHold?.Invoke(goal) : null;
         var manifest = BuildEvidenceManifest(goal, payload, out var unresolvedReason);
         var heldReceipt = verifiedRegate
             ? passedGateHold?.Invoke(goal) : null;
@@ -44,7 +51,7 @@ internal sealed class OperatorIntentAdjudication(
         manifest = PassedGateHoldEvidence.Include(manifest, heldReceipt);
         var reason = PreflightRejection(goal, task, intent, payload, shape, unresolvedReason, now,
             out var retryCause, out var reversibility, out var stewardClose, out var stewardRegate,
-            canRegatePassedHold);
+            canRegatePassedHold, failedAttempt);
         var caseE = (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal);
         var currentVersion = goalStateVersionResolver(goal.Id);
 
@@ -127,6 +134,22 @@ internal sealed class OperatorIntentAdjudication(
                         Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
                             "steward-capability-boundary", now, recordTimeline);
                 }
+                else if (task.RequiredRole == AgentRole.Developer &&
+                         task.DispatchHistory.LastOrDefault()?.FailedRoundCheckpointReceipt is not null)
+                {
+                    var checkpoint = closeCheckpoint?.Invoke(kernel).CheckpointDeveloperClose(goal, task);
+                    var decline = checkpoint switch
+                    {
+                        FailedRoundCheckpointPreDispatch.CheckpointResult.Committed or
+                            FailedRoundCheckpointPreDispatch.CheckpointResult.Clean => null,
+                        FailedRoundCheckpointPreDispatch.CheckpointResult.Declined refused => refused.Cause.Format(),
+                        null => "execution-directory-unavailable",
+                        _ => throw new InvalidOperationException("Unexpected checkpoint result during Developer close.")
+                    };
+                    if (decline is not null)
+                        Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
+                            $"failed-round-checkpoint-declined: {decline}", now, recordTimeline);
+                }
                 CompleteAndVerify(kernel, goal, task, payload, now, CorrectionSource(intent));
                 break;
             case "reopen-regate":
@@ -153,6 +176,13 @@ internal sealed class OperatorIntentAdjudication(
                             $"OPERATOR_ADJUDICATION decision={receipt.Id} gate-request=queued; {heldReceipt.Describe()}") != true)
                         Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
                             "acceptance-attempt-live", now, recordTimeline);
+                    break;
+                }
+                if (failedAttempt is not null)
+                {
+                    if (requestFailedPreReviewRegate!(goal, failedAttempt) == false)
+                        Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
+                            "failed-pre-review-regate-ineligible", now, recordTimeline);
                     break;
                 }
                 kernel.RetryTaskWithAuthoritativeFeedback(
@@ -239,10 +269,11 @@ internal sealed class OperatorIntentAdjudication(
     private string? PreflightRejection(Goal goal, TaskSpec task, OperatorIntentRecord intent,
         AdjudicateOperatorIntentPayload payload, string shape, string? unresolvedReason, DateTimeOffset now,
         out RetryCause? retryCause, out DecisionReversibility? reversibility,
-        out bool stewardClose, out bool stewardRegate, bool canRegatePassedHold = false)
+        out bool stewardClose, out bool stewardRegate, bool canRegatePassedHold = false,
+        ConductorParallelAcceptanceAttempt? failedAttempt = null)
     {
         var reason = Validate(goal, task, payload, shape, unresolvedReason, out retryCause,
-            OperatorRouteNoteAdmission.Admits(task, intent), canRegatePassedHold);
+            OperatorRouteNoteAdmission.Admits(task, intent), canRegatePassedHold, failedAttempt);
         var caseE = (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal);
         var driftRoute = retryCause == RetryCause.MainDriftConflict &&
             task.RequiredRole == AgentRole.Developer &&
@@ -385,7 +416,8 @@ internal sealed class OperatorIntentAdjudication(
         string? unresolvedReason,
         out RetryCause? retryCause,
         bool admitsOperatorNote,
-        bool canRegatePassedHold)
+        bool canRegatePassedHold,
+        ConductorParallelAcceptanceAttempt? failedAttempt)
     {
         retryCause = null;
         if (string.IsNullOrWhiteSpace(payload.Text)) return "missing-explanation";
@@ -408,7 +440,11 @@ internal sealed class OperatorIntentAdjudication(
             if (HasLiveAcceptanceAttempt(goal.Id)) return "acceptance-attempt-live";
         }
         else if (shape == "reopen-regate" && goal.Status != GoalStatus.AcceptanceFailed)
+        {
+            if (ConductorParallelAcceptanceAttemptCoordinator.IsEligibleFailedPreReviewAttempt(failedAttempt, goal.Id.Value))
+                return ValidateFailedPreReviewRegate(goal, task, payload, failedAttempt!);
             return WithReopenRefusalHint(goal, task, "goal-not-acceptance-failed");
+        }
         if (shape is "close" or "reopen-regate" && task.Status is not
             (WorkTaskStatus.Assigned or WorkTaskStatus.Failed or WorkTaskStatus.Completed))
             return WithCancelledRouteHint(task, "task-not-closable");
@@ -421,6 +457,60 @@ internal sealed class OperatorIntentAdjudication(
             return "unknown-retry-cause";
         if (shape == "route") retryCause = Enum.Parse<RetryCause>(payload.Cause!, ignoreCase: true);
         return unresolvedReason;
+    }
+
+    private string? ValidateFailedPreReviewRegate(Goal goal, TaskSpec task, AdjudicateOperatorIntentPayload payload,
+        ConductorParallelAcceptanceAttempt attempt)
+    {
+        if (task.Status is not (WorkTaskStatus.Pending or WorkTaskStatus.Assigned))
+            return "failed-pre-review-regate-task-not-open";
+        if (task.PreReviewEvidenceReceipt is not { Disposition: PreReviewEvidenceDisposition.Red,
+                FailingTestIdentities.Count: > 0 } red || red.GoalId != goal.Id.Value ||
+            red.SourceAttemptId is not null && red.SourceAttemptId != attempt.AttemptId)
+            return "failed-pre-review-regate-no-retained-red";
+        if (!string.Equals(red.CandidateSha, attempt.BranchHeadSha, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(red.CandidateSha, ResolveHead(goal.Id), StringComparison.OrdinalIgnoreCase))
+            return "failed-pre-review-regate-candidate-changed";
+
+        string? refusal = null;
+        foreach (var reference in payload.EvidenceReferences.Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()))
+        {
+            if (reference.StartsWith("judge-panel", StringComparison.OrdinalIgnoreCase))
+                refusal = "judge-panel-environment-verdict-unsupported";
+            if (!reference.StartsWith("trx:", StringComparison.OrdinalIgnoreCase)) continue;
+            var error = CheckRegateTrx(reference[4..].Trim(), payload.WorkingDirectory, red.FailingTestIdentities);
+            if (error is null) return null;
+            refusal ??= error;
+        }
+        return refusal ?? "regate-evidence-missing";
+    }
+
+    private string? CheckRegateTrx(string value, string workingDirectory, IReadOnlyList<string> failingTests)
+    {
+        if (string.IsNullOrWhiteSpace(orchestratorDirectory)) return "regate-evidence-outside-operator-evidence";
+        try
+        {
+            var path = Path.IsPathFullyQualified(value) ? Path.GetFullPath(value) : Path.GetFullPath(value, workingDirectory);
+            var directory = Path.GetFullPath(Path.Combine(orchestratorDirectory, "operator-evidence")) +
+                Path.DirectorySeparatorChar;
+            if (!path.StartsWith(directory, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                return "regate-evidence-outside-operator-evidence";
+            if (!path.EndsWith(".trx", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                return "regate-evidence-missing";
+
+            var run = AcceptanceTrxFailureReader.Read(path);
+            if (!run.HasCompleteResultSet || run.Failures.Count != 0) return "regate-evidence-not-passing";
+            var results = AcceptanceTrxFailureReader.ReadClassOutcomes(path);
+            if (results.Status != AcceptanceTrxReadStatus.Readable ||
+                results.Rows.Any(row => !string.Equals(row.Outcome, "Passed", StringComparison.OrdinalIgnoreCase)))
+                return "regate-evidence-not-passing";
+            var passed = results.Rows.Select(row => row.TestName).ToHashSet(StringComparer.Ordinal);
+            return failingTests.All(passed.Contains) ? null : "regate-evidence-failing-test-uncovered";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return "regate-evidence-missing";
+        }
     }
 
     private static string WithReopenRefusalHint(Goal goal, TaskSpec task, string reason) =>

@@ -825,6 +825,7 @@ internal static class CliCommandHelp
                 "Usage: monitor-goal [options] [--event-kind <kind,...>] [--format <sse|ndjson|human>] [--from-cursor <cursor>]" +
                 " [--goal-prefix <prefix>] [--once] [--since <event-id>] [--task <task-id>] [--timeout <duration>]" +
                 " [--wait-terminal]",
+            ["why"] = "Usage: why <goal-prefix> [--json]",
             ["goal-events"] = "Usage: goal-events [options] [--follow]",
             ["goal-timing"] = "Usage: goal-timing [options] [--all]",
             ["dispatch-value"] = "Usage: dispatch-value [options] [--since <timestamp>]",
@@ -956,6 +957,7 @@ internal static class CliCommandHelp
         Console.WriteLine("  goal-intake-status Poll keyed goal creation status.");
         Console.WriteLine("  goal-replace      Replace an eligible terminal source-linked goal.");
         Console.WriteLine("  goals             List goals [--epic <id-or-title>].");
+        Console.WriteLine("  why               Explain a goal's recorded blockers and cohort position.");
         Console.WriteLine("  tasks             List tasks for a goal.");
         Console.WriteLine("  brief-export      Export the current goal brief to a new file.");
         Console.WriteLine("  planner-evidence  Print stored Planner evidence request lines.");

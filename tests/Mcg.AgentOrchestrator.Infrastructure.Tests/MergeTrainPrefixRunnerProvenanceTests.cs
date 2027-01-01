@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -169,6 +170,121 @@ public sealed class MergeTrainPrefixRunnerProvenanceTests : AcceptanceCohortWork
         Assert.Equal(path, Assert.Single(result.TrxPaths));
         Assert.Equal(path, result.Unavailable.Evidence["trx"]);
         Assert.Contains(tree, result.Unavailable.Evidence["provenance"]);
+    }
+
+    [Fact]
+    public void RefusalCarriesEachCheckOutputTailCutToItsLast4000Characters()
+    {
+        var suffix = new string('x', 3990) + "final line";
+        var result = new FocusedEvidenceRunResult("request", true, false, "summary",
+            [new AcceptanceCheckResult("focused", false, 1, "host failed <early>"),
+             new AcceptanceCheckResult("long", false, 1, new string('a', 500) + suffix),
+             new AcceptanceCheckResult("build", true, 0, null),
+             new AcceptanceCheckResult("empty", false, 1, "")],
+            OutcomeReason: FindingEvidenceOutcomeReason.CandidateInconclusive);
+        var interpreted = new ConductorCohortFocusedPassResult(
+            ConductorCohortFocusedPassKind.InfrastructureFailure, [], [], 0, false, []);
+
+        var refusal = MergeTrainPrefixRunner.CheckExecution(result, interpreted);
+
+        Assert.NotNull(refusal);
+        using var tails = JsonDocument.Parse(refusal.Evidence["checkOutputTails"]);
+        Assert.Collection(tails.RootElement.EnumerateArray(),
+            check => AssertTail(check, "focused", "host failed <early>"),
+            check => AssertTail(check, "long", suffix),
+            check => AssertTail(check, "build", null),
+            check => AssertTail(check, "empty", ""));
+
+        static void AssertTail(JsonElement check, string name, string? expected)
+        {
+            Assert.Equal(name, check.GetProperty("name").GetString());
+            Assert.Equal(expected, check.GetProperty("outputTail").GetString());
+        }
+    }
+
+    [Fact]
+    public void RefusedPrefixRunWritesRefusalManifestAndReturnsDurableTrxPaths()
+    {
+        var repo = CreateReducedAcceptanceCohortRepository();
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var main = RunGitOutput(repo, "rev-parse", "main").Trim();
+            var source = Path.Combine(repo, "reported.trx");
+            var runner = MergeTrainPrefixRunner.Create(workspace, new RefusingVerifier(source),
+                CreateIsolatedCleanupContext(repo).Hooks, GoalId.New(),
+                (_, _) =>
+                {
+                    var root = Directory.CreateDirectory(Path.Combine(repo, ".reproduction-lease")).FullName;
+                    var artifacts = Path.Combine(root, "artifacts");
+                    var lockPath = Path.Combine(root, "build.lock");
+                    var environment = new DotnetBuildEnvironment("probe", root, artifacts, lockPath,
+                        ["--artifacts-path", artifacts], "probe", BuildPermitIndex: 0);
+                    return new DotnetBuildEnvironmentLease(environment,
+                        new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None));
+                });
+
+            var result = runner([], main, [TestName], CancellationToken.None);
+
+            Assert.NotNull(result);
+            Assert.Null(result.Execution);
+            var root = Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts", result.RunId);
+            var path = Path.Combine(root, "refusal.json");
+            Assert.True(File.Exists(path), path);
+            using var manifest = JsonDocument.Parse(File.ReadAllText(path));
+            Assert.Equal("focused-run-apparatus-failure", result.Unavailable!.Reason);
+            Assert.Equal(result.Unavailable.Reason, manifest.RootElement.GetProperty("reason").GetString());
+            var evidence = manifest.RootElement.GetProperty("evidence");
+            foreach (var pair in result.Unavailable.Evidence)
+                Assert.Equal(pair.Value, evidence.GetProperty(pair.Key).GetString());
+            using var tails = JsonDocument.Parse(evidence.GetProperty("checkOutputTails").GetString()!);
+            Assert.Equal("host failed", tails.RootElement[0].GetProperty("outputTail").GetString());
+            var copy = Assert.Single(result.TrxPaths);
+            Assert.Equal(Path.Combine(root, "prefix-0-0.trx"), copy);
+            Assert.Equal("reported result", File.ReadAllText(copy));
+        }
+        finally { DeleteDirectory(repo); }
+    }
+
+    [Fact]
+    public void RefusalManifestWriteFailureKeepsTheRefusalReason()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var root = Path.Combine(directory.FullName, "acceptance-gate-attempts", "run");
+            Directory.CreateDirectory(Path.Combine(root, "refusal.json"));
+            var source = Path.Combine(directory.FullName, "source.trx");
+            File.WriteAllText(source, "receipt");
+            var missing = Path.Combine(directory.FullName, "missing.trx");
+            var refusal = new MergeTrainAttributionTransitions.Unavailability("focused-run-inconclusive",
+                new Dictionary<string, string> { ["summary"] = "inconclusive" });
+
+            var result = MergeTrainPrefixRunner.RetainRefusal(directory.FullName, "run", 2, refusal, [source, missing]);
+
+            Assert.Same(refusal, result.Unavailable);
+            var copy = Path.Combine(root, "prefix-2-0.trx");
+            Assert.Equal(new[] { copy, missing }, result.TrxPaths);
+            Assert.Equal("receipt", File.ReadAllText(copy));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private sealed class RefusingVerifier(string source) : IGoalAcceptanceVerifier
+    {
+        public Task<AcceptanceVerificationResult> RunOwnedAsync(string worktreePath, GoalId? goalId,
+            IReadOnlyList<string>? changedFiles, int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
+            IAcceptanceAttemptExecutionOwner executionOwner) => throw new InvalidOperationException();
+
+        public Task<FocusedEvidenceRunResult> RunFocusedEvidenceOwnedAsync(string worktreePath, GoalId? goalId,
+            string request, IAcceptanceFocusedVerificationOwner executionOwner, int? stableSlotIndex = null,
+            DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false)
+        {
+            File.WriteAllText(source, "reported result");
+            return Task.FromResult(new FocusedEvidenceRunResult(request, true, false, "summary",
+                [new AcceptanceCheckResult("focused", false, 1, "host failed", TestResultPaths: [source])],
+                OutcomeReason: FindingEvidenceOutcomeReason.ApparatusFailure));
+        }
     }
 
     private sealed class RecordingProcess(bool foreignAssembly, string foreignRoot)

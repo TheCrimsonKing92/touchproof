@@ -34,7 +34,7 @@ public sealed class ConductorDriverPartialLayoutTests
             ("EmitPhaseTiming", 2),
             ("EmitGoalPhaseTiming", 1),
             ("RunDispatchRemediation", 1),
-            ("RunBoundedBuildServerShutdown", 1),
+            ("RunInjectedBuildServerShutdown", 1),
             ("RunRetryOnlyRemediation", 1),
             ("AppendGateProgressEvent", 1),
             ("AppendCohortGateProgressEvents", 1),

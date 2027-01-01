@@ -55,6 +55,7 @@ internal static class ConductProgressEventClassifier
             "POLICY_RELOAD_FAILED" => "policy-reload-failed", "POLICY_INVALID" => "policy-invalid",
             "POLICY_WARNING" => "policy-warning",
             "SPECULATIVE_COHORT_PLAN" => "speculative-cohort-plan", "PRIORITY_ADMISSION" or "PRIORITY_STARVATION_GUARD" or "PRIORITY_DRIFT" or "PRIORITY_DILUTION" or "PRIORITY_OVERLAP" => "priority",
+            MergeTrainFormationLeftOut.EventName => "train-formation",
             "TRAIN_RECEIPT_STALE" => "train-receipt-stale",
             "TRAIN_RECEIPT_REVALIDATE" => "train-receipt-revalidate",
             "TRAIN_RECEIPT_HELD" => "train-receipt-held",

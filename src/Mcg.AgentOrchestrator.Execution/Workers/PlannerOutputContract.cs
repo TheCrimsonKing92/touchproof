@@ -531,10 +531,12 @@ internal static partial class PlannerOutputContract
             if (section.Label == "new files")
             {
                 newFiles = body;
-                if (!ValidNewFilesBody(body))
+                if (!ValidNewFilesBody(body, out var rejectedCitation))
                 {
-                    diagnostic = BuildSectionFailureDiagnostic(section.Label, heading, body,
-                        "List each created path in backticks with (new file), or state that no files are created.");
+                    var requirement = "List each created path in backticks with (new file), or state that no files are created.";
+                    if (rejectedCitation is not null)
+                        requirement += $" `{rejectedCitation}` is not an exact repository file path";
+                    diagnostic = BuildSectionFailureDiagnostic(section.Label, heading, body, requirement);
                     return false;
                 }
 
@@ -1715,24 +1717,35 @@ internal static partial class PlannerOutputContract
         return true;
     }
 
-    private static bool ValidNewFilesBody(string body)
+    private static bool ValidNewFilesBody(string body, out string? rejectedCitation)
     {
+        rejectedCitation = null;
         if (NoFilesCreated().IsMatch(body))
             return !body.Contains('`') && !body.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
                 .Any(word => CitedFilePath().IsMatch(word.TrimEnd('.', ',', ';')));
 
-        var foundPath = false;
+        var candidates = new List<(string Citation, bool Marked)>();
         foreach (Match match in BacktickedCitation().Matches(body))
         {
             var citation = match.Groups["citation"].Value.Trim();
             if (citation.StartsWith("// ", StringComparison.Ordinal) || !IsNewFilesPath(citation))
                 continue;
+            candidates.Add((citation, IsMarkedAsNewFile(body, match)));
+        }
+
+        var markedOnly = candidates.Any(candidate => candidate.Marked);
+        foreach (var (citation, marked) in candidates)
+        {
+            if (markedOnly && !marked)
+                continue;
             if (NormalizeCitedPath(citation) != citation || citation.IndexOfAny(['*', '?']) >= 0 ||
                 BracePlaceholder().IsMatch(citation) || citation.EndsWith('/') || citation.EndsWith('\\'))
+            {
+                rejectedCitation = citation;
                 return false;
-            foundPath = true;
+            }
         }
-        return foundPath;
+        return candidates.Count > 0;
     }
 
     private static bool IsNewFilesPath(string citation) =>

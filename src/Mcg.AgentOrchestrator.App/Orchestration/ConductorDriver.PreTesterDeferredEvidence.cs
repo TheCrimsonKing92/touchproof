@@ -161,8 +161,8 @@ internal sealed partial class ConductorDriver
             var (guards, augmented, abandoned) = ready;
             if (abandoned) prior = null;
             needsReplacementStartedEntry |= abandoned;
-            selection = PreTesterSelectionMemo.Entry.Create(key, guards, augmented, normalizedDiff, normalizedDeclaration,
-                prior, superseded, refresh?.FreshReceiptId);
+            selection = PreTesterSelectionMemo.Entry.CreateWithinBound(key, guards, augmented, selected, normalizedDiff,
+                normalizedDeclaration, prior, superseded, refresh?.FreshReceiptId, goal, worktreePath, settings, PreTesterSerialCostInputs);
             if (!abandoned && integrationTip is not null)
                 PreTesterSelections.Store(selection);
         }

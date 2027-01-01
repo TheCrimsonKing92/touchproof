@@ -16,6 +16,7 @@ internal sealed class PreTesterGuardSelections
     private readonly bool _hasShippingSourceChanges;
     private readonly bool _hasLaunchBudgetTrigger;
     internal IReadOnlyList<FindingEvidenceSelection> Selections { get; }
+    internal required PreTesterSelectionTiers Tiers { get; init; }
     internal IReadOnlyList<string> NotRun => _changedFileGuards.NotRun;
 
     private PreTesterGuardSelections(DeveloperDeferredTestSelection changedFileGuards,
@@ -89,11 +90,20 @@ internal sealed class PreTesterGuardSelections
                 $"PRE_TESTER_GUARD_SELECTED class={selection.TestClass} kind=launch-budget path={launchBudget.TriggerPath}");
         var testSource = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-test-source",
             () => PreTesterTestSourceGuardClasses.Select(worktreePath, changedPaths).ToArray());
+        const string structuralKind = "live-tree-structural";
+        var structural = coupled.Provenance.Where(reason => reason.Kind == structuralKind)
+            .Select(reason => reason.Class).ToHashSet(StringComparer.Ordinal);
+        var blanket = testSource.Select(item => item.TestClass).Concat(structural).ToHashSet(StringComparer.Ordinal);
+        var bound = alwaysRun.Concat(launchBudget.Selections).Concat(changedFileGuards.Selections)
+            .Concat(cli.Selections).Concat(reverse.Selections).Select(item => item.TestClass)
+            .Concat(coupled.Selections.Select(item => item.TestClass).Where(name => !structural.Contains(name)))
+            .Concat(coupled.Provenance.Where(reason => reason.Kind != structuralKind).Select(reason => reason.Class))
+            .ToHashSet(StringComparer.Ordinal);
         return new(changedFileGuards, alwaysRun.Concat(launchBudget.Selections).Concat(testSource)
             .Concat(changedFileGuards.Selections).ToArray(), cli.Selections,
             coupled.Selections.Concat(reverse.Selections).Distinct().ToArray(), reverse.Selections,
             PreTesterReverseDependencySelections.ShippingSourcePaths(changedPaths).Length != 0,
-            launchBudget.TriggerPath is not null);
+            launchBudget.TriggerPath is not null) { Tiers = new(bound, blanket) };
     }
 
     internal static string ReadMainRevision(string worktreePath, OrchestratorWorkspace? workspace)

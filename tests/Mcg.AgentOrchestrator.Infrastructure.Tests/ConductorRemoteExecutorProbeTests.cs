@@ -208,6 +208,7 @@ public sealed class ConductorRemoteExecutorProbeTests
         Assert.Contains("reasons=no-accepted-lane", detail);
         Assert.Contains("offers=2", detail);
         Assert.Contains("last_offer_reason=latest lease expired", detail);
+        Assert.EndsWith(" offer_outcomes=lease-expired:1,unreachable:1", detail);
         Assert.Equal(ConductEventOperatorClassifier.Decision,
             ConductEventOperatorClassifier.Classify("remote-executor-health", detail));
 
@@ -223,6 +224,7 @@ public sealed class ConductorRemoteExecutorProbeTests
     [Xunit.InlineData("missing")]
     [Xunit.InlineData("old")]
     [Xunit.InlineData("accepted")]
+    [Xunit.InlineData("remote-red")]
     [Xunit.InlineData("non-attempts")]
     public async Task ReadyExecutor_NoQualifyingStall_EmitsNoWarning(string history)
     {
@@ -230,6 +232,7 @@ public sealed class ConductorRemoteExecutorProbeTests
         switch (history)
         {
             case "old": fixture.Outcome("unreachable", 61, "old offer"); break;
+            case "remote-red": fixture.Outcome("remote-red", 5, "failed test"); break;
             case "accepted":
                 fixture.Outcome("unreachable", 10, "failed offer");
                 fixture.Outcome("accepted", 5, "success");
