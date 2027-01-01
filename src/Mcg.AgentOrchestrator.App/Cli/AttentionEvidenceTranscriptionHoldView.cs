@@ -35,6 +35,27 @@ internal static class AttentionEvidenceTranscriptionHoldView
         return rows;
     }
 
+    internal sealed record ReleaseRow(string GoalId, string RequestId, int? CriterionNumber, string ReleaseReason);
+
+    internal static IReadOnlyList<ReleaseRow> ReleaseRows(IEnumerable<AgentOrchestratorKernel> kernels)
+    {
+        var rows = new List<ReleaseRow>();
+        var seen = new HashSet<GoalId>();
+        foreach (var kernel in kernels)
+        {
+            var requests = kernel.HumanInputRequests.ToLookup(request => request.GoalId);
+            foreach (var goal in kernel.Goals.Where(goal => seen.Add(goal.Id)))
+            {
+                foreach (var (request, reason) in OperatorAnswerTranscriptionHold.SelectReleased(requests[goal.Id], goal))
+                {
+                    var number = request.PlannerIdentity?.CriterionIndex ?? request.PlannerEvidence?.CriterionIndex;
+                    rows.Add(new(goal.Id.Value, request.Id.Value, number is > 0 ? number : null, reason));
+                }
+            }
+        }
+        return rows;
+    }
+
     private static string CanonicalRole(string owner)
     {
         var name = owner.Trim();
