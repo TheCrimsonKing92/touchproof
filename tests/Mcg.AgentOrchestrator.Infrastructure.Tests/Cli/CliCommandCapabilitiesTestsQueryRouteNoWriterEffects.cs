@@ -50,6 +50,7 @@ public sealed class CliCommandCapabilitiesTestsQueryRouteNoWriterEffects : CliTa
             ["backlog-list"] = [["backlog-list"]],
             ["backlog-show"] = [["backlog-show", "abc10000"]],
             ["backlog-similar"] = [["backlog-similar", "query"]],
+            ["why"] = [["why", "abc10000"], ["why", "abc10000", "--json"]],
             ["goal-events"] = [["goal-events", "abc10000"]],
             ["timeline"] = [["timeline", "abc10000"]],
             ["next"] = [["next", "--full", "abc10000"], ["next", "abc10000"], ["next"],

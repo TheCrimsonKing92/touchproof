@@ -7,8 +7,9 @@ internal static class OperatorEvidenceWaitAnswerOutcome
     internal const string VerdictCombinedEditError = "--verdict cannot be combined with routing or brief edits.";
     internal const string VerdictTargetError = "--verdict applies only to an evidence wait for an operator-owned criterion.";
 
-    internal static string? Describe(
-        Goal goal, HumanInputRequest request, Func<GoalId, string?> resolveGoalHead, string? orchestratorDirectory)
+    internal static string? RebindAndDescribe(
+        Goal goal, HumanInputRequest request, Func<GoalId, string?> resolveGoalHead, string? orchestratorDirectory,
+        Func<CriterionEvidenceMappingOperatorIntentPayload, CriterionEvidenceObligation> rebind)
     {
         var obligation = ResolveOperatorObligation(goal, request);
         if (obligation is null)
@@ -20,20 +21,24 @@ internal static class OperatorEvidenceWaitAnswerOutcome
 
         var boundCandidate = string.IsNullOrWhiteSpace(obligation.ExpectedCandidateSha)
             ? obligation.CandidateSha : obligation.ExpectedCandidateSha;
-        var needsRebind = orchestratorDirectory is not null &&
+        var announcement = "";
+        if (orchestratorDirectory is not null && !string.IsNullOrWhiteSpace(currentCandidate) &&
             !string.Equals(boundCandidate, currentCandidate, StringComparison.OrdinalIgnoreCase) &&
-            ProspectiveEvidenceGateResolver.ReadAttempts(orchestratorDirectory, goal.Id, currentCandidate).Count > 0;
-        var commandCandidate = needsRebind || string.IsNullOrWhiteSpace(boundCandidate) ? currentCandidate : boundCandidate;
-        var candidate = string.IsNullOrWhiteSpace(commandCandidate) ? "<candidate-sha>" : commandCandidate;
-        var quotedScope = QuoteArgument(obligation.RequiredScope);
-        var rebind = needsRebind
-            ? $"Operator rebind: `criterion-evidence-map --goal {goal.Id.Value} --criterion {obligation.CriterionNumber} " +
-              $"--version {obligation.CriterionVersion} operator {quotedScope} " +
-              $"{QuoteArgument(obligation.FindingStableId ?? obligation.Id)} {candidate}`; then "
-            : "";
-        return $"applied; obligation {obligation.Id} state={obligation.State}; {rebind}Operator record: " +
-            $"`criterion-evidence-record --goal {goal.Id.Value} {obligation.Id} operator " +
-            $"{candidate} <receipt-id> {quotedScope} <passed|failed> <detail>`";
+            ProspectiveEvidenceGateResolver.ReadAttempts(orchestratorDirectory, goal.Id, currentCandidate).Count > 0)
+        {
+            obligation = rebind(new CriterionEvidenceMappingOperatorIntentPayload(
+                obligation.CriterionIndex, obligation.CriterionVersion, obligation.Owner, obligation.RequiredScope,
+                obligation.FindingStableId ?? obligation.Id, currentCandidate));
+            announcement = $"rebound from {boundCandidate} to gated candidate {currentCandidate}; ";
+            boundCandidate = obligation.ExpectedCandidateSha;
+        }
+
+        var candidate = string.IsNullOrWhiteSpace(boundCandidate) ? currentCandidate : boundCandidate;
+        if (string.IsNullOrWhiteSpace(candidate))
+            candidate = "<candidate-sha>";
+        var prefix = $"applied; obligation {obligation.Id} state={obligation.State}; {announcement}";
+        return prefix + $"Operator record: `criterion-evidence-record --goal {goal.Id.Value} {obligation.Id} operator " +
+            $"{candidate} <receipt-id> {QuoteArgument(obligation.RequiredScope)} <passed|failed> <detail>`";
 
         static string QuoteArgument(string value) => value.Any(char.IsWhiteSpace) ? $"\"{value}\"" : value;
     }

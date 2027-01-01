@@ -43,26 +43,33 @@ internal static class ConductorMergeTrainSelector
         IReadOnlySet<string>? suppressedPairFingerprints = null,
         IReadOnlySet<string>? ineligibleGoalIds = null,
         IReadOnlySet<string>? trainImplicatedMemberKeys = null,
-        Action<GoalId, ConductorMergeTrainSkipReason>? onSkipped = null)
+        Action<GoalId, ConductorMergeTrainSkipReason>? onSkipped = null,
+        Action<GoalId, string>? onLeftOut = null)
     {
         ArgumentNullException.ThrowIfNull(orderedCandidates);
         var selected = new List<GateReadyCandidateProjection>(MaximumMembers);
-        foreach (var candidate in orderedCandidates)
+        for (var i = 0; i < orderedCandidates.Count; i++)
         {
-            if (candidate.ProjectionResult is not GateReadyCandidateProjectionResult.Ready ready)
+            var candidate = orderedCandidates[i];
+            if (candidate.ProjectionResult is GateReadyCandidateProjectionResult.Excluded excluded)
             {
+                onLeftOut?.Invoke(candidate.GoalId, $"excluded:{excluded.Reason}");
                 continue;
             }
-            var projection = ready.Projection;
+            var projection = ((GateReadyCandidateProjectionResult.Ready)candidate.ProjectionResult).Projection;
             if (SkipReason(candidate.GoalId, projection, selected, suppressedPairFingerprints,
                     ineligibleGoalIds, trainImplicatedMemberKeys) is { } reason)
             {
                 onSkipped?.Invoke(candidate.GoalId, reason);
+                onLeftOut?.Invoke(candidate.GoalId, reason.ToString());
                 continue;
             }
             selected.Add(projection);
             if (selected.Count == MaximumMembers)
             {
+                if (onLeftOut is not null)
+                    for (var remaining = i + 1; remaining < orderedCandidates.Count; remaining++)
+                        onLeftOut(orderedCandidates[remaining].GoalId, "member-cap");
                 break;
             }
         }

@@ -13,15 +13,39 @@ internal sealed class MergeTrainOldestWaiterPassBound
 
     internal static MergeTrainOldestWaiterPassBound For(ConductorBatchLoop loop) => Instances.GetValue(loop, static _ => new());
 
+    internal IReadOnlyDictionary<GoalId, string> LastLeftOut { get; private set; } = new Dictionary<GoalId, string>();
+    private GoalId[] _eligibleBeforeBackoff = [];
+    private IReadOnlySet<string> _probeBackoffIds = new HashSet<string>();
+
+    internal Goal[] ApplyProbeBackoff(IReadOnlyList<Goal> eligible, IReadOnlySet<string> backoff)
+    {
+        _eligibleBeforeBackoff = eligible.Select(goal => goal.Id).ToArray();
+        _probeBackoffIds = backoff;
+        return eligible.Where(goal => !backoff.Contains(goal.Id.Value)).ToArray();
+    }
+
+    internal IEnumerable<GoalId> FormationGoals(IReadOnlyList<Goal> eligible)
+    {
+        // A second admission in this tick must omit goals already handled by the first.
+        var current = eligible.Select(goal => goal.Id).ToHashSet();
+        return _eligibleBeforeBackoff.Where(id => current.Contains(id) || _probeBackoffIds.Contains(id.Value));
+    }
+
     internal ConductorMergeTrainSelection? Select(
         IReadOnlyList<ConductorSpeculativeAcceptanceCandidate> candidates,
         IReadOnlySet<string> suppressedPairs, IReadOnlySet<string> ineligibleGoalIds,
         IReadOnlySet<string> implicatedMemberKeys,
-        int tick, Action<string> progress)
+        int tick, Action<string> progress, Action<GoalId, string>? onLeftOut = null)
     {
+        var leftOut = new Dictionary<GoalId, string>();
+        LastLeftOut = leftOut;
         var skips = new Dictionary<GoalId, ConductorMergeTrainSkipReason>();
         var selection = ConductorMergeTrainSelector.Select(candidates, suppressedPairs, ineligibleGoalIds,
-            implicatedMemberKeys, (goal, reason) => skips[goal] = reason);
+            implicatedMemberKeys, (goal, reason) => skips[goal] = reason, (goal, reason) =>
+            {
+                leftOut.TryAdd(goal, reason);
+                onLeftOut?.Invoke(goal, reason);
+            });
         RecordSkips(skips, tick, progress);
         return selection;
     }

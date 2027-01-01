@@ -44,6 +44,48 @@ public sealed class AttentionEvidenceTranscriptionHoldTests
     }
 
     [Fact]
+    public void ManualCloseAfterAnswerReleasesReviewerHold()
+    {
+        var (kernel, goal, developer, _, reviewer) = SetupWithVerificationRoles(AgentRole.Reviewer);
+        var request = Wait(kernel, goal, developer, 4, "reviewer");
+        kernel.SubmitHumanInput(request.Id, "operator evidence");
+        Assert.Same(request, OperatorAnswerTranscriptionHold.SelectHeld([request], goal));
+        var dispatch = reviewer.LastDispatch;
+
+        kernel.ReportTaskProgress(goal.Id, reviewer.Id, WorkTaskStatus.Completed, "Operator close");
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id,
+            ManualVerificationRecorder.Create(true, "Accepted evidence", @"C:\fixture", AnswerTime.AddMinutes(1)));
+
+        Assert.Same(dispatch, reviewer.LastDispatch);
+        Assert.Null(OperatorAnswerTranscriptionHold.SelectHeld([request], goal));
+        Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
+            GroupedAdmissionCandidateProjection.Project(Ready(goal.Id), goal, kernel, null, new(), null));
+    }
+
+    [Fact]
+    public void AssignedTargetOrManualCloseBeforeAnswerKeepsHold()
+    {
+        var (kernel, goal, developer, _, reviewer) = SetupWithVerificationRoles(AgentRole.Reviewer);
+        var request = Wait(kernel, goal, developer, 4, "reviewer");
+        kernel.SubmitHumanInput(request.Id, "operator evidence");
+        var close = ManualVerificationRecorder.Create(true, "Accepted evidence", @"C:\fixture", AnswerTime.AddMinutes(1));
+        // Attach the evidence without the kernel completing the assigned retry.
+        reviewer.RecordVerification(close);
+        Assert.Equal(WorkTaskStatus.Assigned, reviewer.Status);
+        Assert.Same(request, OperatorAnswerTranscriptionHold.SelectHeld([request], goal));
+
+        kernel.ReportTaskProgress(goal.Id, reviewer.Id, WorkTaskStatus.Completed, "Operator close");
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id, close with { CompletedAt = AnswerTime.AddMinutes(-1) });
+        Assert.Equal(WorkTaskStatus.Completed, reviewer.Status);
+        Assert.Same(request, OperatorAnswerTranscriptionHold.SelectHeld([request], goal));
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id, close with { CompletedAt = AnswerTime });
+        Assert.Same(request, OperatorAnswerTranscriptionHold.SelectHeld([request], goal));
+
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id, close);
+        Assert.Null(OperatorAnswerTranscriptionHold.SelectHeld([request], goal));
+    }
+
+    [Fact]
     public void AbsentOpenAndDismissedRequestsOmitSection()
     {
         var (kernel, goal, developer) = Setup();

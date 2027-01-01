@@ -1,9 +1,13 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class OperatorAnswerTranscriptionHold
 {
+    internal const string Release = "the target task completes a dispatch after the answer " +
+        "(at or after for Developer), or the candidate's criterion obligation closes";
+
     // Callers must include answered requests. The open landing waits alone cannot establish consumption.
     internal static GateReadyCandidateProjectionResult Apply(GateReadyCandidateProjectionResult projection,
         IEnumerable<HumanInputRequest> requests, Goal goal)
@@ -31,7 +35,14 @@ internal static class OperatorAnswerTranscriptionHold
 
     private static bool HasTranscribed(TaskSpec? target, DateTimeOffset answeredAt)
     {
-        if (target?.Status != WorkTaskStatus.Completed || target.LastDispatch is not { } dispatch)
+        if (target?.Status != WorkTaskStatus.Completed)
+            return false;
+
+        if (target.LastVerification is { } latest && latest.CompletedAt > answeredAt &&
+            ManualVerificationRecorder.IsPassedManualRecord(latest))
+            return true;
+
+        if (target.LastDispatch is not { } dispatch)
             return false;
 
         // Developer retries historically count a dispatch at the answer timestamp.
