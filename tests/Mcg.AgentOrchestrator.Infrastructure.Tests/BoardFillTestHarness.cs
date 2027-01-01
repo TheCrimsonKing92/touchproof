@@ -61,7 +61,7 @@ internal sealed class BoardFillTestHarness : IDisposable
     internal static string[] LifecycleEvents(string path) => File.Exists(path) ? File.ReadLines(path).Where(line =>
     {
         using var entry = Event(line);
-        return entry.RootElement.GetProperty("eventKind").GetString() != "BOARD_FILL_READINESS";
+        return entry.RootElement.GetProperty("eventKind").GetString() is not ("BOARD_FILL_READINESS" or "BOARD_FILL_SELECTION");
     }).ToArray() : [];
     internal static JsonDocument Event(string text) => JsonDocument.Parse(text);
     public void Dispose()

@@ -24,10 +24,8 @@ internal static class AcceptanceDotnetTestBatchScheduler
             partitions[^1].index - partitions[0].index + 1 != partitions.Length)
             return false;
 
-        var partitionKeys = partitions.SelectMany(item => exclusiveResourceKeys(item.check))
-            .Select(key => key.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return !checks.Where(check => !isInfrastructurePartition(check))
-            .SelectMany(exclusiveResourceKeys).Any(key => partitionKeys.Contains(key.Trim()));
+        // Shared keys constrain group execution, not batch eligibility.
+        return true;
     }
 
     internal static IReadOnlyList<AcceptanceDotnetTestBatchGroup<TCheck>> Group<TCheck>(
@@ -76,13 +74,7 @@ internal static class AcceptanceDotnetTestBatchScheduler
                 stop.Token.ThrowIfCancellationRequested();
                 if (sharedApparatusInvalidated())
                     return;
-                if (group.IsInfrastructurePartition)
-                {
-                    parts[group.Index] = await runPartitionGroup(group, slots, stop.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                if (observe is not null)
+                if (!group.IsInfrastructurePartition && observe is not null)
                 {
                     try { wait = observe(group.Checks[0]); }
                     catch (Exception) { /* An optional observer has no scheduling authority. */ }
@@ -90,7 +82,7 @@ internal static class AcceptanceDotnetTestBatchScheduler
                 }
                 // The first group may own prebuild. Its pre-eligibility slot acquisition
                 // remains unknown rather than being counted as ready-and-waiting.
-                if (followersEligible)
+                if (followersEligible && wait is not null)
                 {
                     wait?.Ready();
                     wait?.Start("scheduler-slot");
@@ -105,6 +97,14 @@ internal static class AcceptanceDotnetTestBatchScheduler
                     {
                         await keyGate.WaitAsync(stop.Token).ConfigureAwait(false);
                         acquiredKeys++;
+                    }
+
+                    if (group.IsInfrastructurePartition)
+                    {
+                        stop.Token.ThrowIfCancellationRequested();
+                        if (!sharedApparatusInvalidated())
+                            parts[group.Index] = await runPartitionGroup(group, slots, stop.Token).ConfigureAwait(false);
+                        return;
                     }
 
                     await slots.WaitAsync(stop.Token).ConfigureAwait(false);
@@ -161,6 +161,18 @@ internal static class AcceptanceDotnetTestBatchScheduler
                         groupKeyGates.Add(keyGate);
                     }
                     keyGatesByGroup[group.Index] = groupKeyGates;
+                }
+
+                // Lanes coordinate with each other internally. Only keys used by single
+                // checks need a batch gate, held until the partition delegate drains.
+                foreach (var group in groups.Where(group => group.IsInfrastructurePartition))
+                {
+                    var keys = group.Checks.SelectMany(exclusiveResourceKeys);
+                    keyGatesByGroup[group.Index] = InfrastructureShardResources.OrderKeys(keys)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Where(keyGates.ContainsKey)
+                        .Select(key => keyGates[key])
+                        .ToArray();
                 }
             }
 

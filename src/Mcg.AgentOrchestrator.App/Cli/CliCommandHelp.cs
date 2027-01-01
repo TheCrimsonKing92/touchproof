@@ -826,7 +826,7 @@ internal static class CliCommandHelp
                 "Usage: monitor-goal [options] [--event-kind <kind,...>] [--format <sse|ndjson|human>] [--from-cursor <cursor>]" +
                 " [--goal-prefix <prefix>] [--once] [--since <event-id>] [--task <task-id>] [--timeout <duration>]" +
                 " [--wait-terminal]",
-            ["why"] = "Usage: why <goal-prefix> [--json]",
+            ["why"] = "Usage: why [<goal-prefix>] [--json]",
             ["goal-events"] = "Usage: goal-events [options] [--follow]",
             ["goal-timing"] = "Usage: goal-timing [options] [--all]",
             ["dispatch-value"] = "Usage: dispatch-value [options] [--since <timestamp>]",

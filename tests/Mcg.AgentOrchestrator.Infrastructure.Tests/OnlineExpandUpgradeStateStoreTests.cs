@@ -109,15 +109,48 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     public async Task ExpandApply_AndOverlappingWorkerBuildInvocationWriteBothCommit()
     {
         using var fixture = new WorkerBuildRequestFixture();
+        var store = new Stopwatch();
+        var expandApply = new Stopwatch();
+        try
+        {
+            await VerifyOverlappingCommits(fixture, store, expandApply);
+        }
+        catch (Exception failure)
+        {
+            var message = $"{failure.Message}{Environment.NewLine}storeElapsedMs={DescribeElapsed(store)}, " +
+                $"expandApplyElapsedMs={DescribeElapsed(expandApply)}";
+            if (failure is SqliteException sqlite)
+            {
+                message += $", attempts={sqlite.Data["Mcg.AttemptCount"]}, retryElapsedMs={sqlite.Data["Mcg.ElapsedMilliseconds"]}";
+            }
+            throw new Xunit.Sdk.XunitException(message, failure);
+        }
+    }
+
+    private static string DescribeElapsed(Stopwatch timer)
+    {
+        if (timer.IsRunning) return $"{timer.ElapsedMilliseconds} (running)";
+        return timer.ElapsedTicks == 0 ? "0 (not started)" : $"{timer.ElapsedMilliseconds} (completed)";
+    }
+
+    private static WorkerBuildInvocation CreateOverlapInvocation(WorkerBuildRequestFixture fixture)
+    {
         var reference = fixture.Reference;
         using var process = Process.GetCurrentProcess();
         var identity = WorkerBuildRequestChannel.ReadIdentity(process);
         var host = new WorkerBuildProcess(process.Id, identity.StartedAt, identity.ImagePath);
         var admission = Assert.IsType<TaskIntentAdmissionReference>(reference.Admission);
-        var invocation = new WorkerBuildInvocation("expand-overlap", "request", reference.GoalId,
+        return new WorkerBuildInvocation("expand-overlap", "request", reference.GoalId,
             reference.TaskId, reference.DispatchAt, reference.DispatchId, fixture.RepositoryRoot, "fixture-digest",
             "fixture-scope", [WorkerBuildRequestFixture.Project], "Debug", reference.DispatchAt.AddMinutes(5),
             host, host, admission.StorePath, admission.Version, 1, [new(WorkerBuildPhase.Requested, reference.DispatchAt)]);
+    }
+
+    private static async Task VerifyOverlappingCommits(
+        WorkerBuildRequestFixture fixture, Stopwatch store, Stopwatch expandApply)
+    {
+        var reference = fixture.Reference;
+        var invocation = CreateOverlapInvocation(fixture);
         var migrationLocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writerContended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writerFlow = new AsyncLocal<bool>();
@@ -135,14 +168,14 @@ public sealed class OnlineExpandUpgradeStateStoreTests
                 Assert.Equal(raw.SQLITE_OK, raw.sqlite3_busy_timeout(handle, 0));
                 try
                 {
-                    // Probe the lock without waiting, then let Store use its original timeout.
+                    // Probe the lock without waiting, then give Store the full signal deadline.
                     var result = raw.sqlite3_exec(handle, "BEGIN IMMEDIATE");
                     if (result == raw.SQLITE_OK) raw.sqlite3_exec(handle, "ROLLBACK");
                     Assert.Equal(raw.SQLITE_BUSY, result);
                 }
                 finally
                 {
-                    Assert.Equal(raw.SQLITE_OK, raw.sqlite3_busy_timeout(handle, checked((int)timeout)));
+                    Assert.Equal(raw.SQLITE_OK, raw.sqlite3_busy_timeout(handle, checked((int)SignalDeadline.TotalMilliseconds)));
                 }
                 writerContended.SetResult();
             }
@@ -155,16 +188,28 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         StateDbConnectionFactory.ConnectionOpenedForDiagnostics += ObserveWriterConnection;
         try
         {
-            var migration = Task.Run(() => ApplyExpand19(fixture.StatePath, connection =>
+            expandApply.Start();
+            var migration = Task.Run(() =>
             {
-                Assert.Equal(0, raw.sqlite3_get_autocommit(connection.Handle!));
-                migrationLocked.SetResult();
-                writerContended.Task.WaitAsync(SignalDeadline).GetAwaiter().GetResult();
-            }));
+                try
+                {
+                    ApplyExpand19(fixture.StatePath, connection =>
+                    {
+                        Assert.Equal(0, raw.sqlite3_get_autocommit(connection.Handle!));
+                        migrationLocked.SetResult();
+                        writerContended.Task.WaitAsync(SignalDeadline).GetAwaiter().GetResult();
+                    });
+                }
+                finally
+                {
+                    expandApply.Stop();
+                }
+            });
             var writer = Task.Run(async () =>
             {
                 await migrationLocked.Task.WaitAsync(SignalDeadline);
                 writerFlow.Value = true;
+                store.Start();
                 try
                 {
                     return fixture.Operations.Store(invocation, expectedVersion: null);
@@ -173,6 +218,10 @@ public sealed class OnlineExpandUpgradeStateStoreTests
                 {
                     writerContended.TrySetException(failure);
                     throw;
+                }
+                finally
+                {
+                    store.Stop();
                 }
             });
             await Task.WhenAll(migration, writer);
@@ -192,6 +241,59 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         Assert.True(reloaded.SameOrigin(invocation));
         Assert.Equal(invocation.Version, reloaded.Version);
         Assert.Equal(WorkerBuildPhase.Requested, reloaded.Phase);
+    }
+
+    [Fact]
+    public async Task ExpandApply_HeldLockWithoutWriterBusyWaitRejectsStoreWithBusy()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        var invocation = CreateOverlapInvocation(fixture);
+        var migrationLocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerFlow = new AsyncLocal<bool>();
+        var writerConnections = 0;
+        var busyWaitResults = new List<int>();
+
+        void DisableWriterBusyWait(SqliteConnection connection, string path)
+        {
+            // Skip the initial read and disable waiting on every CAS attempt, including retries.
+            if (!writerFlow.Value || path != fixture.StatePath || ++writerConnections < 2) return;
+            busyWaitResults.Add(raw.sqlite3_busy_timeout(connection.Handle!, 0));
+            connection.DefaultTimeout = 1; // Bound the provider's own command retries per attempt.
+        }
+
+        StateDbConnectionFactory.ConnectionOpenedForDiagnostics += DisableWriterBusyWait;
+        try
+        {
+            var migration = Task.Run(() => ApplyExpand19(fixture.StatePath, connection =>
+            {
+                Assert.Equal(0, raw.sqlite3_get_autocommit(connection.Handle!));
+                migrationLocked.SetResult();
+                writerFinished.Task.WaitAsync(SignalDeadline).GetAwaiter().GetResult();
+            }));
+            try
+            {
+                await migrationLocked.Task.WaitAsync(SignalDeadline);
+                writerFlow.Value = true;
+                var failure = Assert.Throws<SqliteException>(() => fixture.Operations.Store(invocation, expectedVersion: null));
+                Assert.Equal(5, failure.SqliteErrorCode);
+                Assert.NotEmpty(busyWaitResults);
+                Assert.All(busyWaitResults, result => Assert.Equal(raw.SQLITE_OK, result));
+            }
+            finally
+            {
+                writerFlow.Value = false;
+                writerFinished.TrySetResult();
+                await migration;
+            }
+        }
+        finally
+        {
+            StateDbConnectionFactory.ConnectionOpenedForDiagnostics -= DisableWriterBusyWait;
+        }
+
+        using var read = StateDbConnectionFactory.Open(fixture.StatePath, StateDbConnectionProfile.MigrationProbeRead);
+        Assert.Equal((19L, 19L), ReadHistory(read));
     }
 
     private static void ApplyExpand19(string path, Action<SqliteConnection>? afterApply = null) =>

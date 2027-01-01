@@ -160,11 +160,13 @@ internal sealed partial class ConductorBoardFillHost
         }
         var stopped = BoardFillConsecutiveNonDraftRounds.StoppedItems(rounds, now);
         var excluded = ConductorBoardFillDraftStore.AlreadyDrafted(items, observedMain, history);
+        var bypassed = BoardFillSelectionReport.PinnedExclusions(items, excluded, stopped, history, observedMain);
         excluded.UnionWith(stopped.Keys);
         Func<BacklogItem, BacklogReadiness>? readiness = null;
         var evaluate = ConductorTickStepLedger.CountReadinessEvaluations(item => ConductorTickStepLedger.MeasureBoardFill(
             ConductorTickStepLedger.BoardFillReadiness, () => (readiness ??= _readiness(kernel, items))(item)));
-        var candidates = BoardFillReadyItemSelector.EvaluateCandidates(items, goals, excluded, evaluate, rounds, observedMain).ToArray();
+        var candidates = BoardFillReadyItemSelector.EvaluateCandidates(items, goals, excluded, evaluate, rounds, observedMain,
+            rejected: (candidate, reason) => bypassed.TryAdd(candidate.Id, reason)).ToArray();
         ReportReadiness(candidates, now);
         if (!admission.Allowed) return admission.Reason;
 
@@ -181,9 +183,17 @@ internal sealed partial class ConductorBoardFillHost
                 ? BoardBelowTargetMonitor.ModeNotFile : BoardBelowTargetMonitor.AuthorRefusalStreak;
         }
         var ordered = BoardFillReadyItemSelector.OrderReady(candidates, preferredOrder,
-            epicMembers, missing => _epicMembership.Ask(missing, now),
+            epicMembers, missing =>
+            {
+                bypassed.TryAdd(missing.Id, "epic-missing");
+                _epicMembership.Ask(missing, now);
+            },
             nearDuplicate: BoardFillNearDuplicate.Lookup(items, goals, rounds, now),
-            nearDuplicateSkipped: AnnotateNearDuplicate).ToArray();
+            nearDuplicateSkipped: (skipped, reference) =>
+            {
+                bypassed.TryAdd(skipped.Id, $"near-duplicate:{reference.Kind}:{reference.Id}");
+                AnnotateNearDuplicate(skipped, reference);
+            }).ToArray();
         var choice = BoardFillProgramCoverage.Select(ordered, goals, ordered.Length == 0 ? null : _programCoverage?.Invoke());
         var item = choice.Item;
         if (item is null)
@@ -194,6 +204,8 @@ internal sealed partial class ConductorBoardFillHost
                 : BoardBelowTargetMonitor.NoReadyItem;
         }
         _running = _store.Begin(item, now, choice.EpicId, choice.Why);
+        var report = BoardFillSelectionReport.Build(items, bypassed, candidates, ordered, preferredOrder, item);
+        _events.AppendRequired("BOARD_FILL_SELECTION", null, report, now);
         // Only immutable identity crosses the thread boundary; the model never reads the live kernel.
         _round = Task.Run(() => RunRoundAsync(item.Id));
         return null;

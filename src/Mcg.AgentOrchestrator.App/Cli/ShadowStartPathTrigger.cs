@@ -1,6 +1,6 @@
-namespace Mcg.AgentOrchestrator.Infrastructure;
+namespace Mcg.AgentOrchestrator.App.Cli;
 
-public static class ShadowStartPathTrigger
+internal static class ShadowStartPathTrigger
 {
     private static readonly IReadOnlyList<string> ProductionTriggerPaths =
     [
@@ -17,7 +17,7 @@ public static class ShadowStartPathTrigger
         "src/Mcg.AgentOrchestrator.Execution/Workers/WorkerResultContractParser"
     ];
 
-    public static bool Touches(IEnumerable<string> changedPaths)
+    internal static bool Touches(IEnumerable<string> changedPaths)
     {
         foreach (var path in changedPaths)
         {
