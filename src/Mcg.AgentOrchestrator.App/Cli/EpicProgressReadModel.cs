@@ -59,7 +59,10 @@ internal static class EpicProgressReadModel
                 since is null ? null : memberGoals.Count(member => member.CreatedAt >= since),
                 since is null ? null : memberGoals.Count(member => member.UpdatedAt >= since),
                 since is null ? null : memberGoals.Count(member => member.Bucket == EpicProgressBucket.Failed && member.UpdatedAt >= since),
-                since is null ? null : memberGoals.Count(member => member.LandedInWindow(since)));
+                since is null ? null : memberGoals.Count(member => member.LandedInWindow(since)),
+                OldestOpenBacklogCreatedAt: backlogMembers.Min(member =>
+                    backlogById.TryGetValue(member.MemberId, out var item) && item.Status == BacklogItemStatus.Open
+                        ? (DateTimeOffset?)item.CreatedAt : null));
         }).OrderBy(row => row.Project?.Title ?? "~")
             .ThenBy(row => row.Epic.Title, StringComparer.OrdinalIgnoreCase).ToArray();
     }
