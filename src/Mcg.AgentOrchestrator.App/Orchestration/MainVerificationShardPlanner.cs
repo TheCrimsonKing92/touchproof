@@ -13,7 +13,9 @@ internal sealed class MainVerificationShardPlanner
         IReadOnlyCollection<string> recentFailures,
         IReadOnlyCollection<MainVerificationShardLanding> landings,
         int laneCount,
-        double targetSeconds)
+        double targetSeconds,
+        IReadOnlyDictionary<string, string>? projects = null,
+        int? executorSlots = null)
     {
         ArgumentNullException.ThrowIfNull(inventory);
         ArgumentNullException.ThrowIfNull(recentFailures);
@@ -66,7 +68,12 @@ internal sealed class MainVerificationShardPlanner
             .ThenBy(item => item.Entry.FullName, StringComparer.Ordinal)
             .Select(item => item.Entry);
 
-        return Pack(ordered, laneCount, targetSeconds);
+        if (projects is null || executorSlots is null)
+            return Pack(ordered, laneCount, targetSeconds);
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(executorSlots.Value, 1, nameof(executorSlots));
+        return MainVerificationProjectShardPacker.Pack(ordered.ToArray(), projects, laneCount,
+            executorSlots.Value, targetSeconds, MainVerificationShardDeadlineBound.PerGateFixedSeconds);
     }
 
     private static void ValidateClassName(string name, string parameterName)
@@ -75,7 +82,7 @@ internal sealed class MainVerificationShardPlanner
             throw new ArgumentException("Class names must contain a non-whitespace character.", parameterName);
     }
 
-    private static IReadOnlyList<MainVerificationShard> Pack(
+    internal static IReadOnlyList<MainVerificationShard> Pack(
         IEnumerable<MainVerificationShardClass> ordered, int laneCount, double targetSeconds)
     {
         var shards = new List<MainVerificationShard>();
@@ -122,7 +129,7 @@ internal sealed class MainVerificationShardPlanner
         }
     }
 
-    private static double PredictWall(IReadOnlyCollection<MainVerificationShardClass> classes, int laneCount)
+    internal static double PredictWall(IReadOnlyCollection<MainVerificationShardClass> classes, int laneCount)
     {
         var loads = new double[Math.Min(laneCount, classes.Count)];
         double largestLoad = 0;

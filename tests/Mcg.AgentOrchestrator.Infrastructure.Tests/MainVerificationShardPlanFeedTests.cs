@@ -511,6 +511,52 @@ public sealed class MainVerificationShardPlanFeedTests
         Assert.Equal("failed", fixture.Store.Latest("completed")?.Result?.Outcome);
     }
 
+    [Fact]
+    public void ProjectInputsPlanSingleProjectOrHostShards()
+    {
+        var cost = MainVerificationShardDeadlineBound.PerGateFixedSeconds;
+        var medians = new Dictionary<string, double>
+        {
+            [Red] = cost, [Green] = cost, [Skipped] = cost / 2d, [HostOnly] = cost / 2d
+        };
+        var projects = new Dictionary<string, string>
+        {
+            [Red] = "First", [Green] = "Second", [Skipped] = "Third", [HostOnly] = "Fourth"
+        };
+        var feed = new MainVerificationShardPlanFeed(_ => (medians.Keys.ToArray(), 2),
+            () => medians, () => [], () => null, message => Assert.Fail(message), _ => projects, 1);
+
+        var plan = feed.Plan("commit");
+
+        Assert.NotNull(plan);
+        Assert.Collection(plan,
+            first => Assert.Equal(Green, Assert.Single(first.Classes)),
+            host =>
+            {
+                Assert.Equal(new[] { HostOnly, Skipped }, host.Classes);
+                Assert.Equal(medians[HostOnly], host.EstimatedSeconds);
+            },
+            last => Assert.Equal(Red, Assert.Single(last.Classes)));
+    }
+
+    [Fact]
+    public void FeedWithoutProjectInputsPlansAsBefore()
+    {
+        var inventory = new[] { Red, Green, Skipped };
+        var medians = inventory.ToDictionary(name => name, _ => MainVerificationShardPlanFeed.TargetSeconds);
+        var feed = new MainVerificationShardPlanFeed(_ => (inventory, 2), () => medians, () => [], () => null,
+            message => Assert.Fail(message));
+        var expected = new MainVerificationShardPlanner().Plan(
+            inventory.Select(name => new MainVerificationShardClass(name, medians[name])).ToArray(),
+            [], [], 2, MainVerificationShardPlanFeed.TargetSeconds);
+
+        var actual = feed.Plan("commit");
+
+        Assert.NotNull(actual);
+        Assert.Equal(expected.Select(s => s.EstimatedSeconds), actual.Select(s => s.EstimatedSeconds));
+        Assert.All(expected.Zip(actual), pair => Assert.Equal<string>(pair.First.Classes, pair.Second.Classes));
+    }
+
     private static string[] Inventory(int count) =>
         Enumerable.Range(0, count).Select(index => $"Example.Class{index:D4}Tests").ToArray();
 

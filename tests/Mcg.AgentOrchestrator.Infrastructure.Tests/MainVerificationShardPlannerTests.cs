@@ -157,6 +157,121 @@ public sealed class MainVerificationShardPlannerTests
         });
     }
 
+    [Fact]
+    public void ProjectMapKeepsEachLargeProjectInItsOwnShards()
+    {
+        var cost = MainVerificationShardDeadlineBound.PerGateFixedSeconds + 1;
+        MainVerificationShardClass[] inventory = [new("A", cost), new("B", cost), new("C", cost)];
+        var projects = new Dictionary<string, string> { ["A"] = "One", ["B"] = "Two", ["C"] = "One" };
+
+        var plan = new MainVerificationShardPlanner().Plan(inventory, [], [], 3,
+            MainVerificationShardPlanFeed.TargetSeconds, projects, 2);
+
+        Assert.Equal(inventory.Select(c => c.FullName), plan.SelectMany(s => s.Classes).Order());
+        Assert.All(plan, shard => Assert.Single(shard.Classes.Select(name => projects[name]).Distinct()));
+    }
+
+    [Fact]
+    public void SmallProjectsShareHostShardsAndLargeProjectShardsHoldOneProject()
+    {
+        var cutoff = MainVerificationShardDeadlineBound.PerGateFixedSeconds;
+        MainVerificationShardClass[] inventory =
+        [
+            new("A", cutoff / 2d), new("B", cutoff * 2), new("C", cutoff / 2d),
+            new("D", cutoff), new("E", cutoff / 2d), new("F", cutoff * 2)
+        ];
+        var projects = new Dictionary<string, string>
+        {
+            ["A"] = "SmallA", ["C"] = "SmallC", ["E"] = "SmallE",
+            ["B"] = "Large", ["F"] = "Large", ["D"] = "Boundary"
+        };
+
+        var plan = new MainVerificationShardPlanner().Plan(inventory, [], [], 3,
+            MainVerificationShardPlanFeed.TargetSeconds, projects, 2);
+
+        Assert.Collection(plan,
+            pool => Assert.Equal(new[] { "A", "C", "E" }, pool.Classes),
+            large => Assert.Equal(new[] { "B", "F" }, large.Classes),
+            boundary => Assert.Equal("D", Assert.Single(boundary.Classes)));
+    }
+
+    [Fact]
+    public void ProjectAboveTargetTimesExecutorSlotsSplitsAndHostShardUsesHostLanes()
+    {
+        var target = MainVerificationShardPlanFeed.TargetSeconds;
+        var cost = MainVerificationShardDeadlineBound.PerGateFixedSeconds - 1d;
+        var pool = Enumerable.Range(0, (int)(target / cost) + 1)
+            .Select(i => new MainVerificationShardClass($"Small{i}", cost)).ToArray();
+        MainVerificationShardClass[] large = [new("LargeA", target), new("LargeB", target)];
+        var projects = pool.ToDictionary(c => c.FullName, c => c.FullName);
+        projects.Add("LargeA", "Large");
+        projects.Add("LargeB", "Large");
+        var planner = new MainVerificationShardPlanner();
+        var host = Assert.Single(planner.Plan(pool, [], [], 2, target));
+        Assert.True(planner.Plan(pool, [], [], 1, target).Count > 1);
+
+        var plan = planner.Plan([.. large, .. pool], [], [], 2, target, projects, 1);
+
+        Assert.True(plan.Count(s => s.Classes.Any(name => projects[name] == "Large")) > 1);
+        var pooled = Assert.Single(plan, s => s.Classes.Any(name => projects[name] != "Large"));
+        Assert.Equal<string>(host.Classes, pooled.Classes);
+        Assert.Equal(host.EstimatedSeconds, pooled.EstimatedSeconds);
+    }
+
+    [Fact]
+    public void ClassMissingFromProjectMapThrows()
+    {
+        Assert.Throws<ArgumentException>("projects", () => new MainVerificationShardPlanner().Plan(
+            [new("Missing", 1)], [], [], 2, MainVerificationShardPlanFeed.TargetSeconds,
+            new Dictionary<string, string>(), 1));
+    }
+
+    [Fact]
+    public void WithoutProjectMapOrExecutorSlotsPlanIsUnchanged()
+    {
+        var target = MainVerificationShardPlanFeed.TargetSeconds;
+        MainVerificationShardClass[] inventory = [new("B", target), new("A", target), new("C", target)];
+        var planner = new MainVerificationShardPlanner();
+        var expected = planner.Plan(inventory, [], [], 2, target);
+        var incomplete = new Dictionary<string, string> { ["A"] = "One" };
+
+        foreach (var actual in new[]
+        {
+            planner.Plan(inventory, [], [], 2, target, incomplete),
+            planner.Plan(inventory, [], [], 2, target, executorSlots: 1),
+            planner.Plan(inventory, [], [], 2, target, null, null)
+        })
+        {
+            Assert.Equal(expected.Select(s => s.EstimatedSeconds), actual.Select(s => s.EstimatedSeconds));
+            Assert.All(expected.Zip(actual), pair => Assert.Equal<string>(pair.First.Classes, pair.Second.Classes));
+        }
+    }
+
+    [Fact]
+    public void ProjectClassesKeepFailingThenSkippedThenNameOrder()
+    {
+        var cost = MainVerificationShardDeadlineBound.PerGateFixedSeconds;
+        var inventory = new[] { "B", "Other", "A", "Old", "Recent", "Z" }
+            .Select(name => new MainVerificationShardClass(name, cost)).ToArray();
+        var projects = inventory.ToDictionary(c => c.FullName, c => c.FullName == "Other" ? "Two" : "One");
+        var plan = new MainVerificationShardPlanner().Plan(inventory, ["Z", "Other"],
+            [Landing(1, Earlier, "Old"), Landing(2, Later, "Recent")], 3,
+            MainVerificationShardPlanFeed.TargetSeconds, projects, 2);
+
+        Assert.Equal(new[] { "Z", "Recent", "Old", "A", "B" }, Assert.Single(plan, s => s.Classes.Contains("Z")).Classes);
+    }
+
+    [Fact]
+    public void EarliestOrderedClassShardComesFirst()
+    {
+        var target = MainVerificationShardPlanFeed.TargetSeconds;
+        var projects = new Dictionary<string, string> { ["A"] = "One", ["B"] = "Two", ["Z"] = "One" };
+        var plan = new MainVerificationShardPlanner().Plan([new("A", target), new("B", target), new("Z", target)],
+            ["Z"], [Landing(1, Later, "B")], 3, target, projects, 1);
+
+        Assert.Equal(new[] { "Z", "B", "A" }, plan.Select(s => Assert.Single(s.Classes)));
+    }
+
     private static MainVerificationShardLanding Landing(long ordinal, DateTimeOffset recordedAt, params string[] skipped) =>
         new(new SelectedExecutionBackstopLanding(ordinal, "goal", "commit", true) { SkippedClasses = skipped }, recordedAt);
 }
