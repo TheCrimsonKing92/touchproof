@@ -6,6 +6,49 @@ using Xunit;
 public sealed class GateStatsMemoryTests : CliTaskQueryTestSupport
 {
     [Fact]
+    public void Memory_MatchesPeaksWithinLanesAndReportsAttemptMedians()
+    {
+        using var fixture = new Fixture();
+        fixture.Write(1, "alpha", Line(42, "A", 100, 1000), Line(42, "B", 50, 3000),
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=8000");
+        fixture.Write(2, "alpha", Line(42, "A", 300, 2000), Line(42, "B", 70, 1000),
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=6000");
+        fixture.Write(3, "alpha", Line(42, "A", 200, 500), "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=3000");
+        fixture.Write(3, "beta", "LAUNCH_LOCK_LANE_PEAK pid=51 peak_job_bytes=1000", Line(51, "A", 10, 0));
+        fixture.Write(3, "gamma", Line(42, "C", 5, 5), Line(42, "B", 60, 2000));
+
+        Assert.Equal(new[]
+        {
+            "class=A\tgates=3\tmedian_heap_growth_bytes=210\tmedian_private_growth_bytes=1000\tmedian_lane_peak_bytes=6000\tmedian_private_end_share=0.500",
+            "class=B\tgates=3\tmedian_heap_growth_bytes=60\tmedian_private_growth_bytes=2000\tmedian_lane_peak_bytes=7000\tmedian_private_end_share=0.417",
+            "class=C\tgates=1\tmedian_heap_growth_bytes=5\tmedian_private_growth_bytes=5",
+            "attempts=3\tskipped=0"
+        }, fixture.Report());
+    }
+
+    [Fact]
+    public void Memory_SelectsLargestValidPeakAndBreaksShareTiesBeforeRounding()
+    {
+        using var fixture = new Fixture();
+        fixture.Write(1, "alpha", Line(42, "A", 1, -375), Line(42, "B", 3, 0),
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=10000",
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=5000",
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=0",
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=-5",
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=99999999999999999999",
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=20000 extra=1",
+            "LAUNCH_LOCK_LANE_PEAK pid=+42 peak_job_bytes=20000");
+        fixture.Write(1, "beta", Line(51, "A", 1, 250), "LAUNCH_LOCK_LANE_PEAK pid=51 peak_job_bytes=20000");
+
+        Assert.Equal(new[]
+        {
+            "class=B\tgates=1\tmedian_heap_growth_bytes=3\tmedian_private_growth_bytes=0\tmedian_lane_peak_bytes=10000\tmedian_private_end_share=0.100",
+            "class=A\tgates=1\tmedian_heap_growth_bytes=2\tmedian_private_growth_bytes=-125\tmedian_lane_peak_bytes=20000\tmedian_private_end_share=0.062",
+            "attempts=1\tskipped=0"
+        }, fixture.Report());
+    }
+
+    [Fact]
     public void Memory_RanksAttemptMediansAndSkipsMalformedRows()
     {
         using var fixture = new Fixture();

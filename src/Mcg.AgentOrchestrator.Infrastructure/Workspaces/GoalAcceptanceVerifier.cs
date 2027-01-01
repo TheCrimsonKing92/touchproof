@@ -2479,7 +2479,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             telemetry.Paths,
             testResultsDirectoryOverride is null ? _executionContext?.ResultsPrefix :
                 Path.Combine(testResultsDirectoryOverride, "receipt"));
-        AcceptanceLaunchLockSummary.Preserve(result.Output, result.Stderr, telemetry.Paths[0], AcceptanceAttemptResultsPrefix);
+        AcceptanceLaunchLockSummary.Preserve(result.Output, result.Stderr, telemetry.Paths[0], AcceptanceAttemptResultsPrefix, result.ResourceAccounting?.PeakMemoryBytes);
         var outputTail = zeroTestApparatusFailure
             ? $"Focused evidence selection apparatus failure: {selectionDecision.ApparatusDetail}"
             : passed
