@@ -116,6 +116,7 @@ internal static class AuthorBriefDraftChecks
             AuthorBriefDraftProseObligationCheck.Run(markdown),
             .. AuthorBriefDraftTargetChecks.Run(markdown, mainHead, repository),
             AuthorBriefDraftMeasurementOnlyCheck.Run(markdown, measureTagged),
+            AuthorBriefDraftCostCeilingTestCheck.Run(markdown),
             AuthorBriefDraftSwitchEnablingPathCheck.Run(markdown),
             .. AuthorBriefDraftRuntimeRecordRealismCheck.ApplicableChecks(markdown),
             CostGoalOutcomeMetric.Check(markdown, costGoal),
