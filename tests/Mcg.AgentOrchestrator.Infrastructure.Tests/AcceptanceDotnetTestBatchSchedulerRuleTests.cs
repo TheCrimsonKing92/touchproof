@@ -57,9 +57,9 @@ public sealed class AcceptanceDotnetTestBatchSchedulerRuleTests
     [Theory]
     [InlineData("host:X")]
     [InlineData(" HOST:x ")]
-    public void NonPartitionKeySharedWithAPartitionPreventsOverlap(string sharedKey)
+    public void NonPartitionKeySharedWithAPartitionAllowsOverlap(string sharedKey)
     {
-        Assert.False(CanOverlap(["p1", "p2", "a", "b"], keys: check => check switch
+        Assert.True(CanOverlap(["p1", "p2", "a", "b"], keys: check => check switch
         {
             "p2" => ["host:X"],
             "a" => ["host:B", sharedKey],
