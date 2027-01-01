@@ -368,7 +368,8 @@ internal sealed partial class ConductorStewardHost
             Reversibility: "reversible-with-cost",
             Precedent: $"{ConductorStewardApparatusGateDetector.PrecedentPrefix}{trigger.Identity}",
             Precondition: AdjudicationPrecondition.Capture(goal, task));
-        var rejection = ConductorStewardSubmitAdmission.Evaluate(goal, task, payload, now, _version);
+        var rejection = ConductorStewardSubmitAdmission.Evaluate(goal, task, payload, now, _version,
+            kernel.Goals.Contains);
         if (rejection is not null)
         {
             Record(trigger, "skip", rejection, null);
@@ -417,7 +418,8 @@ internal sealed partial class ConductorStewardHost
                 Precedent: $"{ConductorStewardCaseG.ConductorPrecedentPrefix}{detection.CandidateSha}",
                 Precondition: AdjudicationPrecondition.Capture(goal, task));
             var admission = payload is null ? "goal-version-unavailable" :
-                ConductorStewardSubmitAdmission.Evaluate(goal, task, payload, now, _version);
+                ConductorStewardSubmitAdmission.Evaluate(goal, task, payload, now, _version,
+                    kernel.Goals.Contains);
             var skipReason = _caseG!.Recheck(goal, task, detection, now, freshAcceptanceHold) ?? admission;
             if (skipReason is not null)
             {
@@ -521,7 +523,13 @@ internal sealed partial class ConductorStewardHost
             Record(trigger, "no-action", "trigger-superseded", null);
             return;
         }
-        var harvestVersion = _version(goal.Id);
+        long? harvestVersion;
+        try { harvestVersion = _version(goal.Id); }
+        catch
+        {
+            SkipSubmission(stored, "goal-not-live", HarvestVersionDetail(_claimedGoalVersion, null));
+            return;
+        }
         var versionDetail = HarvestVersionDetail(_claimedGoalVersion, harvestVersion);
         if (round.IsFaulted || round.IsCanceled)
         {
@@ -581,8 +589,7 @@ internal sealed partial class ConductorStewardHost
         var version = harvestVersion ?? _claimedGoalVersion;
         if (version is null)
         {
-            _triggers.MarkServiced(stored.Key, "no-action", null);
-            Record(trigger, "no-action", "goal-version-unavailable", null, versionDetail);
+            SkipSubmission(stored, "goal-not-live", versionDetail);
             return;
         }
         // Model citations cannot confer the case H retry capability.
@@ -601,12 +608,13 @@ internal sealed partial class ConductorStewardHost
             Record(trigger, "no-action", "evidence-reference-unresolved", null, versionDetail);
             return;
         }
+        var task = goal.Tasks.Single(item => item.Id.Value == trigger.TaskId);
         var payload = new AdjudicateOperatorIntentPayload("route", feedback!,
             resolvedReferences, version.Value, worktree,
             adjudication.Cause, adjudication.Reversibility,
             $"steward-case={trigger.CaseLetter} trigger={trigger.Identity}",
-            AdjudicationPrecondition.Capture(goal,
-                goal.Tasks.Single(task => task.Id.Value == trigger.TaskId)));
+            AdjudicationPrecondition.Capture(goal, task));
+        if (!AdmitSubmission(kernel, goal, task, stored, payload, versionDetail)) return;
         var intentId = Guid.NewGuid().ToString("N");
         var intent = _intents.EnqueueAsync(new OperatorIntentRecord(
             intentId, $"steward-{stored.Key}", OperatorIntentVerbs.Adjudicate,
@@ -615,6 +623,22 @@ internal sealed partial class ConductorStewardHost
             _utcNow(), ActorKind: OperatorActorKind.Agent)).GetAwaiter().GetResult();
         _triggers.MarkServiced(stored.Key, "route-submitted", intent.Id);
         Record(trigger, "route", "route-submitted", intent.Id, versionDetail);
+    }
+
+    private bool AdmitSubmission(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task,
+        ConductorStewardStoredTrigger stored, AdjudicateOperatorIntentPayload payload, string versionDetail)
+    {
+        var reason = ConductorStewardSubmitAdmission.Evaluate(goal, task, payload, _utcNow(), _version,
+            kernel.Goals.Contains);
+        if (reason is null) return true;
+        SkipSubmission(stored, reason, versionDetail);
+        return false;
+    }
+
+    private void SkipSubmission(ConductorStewardStoredTrigger stored, string reason, string versionDetail)
+    {
+        _triggers.MarkServiced(stored.Key, "no-action", null);
+        Record(stored.Trigger, "skip", reason, null, versionDetail);
     }
 
     private void Question(
