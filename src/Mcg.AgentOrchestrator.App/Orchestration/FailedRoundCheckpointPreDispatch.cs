@@ -37,6 +37,23 @@ internal sealed class FailedRoundCheckpointPreDispatch(
         return integration;
     }
 
+    internal CheckpointResult CheckpointDeveloperClose(Goal goal, TaskSpec task)
+    {
+        if (task.RequiredRole != AgentRole.Developer || task.DispatchHistory.LastOrDefault()?.FailedRoundCheckpointReceipt is null)
+            return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.NoReceipt);
+
+        var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
+        if (worktree is null || !GoalWorktreeLayout.IsExclusiveGoalWorktree(worktree, goal.Id))
+            return new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.NoReceipt);
+
+        return ValidateReceipt(goal, task, worktree) switch
+        {
+            CheckpointResult.Valid => CommitCheckpoint(goal, task, worktree),
+            CheckpointResult.ScanDeadline => new CheckpointResult.Declined(FailedRoundCheckpointDeclineCause.WorktreeScanDeadline),
+            var result => result
+        };
+    }
+
     private CheckpointResult TryCheckpoint(Goal goal, AgentRole role)
     {
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
@@ -151,7 +168,7 @@ internal sealed class FailedRoundCheckpointPreDispatch(
         return Path.GetFullPath(Path.Combine(worktree, path)).StartsWith(root, PathComparison);
     }
 
-    private abstract record CheckpointResult
+    internal abstract record CheckpointResult
     {
         internal sealed record Valid : CheckpointResult;
         internal sealed record Clean : CheckpointResult;

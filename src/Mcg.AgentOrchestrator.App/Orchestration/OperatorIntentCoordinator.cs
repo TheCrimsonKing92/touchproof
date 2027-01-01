@@ -89,7 +89,9 @@ internal sealed partial class OperatorIntentCoordinator
             decisions, goalStateVersionResolver!, evidenceResolver ?? new AdjudicationEvidenceResolver(),
             goalHeadResolver, apparatusRegateIndex, apparatusRegateCap, hasLiveAcceptanceAttempt,
             passedGateHold, requestPassedGateRegate, executionDirectory,
-            failedPreReviewHold, requestFailedPreReviewRegate, orchestratorDirectory);
+            failedPreReviewHold, requestFailedPreReviewRegate, orchestratorDirectory,
+            executionDirectory is null ? null : kernel =>
+                new FailedRoundCheckpointPreDispatch(kernel, executionDirectory, TrunkBranchName.Default));
     }
 
     private static Func<string, CancellationToken, Task<long?>> BuildGoalStateVersionReader(string stateDirectory)

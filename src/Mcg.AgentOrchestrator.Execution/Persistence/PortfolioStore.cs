@@ -21,7 +21,8 @@ public sealed record PortfolioEpic(
     string CreatedBy,
     DateTimeOffset UpdatedAt,
     string UpdatedBy,
-    string? Description = null);
+    string? Description = null,
+    bool Program = false);
 
 public sealed record PortfolioMembership(
     string EpicId,
@@ -233,7 +234,8 @@ public sealed class PortfolioStore
         string? title = null,
         string? description = null,
         string actor = "operator",
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool? program = null)
     {
         var newTitle = title is null ? null : RequireText(title, nameof(title));
         var updatedBy = RequireText(actor, nameof(actor));
@@ -259,12 +261,14 @@ public sealed class PortfolioStore
                 {
                     Title = newTitle ?? epic.Title,
                     Description = description is null ? epic.Description : NormalizeDescription(description),
+                    Program = program ?? epic.Program,
                     UpdatedAt = DateTimeOffset.UtcNow,
                     UpdatedBy = updatedBy
                 };
                 await using var cmd = conn.CreateCommand();
-                cmd.CommandText = "UPDATE epics SET title = $title, description = $description, updated_at = $updated_at, updated_by = $updated_by WHERE id = $id";
+                cmd.CommandText = "UPDATE epics SET title = $title, description = $description, program = $program, updated_at = $updated_at, updated_by = $updated_by WHERE id = $id";
                 cmd.Parameters.AddWithValue("$title", updated.Title);
+                cmd.Parameters.AddWithValue("$program", updated.Program);
                 cmd.Parameters.AddWithValue("$description", (object?)updated.Description ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$updated_at", updated.UpdatedAt.ToString("O"));
                 cmd.Parameters.AddWithValue("$updated_by", updated.UpdatedBy);
@@ -362,7 +366,7 @@ public sealed class PortfolioStore
         await using var conn = OpenConnection();
         var epics = new List<PortfolioEpic>();
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT id, title, project_id, created_at, created_by, updated_at, updated_by, description FROM epics ORDER BY title COLLATE NOCASE, id";
+        cmd.CommandText = "SELECT id, title, project_id, created_at, created_by, updated_at, updated_by, description, program FROM epics ORDER BY title COLLATE NOCASE, id";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
             epics.Add(ReadEpic(reader));
@@ -392,6 +396,26 @@ public sealed class PortfolioStore
         await LoadEpicMembersAsync(conn, members, epicId, PortfolioMemberKind.Goal, "goal_epic_memberships", "goal_id", cancellationToken);
         await LoadEpicMembersAsync(conn, members, epicId, PortfolioMemberKind.BacklogItem, "backlog_epic_memberships", "backlog_item_id", cancellationToken);
         return members;
+    }
+
+    public async Task<(IReadOnlySet<string> Programs, IReadOnlyDictionary<string, string> BacklogEpics,
+        IReadOnlyDictionary<string, string> GoalEpics)> ReadProgramMembershipsAsync(CancellationToken cancellationToken = default)
+    {
+        await using var conn = OpenConnection();
+        using var transaction = conn.BeginTransaction(deferred: true);
+        var programs = new HashSet<string>(StringComparer.Ordinal);
+        await using (var command = conn.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = "SELECT id FROM epics WHERE program = 1";
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                programs.Add(reader.GetString(0));
+        }
+        var backlog = await LoadMembershipsAsync(conn, "backlog_epic_memberships", "backlog_item_id", cancellationToken, transaction);
+        var goals = await LoadMembershipsAsync(conn, "goal_epic_memberships", "goal_id", cancellationToken, transaction);
+        transaction.Commit();
+        return (programs, backlog, goals);
     }
 
     public async Task<PortfolioEpic?> ResolveEpicAsync(string idOrTitle, CancellationToken cancellationToken = default)
@@ -782,6 +806,7 @@ public sealed class PortfolioStore
         RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS idx_epic_decisions_epic ON epic_decisions(epic_id)");
         var hasDescription = false;
         var hasBar = false;
+        var hasProgram = false;
         using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = "PRAGMA table_info(epics)";
@@ -789,6 +814,7 @@ public sealed class PortfolioStore
             while (reader.Read())
             {
                 hasDescription |= reader.GetString(1).Equals("description", StringComparison.OrdinalIgnoreCase);
+                hasProgram |= reader.GetString(1).Equals("program", StringComparison.OrdinalIgnoreCase);
                 hasBar |= reader.GetString(1).Equals("bar", StringComparison.OrdinalIgnoreCase);
             }
         }
@@ -796,6 +822,8 @@ public sealed class PortfolioStore
             RunNonQuery(conn, "ALTER TABLE epics ADD COLUMN description TEXT NULL");
         if (!hasBar)
             RunNonQuery(conn, "ALTER TABLE epics ADD COLUMN bar TEXT NULL");
+        if (!hasProgram)
+            RunNonQuery(conn, "ALTER TABLE epics ADD COLUMN program INTEGER NOT NULL DEFAULT 0");
         RunNonQuery(conn, """
             CREATE TABLE IF NOT EXISTS epic_outcome_revisions (
                 epic_id TEXT NOT NULL REFERENCES epics(id), version INTEGER NOT NULL CHECK(version > 0),
@@ -865,10 +893,12 @@ public sealed class PortfolioStore
             : null;
     }
 
-    private static async Task<Dictionary<string, string>> LoadMembershipsAsync(SqliteConnection conn, string table, string idColumn, CancellationToken cancellationToken)
+    private static async Task<Dictionary<string, string>> LoadMembershipsAsync(SqliteConnection conn, string table, string idColumn, CancellationToken cancellationToken,
+        SqliteTransaction? transaction = null)
     {
         var results = new Dictionary<string, string>(StringComparer.Ordinal);
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = $"SELECT {idColumn}, epic_id FROM {table}";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -915,7 +945,7 @@ public sealed class PortfolioStore
     {
         var epics = new List<PortfolioEpic>();
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT id, title, project_id, created_at, created_by, updated_at, updated_by, description FROM epics";
+        cmd.CommandText = "SELECT id, title, project_id, created_at, created_by, updated_at, updated_by, description, program FROM epics";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
             epics.Add(ReadEpic(reader));
@@ -930,7 +960,7 @@ public sealed class PortfolioStore
         // Membership lookup also works on older stores that predate the description column.
         var description = includeDescription ? "description" : "NULL";
         cmd.CommandText = $"""
-            SELECT id, title, project_id, created_at, created_by, updated_at, updated_by, {description}
+            SELECT id, title, project_id, created_at, created_by, updated_at, updated_by, {description}, {(includeDescription ? "program" : "0")}
             FROM epics
             WHERE id LIKE $prefix OR title = $title COLLATE NOCASE
             ORDER BY CASE WHEN title = $title COLLATE NOCASE THEN 0 ELSE 1 END, title COLLATE NOCASE
@@ -1004,8 +1034,8 @@ public sealed class PortfolioStore
     {
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO epics (id, title, project_id, created_at, created_by, updated_at, updated_by, description)
-            VALUES ($id, $title, $project_id, $created_at, $created_by, $updated_at, $updated_by, $description)
+            INSERT INTO epics (id, title, project_id, created_at, created_by, updated_at, updated_by, description, program)
+            VALUES ($id, $title, $project_id, $created_at, $created_by, $updated_at, $updated_by, $description, $program)
             """;
         cmd.Parameters.AddWithValue("$id", epic.Id);
         cmd.Parameters.AddWithValue("$title", epic.Title);
@@ -1014,6 +1044,7 @@ public sealed class PortfolioStore
         cmd.Parameters.AddWithValue("$created_by", epic.CreatedBy);
         cmd.Parameters.AddWithValue("$updated_at", epic.UpdatedAt.ToString("O"));
         cmd.Parameters.AddWithValue("$updated_by", epic.UpdatedBy);
+        cmd.Parameters.AddWithValue("$program", epic.Program);
         cmd.Parameters.AddWithValue("$description", (object?)epic.Description ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -1054,7 +1085,8 @@ public sealed class PortfolioStore
             reader.GetString(4),
             DateTimeOffset.Parse(reader.GetString(5)),
             reader.GetString(6),
-            reader.IsDBNull(7) ? null : reader.GetString(7));
+            reader.IsDBNull(7) ? null : reader.GetString(7),
+            reader.GetInt64(8) != 0);
 
     private static string? NormalizeDescription(string? description) =>
         string.IsNullOrWhiteSpace(description) ? null : description.Trim();

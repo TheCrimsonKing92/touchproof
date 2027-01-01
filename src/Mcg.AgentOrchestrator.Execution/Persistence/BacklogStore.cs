@@ -676,6 +676,39 @@ public sealed class BacklogStore
         }, cancellationToken);
     }
 
+    public Task<bool> ReleasePinAsync(string id, string goalId, CancellationToken cancellationToken = default)
+    {
+        return WithBusyRetryAsync(async () =>
+        {
+            await using var conn = OpenConnection();
+            await RunNonQueryAsync(conn, "BEGIN IMMEDIATE", cancellationToken);
+            try
+            {
+                var item = await LoadItemByIdAsync(conn, id, cancellationToken, includeNotes: false)
+                    ?? throw new InvalidOperationException($"No backlog item found with id '{id}'.");
+                if (item.PinnedAt is null)
+                {
+                    await RunNonQueryAsync(conn, "ROLLBACK", cancellationToken);
+                    return false;
+                }
+
+                await using var command = conn.CreateCommand();
+                command.CommandText = "UPDATE backlog SET pinned_at = NULL WHERE id = $id";
+                command.Parameters.AddWithValue("$id", id);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                await InsertHistoryAsync(conn, id, "pin-release", DateTimeOffset.UtcNow.ToString("O"),
+                    new { goalId, releasedPinnedAt = item.PinnedAt }, cancellationToken);
+                await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+                return true;
+            }
+            catch
+            {
+                try { await RunNonQueryAsync(conn, "ROLLBACK", CancellationToken.None); } catch { }
+                throw;
+            }
+        }, cancellationToken);
+    }
+
     public async Task<BacklogItem> UpdateAsync(
         string id,
         BacklogItemUpdate update,

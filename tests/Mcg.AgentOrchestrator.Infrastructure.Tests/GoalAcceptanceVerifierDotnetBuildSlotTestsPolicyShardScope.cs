@@ -346,6 +346,11 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
         var calls = new List<string[]>();
         try
         {
+            var output = Directory.CreateDirectory(Path.Combine(root, "candidate")).FullName;
+            var dll = Path.Combine(output, "Mcg.AgentOrchestrator.App.dll");
+            File.WriteAllText(dll, "");
+            File.WriteAllText(Path.ChangeExtension(dll, OperatingSystem.IsWindows() ? ".exe" : null), "");
+            const string report = "SHADOW_START result=pass assertion=none wall_ms=1 peak_working_set_bytes=1 first_tick_ms=1";
             var verifier = new GoalAcceptanceVerifier((args, _, _) =>
             {
                 calls.Add(args);
@@ -358,11 +363,23 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
                 }
 
                 return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, "Build succeeded."));
-            });
+            })
+            {
+                ShadowStart = new()
+                {
+                    CandidateDirectoryForTests = output,
+                    Launch = (_, _) => Task.FromResult(new WorkerProcessRunResult(0, report, ""))
+                }
+            };
 
             var result = await verifier.RunAsync(root, changedFiles: [changedFile]);
 
             Assert.True(result.Passed);
+            var shadowChecks = result.Checks!.Where(check => check.Name == "live-state shadow start");
+            if (changedFile.StartsWith("src/", StringComparison.Ordinal))
+                Assert.Contains(report, Assert.Single(shadowChecks).OutputTail);
+            else
+                Assert.Empty(shadowChecks);
             Assert.Single(
                 calls,
                 call => IsMtpExecutableCall(call, "Mcg.AgentOrchestrator.Infrastructure.Cli.Tests"));

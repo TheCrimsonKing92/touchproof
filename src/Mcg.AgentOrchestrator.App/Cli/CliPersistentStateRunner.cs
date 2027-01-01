@@ -1760,7 +1760,7 @@ internal static partial class CliPersistentStateRunner
             var deliveryMessage = GoalCreationSideEffectDelivery.CreateMessage(
                 goal.Id,
                 deferredCollaborationWriter.SnapshotEffects(),
-                deferredEventWriter.SnapshotEffects(), epicId);
+                deferredEventWriter.SnapshotEffects(), epicId, preparedSnapshot.SourceBacklogItemId);
             var refinementMessage = GoalRefinementWorkCoordinator.CreateMessage(goal.Id);
             CommitGoalCreationAsync(outboxRepository, workspace, preparedSnapshot,
                     (currentKernel, _) =>

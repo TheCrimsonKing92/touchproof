@@ -91,7 +91,8 @@ internal sealed class GoalCreationOperatorIntentHandler(
                     IReadOnlyList<OrchestratorStateOutboxMessage> outbox =
                     [
                         GoalCreationSideEffectDelivery.CreateMessage(preparedGoalId,
-                            prepared.Collaboration.SnapshotEffects(), prepared.Events.SnapshotEffects(), prepared.EpicId),
+                            prepared.Collaboration.SnapshotEffects(), prepared.Events.SnapshotEffects(), prepared.EpicId,
+                            prepared.Snapshot.SourceBacklogItemId),
                         GoalRefinementWorkCoordinator.CreateMessage(preparedGoalId)
                     ];
                     return Task.FromResult((true, (bound, false), outbox));

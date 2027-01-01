@@ -47,7 +47,8 @@ internal sealed partial class ConductorBoardFillHost
             .AppendNoteAsync(id, text).GetAwaiter().GetResult()), changedFiles: changedFiles,
         epicAttention: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), schedulingBacklog: schedulingBacklog,
         landedTestEvidence: (itemId, goals) => BoardFillLandedTestEvidenceReader.Read(itemId, goals,
-            workspace.ExecutionDirectory, workspace.IntegrationBranch))
+            workspace.ExecutionDirectory, workspace.IntegrationBranch),
+        programCoverage: () => BoardFillProgramCoverage.Read(portfolioPath))
         {
             BacklogSnapshotCache = snapshot
         };

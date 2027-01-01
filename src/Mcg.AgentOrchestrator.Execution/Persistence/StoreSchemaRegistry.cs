@@ -24,7 +24,7 @@ public static class StoreSchemaRegistry
     private const string Conductor = "src/Mcg.AgentOrchestrator.App/Orchestration/";
 
     public static StoreSchemaEntry Portfolio { get; } =
-        new("portfolio", Persistence + "PortfolioStore.cs", "portfolio.db", "portfolio", 3);
+        new("portfolio", Persistence + "PortfolioStore.cs", "portfolio.db", "portfolio", 4);
 
     public static StoreSchemaEntry Experiments { get; } =
         new("experiments", Persistence + "ExperimentStore.cs", "experiments.db", "experiment", 1);

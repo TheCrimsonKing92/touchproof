@@ -608,16 +608,16 @@ private static void PersistBacklogIntakeGoal(CliExecutionContext context, Backlo
         context.FinalizeGoalCreation(goal, epicId);
         return;
     }
-
     if (context.CommitBacklogIntakeGoal is { } commit)
-    {
         commit(goal, epicId);
-        return;
+    else
+    {
+        context.PersistCheckpoint(context.Kernel);
+        new BacklogIntakeRecordStore(context.Workspace.SqliteStatePath).MarkGoalCreated(item.Id, goal.Id.Value);
+        EpicAtCreation.AssignGoalAfterCommit(context, goal, epicId);
     }
-
-    context.PersistCheckpoint(context.Kernel);
-    new BacklogIntakeRecordStore(context.Workspace.SqliteStatePath).MarkGoalCreated(item.Id, goal.Id.Value);
-    EpicAtCreation.AssignGoalAfterCommit(context, goal, epicId);
+    if (goal.SourceBacklogItemId == item.Id)
+        BacklogPinConsumption.ConsumeForNewLinkAsync(context.Workspace, goal.Id.Value, item.Id).GetAwaiter().GetResult();
 }
 
 private static void PrintBacklogIntakeRecord(BacklogIntakeRecord record, AgentOrchestratorKernel kernel)

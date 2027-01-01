@@ -23,6 +23,7 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "monitor",
     "monitor-goal",
     "goal-events",
+    "why",
     "goal-intake-status",
     "goal-timing",
     "dispatch-value",

@@ -12,6 +12,110 @@ public sealed class AttentionEvidenceTranscriptionHoldTests
     private static readonly DateTimeOffset AnswerTime = new(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
     private sealed record FixedClock(DateTimeOffset UtcNow) : IClock;
 
+    [Fact]
+    public void ClassifyNamesEachReleaseReasonAndHoldsAssignedTarget()
+    {
+        var (kernel, goal, developer) = Setup(withObligations: true);
+        var request = Wait(kernel, goal, developer, 4);
+        Assert.False(OperatorAnswerTranscriptionHold.Classify(request, goal).Eligible);
+        kernel.SubmitHumanInput(request.Id, "operator evidence");
+        Assert.True(OperatorAnswerTranscriptionHold.Classify(request, goal).IsHeld);
+
+        var obligation = Assert.Single(goal.CriterionEvidenceObligations, item => item.CriterionIndex == 3);
+        goal.RecordCriterionEvidence(obligation.Id, obligation.Owner, Ready(goal.Id).Projection.BranchRevision,
+            "receipt-4", obligation.RequiredScope, true, "verified", AnswerTime);
+        Assert.Equal("criterionClosed", Assert.Single(OperatorAnswerTranscriptionHold.SelectReleased([request], goal)).Reason);
+
+        CompleteRound(kernel, goal, developer, AnswerTime.AddMinutes(1));
+        Assert.Equal("dispatchAfterAnswer", Assert.Single(OperatorAnswerTranscriptionHold.SelectReleased([request], goal)).Reason);
+
+        var (reviewKernel, reviewGoal, source, _, reviewer) = SetupWithVerificationRoles(AgentRole.Reviewer);
+        var review = Wait(reviewKernel, reviewGoal, source, 4, "reviewer");
+        reviewKernel.SubmitHumanInput(review.Id, "operator evidence");
+        reviewKernel.ReportTaskProgress(reviewGoal.Id, reviewer.Id, WorkTaskStatus.Completed, "Operator close");
+        reviewKernel.RecordTaskVerification(reviewGoal.Id, reviewer.Id,
+            ManualVerificationRecorder.Create(true, "Accepted evidence", @"C:\fixture", AnswerTime.AddMinutes(1)));
+        Assert.Equal("operatorCloseAfterAnswer",
+            Assert.Single(OperatorAnswerTranscriptionHold.SelectReleased([review], reviewGoal)).Reason);
+    }
+
+    [Fact]
+    public async Task OperatorCloseAddsReleaseRowAndKeepsHeldRowShape()
+    {
+        var (kernel, goal, developer, _, reviewer) = SetupWithVerificationRoles(AgentRole.Reviewer);
+        var request = Wait(kernel, goal, developer, 4, "reviewer");
+        kernel.SubmitHumanInput(request.Id, "operator evidence");
+        Assert.Equal(new[] { "goalId", "heldRequestId", "declaredRole", "criterionNumber",
+            "transcriptionRoundId", "transcriptionRoundStatus", "transcriptionRoundNumber", "nextAction" },
+            SingleRow(kernel).EnumerateObject().Select(property => property.Name));
+        kernel.ReportTaskProgress(goal.Id, reviewer.Id, WorkTaskStatus.Completed, "Operator close");
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id,
+            ManualVerificationRecorder.Create(true, "Accepted evidence", @"C:\fixture", AnswerTime.AddMinutes(1)));
+
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+            var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+            await repository.SaveAsync(kernel);
+            var full = AsyncLocalConsoleRouter.Capture(() =>
+                CliAttentionJsonQueryCommand.Execute(["attention", "--json"], repository, workspace, new FixedTime()));
+            var payload = Payload(full);
+            Assert.False(payload.TryGetProperty(Section, out _));
+            var row = Assert.Single(payload.GetProperty("evidenceTranscriptionReleases").EnumerateArray());
+            Assert.Equal(new[] { "goalId", "requestId", "criterionNumber", "releaseReason" },
+                row.EnumerateObject().Select(property => property.Name));
+            Assert.Equal(goal.Id.Value, row.GetProperty("goalId").GetString());
+            Assert.Equal(request.Id.Value, row.GetProperty("requestId").GetString());
+            Assert.Equal(4, row.GetProperty("criterionNumber").GetInt32());
+            Assert.Equal("operatorCloseAfterAnswer", row.GetProperty("releaseReason").GetString());
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task ReleaseEventAppendsOncePerRequestAndNeverWhileHeld()
+    {
+        var (kernel, goal, developer) = Setup();
+        var fourth = Wait(kernel, goal, developer, 4);
+        var fifth = Wait(kernel, goal, developer, 5);
+        kernel.SubmitHumanInput(fourth.Id, "fourth");
+        kernel.SubmitHumanInput(fifth.Id, "fifth");
+
+        static void Observe(AgentOrchestratorKernel state, Goal observed) =>
+            GroupedAdmissionCandidateProjection.RecordTranscriptionReleases([observed], state,
+                [new(observed.Id, GroupedAdmissionCandidateProjection.Project(Ready(observed.Id), observed, state, null, new(), null))]);
+        static IEnumerable<string> Events(Goal observed) => observed.Timeline
+            .Where(entry => entry.Kind == ProgressKind.GoalPolicyDecision &&
+                entry.Message.StartsWith("EVIDENCE_TRANSCRIPTION_RELEASED ", StringComparison.Ordinal))
+            .Select(entry => entry.Message);
+
+        Observe(kernel, goal);
+        Observe(kernel, goal);
+        Assert.Empty(Events(goal));
+        CompleteRound(kernel, goal, developer, AnswerTime.AddMinutes(1));
+        Observe(kernel, goal);
+        Observe(kernel, goal);
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+            var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+            await repository.SaveAsync(kernel);
+            var restored = await repository.LoadAsync();
+            var persisted = restored.GetGoal(goal.Id);
+            Assert.Collection(Events(persisted), message => Assert.Contains("reason=dispatchAfterAnswer", message),
+                message => Assert.Contains("reason=dispatchAfterAnswer", message));
+            Observe(restored, persisted);
+            Assert.Equal(new[] { fourth, fifth }.Select(request =>
+                $"EVIDENCE_TRANSCRIPTION_RELEASED request={request.Id.Value} reason=dispatchAfterAnswer").Order(),
+                Events(persisted).Order());
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Theory]
     [InlineData("developer", AgentRole.Developer)]
     [InlineData("tester", AgentRole.Tester)]
@@ -265,6 +369,119 @@ public sealed class AttentionEvidenceTranscriptionHoldTests
             plannerIdentity: new PlannerEvidenceIdentity(goal.Id.Value, developer.Id.Value, version, number, $"report-{number}"),
             plannerEvidence: new PlannerEvidencePayload(number, $"report-{number}", "post-implementation", owner,
                 "Deferred report", "Developer owns; Acceptance executes", null, null, null)).Request;
+
+    [Theory]
+    [InlineData("tester", AgentRole.Tester)]
+    [InlineData("reviewer", AgentRole.Reviewer)]
+    public void MissingTargetReleasesAnswerAndCriterionClosureTakesPrecedence(string owner, AgentRole role)
+    {
+        var (kernel, goal, developer) = Setup(withObligations: true);
+        var request = Wait(kernel, goal, developer, 4, owner);
+        kernel.SubmitHumanInput(request.Id, "operator evidence");
+        Assert.DoesNotContain(goal.Tasks, task => task.RequiredRole == role);
+        var classification = OperatorAnswerTranscriptionHold.Classify(request, goal);
+        Assert.True(classification.Eligible);
+        Assert.Equal(OperatorAnswerTranscriptionHold.ReleaseReason.NoTargetTask, classification.Reason);
+        Assert.Equal("noTargetTask", Assert.Single(OperatorAnswerTranscriptionHold.SelectReleased([request], goal)).Reason);
+        Assert.Null(OperatorAnswerTranscriptionHold.SelectHeld([request], goal));
+
+        var revision = Ready(goal.Id).Projection.BranchRevision;
+        var obligation = Assert.Single(goal.CriterionEvidenceObligations, item => item.CriterionIndex == 3);
+        goal.RecordCriterionEvidence(obligation.Id, obligation.Owner, revision,
+            "receipt-4", obligation.RequiredScope, true, "verified", AnswerTime);
+        Assert.Equal("criterionClosed", Assert.Single(OperatorAnswerTranscriptionHold.SelectReleased([request], goal, revision)).Reason);
+    }
+
+    [Fact]
+    public void MissingTargetReleaseAppearsOnceInTimelineAndAttention()
+    {
+        var (kernel, goal, developer) = Setup();
+        var request = Wait(kernel, goal, developer, 4, "reviewer");
+        kernel.SubmitHumanInput(request.Id, "operator evidence");
+
+        void Observe() => GroupedAdmissionCandidateProjection.RecordTranscriptionReleases([goal], kernel,
+            [new(goal.Id, GroupedAdmissionCandidateProjection.Project(Ready(goal.Id), goal, kernel, null, new(), null))]);
+        Observe();
+        Observe();
+
+        var release = Assert.Single(goal.Timeline, entry => entry.Kind == ProgressKind.GoalPolicyDecision &&
+            entry.Message.StartsWith("EVIDENCE_TRANSCRIPTION_RELEASED ", StringComparison.Ordinal));
+        Assert.Equal($"EVIDENCE_TRANSCRIPTION_RELEASED request={request.Id.Value} reason=noTargetTask", release.Message);
+        var row = Assert.Single(AttentionEvidenceTranscriptionHoldView.ReleaseRows([kernel]));
+        Assert.Equal(request.Id.Value, row.RequestId);
+        Assert.Equal(4, row.CriterionNumber);
+        Assert.Equal("noTargetTask", row.ReleaseReason);
+        AssertAbsent(kernel);
+    }
+
+    [Fact]
+    public void AssignedReviewerKeepsAnswerHeld()
+    {
+        var (kernel, goal, developer, _, reviewer) = SetupWithVerificationRoles(AgentRole.Reviewer);
+        var request = Wait(kernel, goal, developer, 4, "reviewer");
+        kernel.SubmitHumanInput(request.Id, "operator evidence");
+
+        Assert.Equal(WorkTaskStatus.Assigned, reviewer.Status);
+        Assert.True(OperatorAnswerTranscriptionHold.Classify(request, goal).IsHeld);
+        Assert.Same(request, OperatorAnswerTranscriptionHold.SelectHeld([request], goal));
+    }
+
+    [Fact]
+    public void ClosedCriterionReleasesAnswerWithoutReviewerTask()
+    {
+        var (kernel, goal, developer) = Setup(withObligations: true);
+        var request = Wait(kernel, goal, developer, 4, "reviewer");
+        kernel.SubmitHumanInput(request.Id, "operator evidence");
+        Assert.DoesNotContain(goal.Tasks, task => task.RequiredRole == AgentRole.Reviewer);
+        Assert.False(OperatorAnswerTranscriptionHold.Classify(request, goal).IsHeld);
+        var revision = Ready(goal.Id).Projection.BranchRevision;
+        var obligation = Assert.Single(goal.CriterionEvidenceObligations, item => item.CriterionIndex == 3);
+        goal.RecordCriterionEvidence(obligation.Id, obligation.Owner, revision,
+            "receipt-4", obligation.RequiredScope, true, "verified", AnswerTime);
+        Assert.Equal("criterionClosed", Assert.Single(OperatorAnswerTranscriptionHold.SelectReleased([request], goal, revision)).Reason);
+        Assert.Null(OperatorAnswerTranscriptionHold.SelectHeld([request], goal, revision));
+    }
+
+    [Theory]
+    [InlineData('a', false)]
+    [InlineData('b', true)]
+    public void ExcludedGoalRecordsOnlyCurrentCriterionEvidence(char evidenceRevision, bool current)
+    {
+        var (kernel, goal, developer) = Setup(withObligations: true);
+        var fourth = Wait(kernel, goal, developer, 4);
+        var fifth = Wait(kernel, goal, developer, 5);
+        kernel.SubmitHumanInput(fourth.Id, "fourth");
+        kernel.SubmitHumanInput(fifth.Id, "fifth");
+        var ready = Ready(goal.Id);
+        var first = OperatorAnswerTranscriptionHold.SelectHeld([fourth, fifth], goal, ready.Projection.BranchRevision);
+        var second = first == fourth ? fifth : fourth;
+        var obligation = Assert.Single(goal.CriterionEvidenceObligations,
+            item => item.CriterionIndex == (second == fourth ? 3 : 4));
+        goal.RecordCriterionEvidence(obligation.Id, obligation.Owner, new string(evidenceRevision, 40),
+            "receipt", obligation.RequiredScope, true, "verified", AnswerTime);
+        var excluded = Assert.IsType<GateReadyCandidateProjectionResult.Excluded>(
+            GroupedAdmissionCandidateProjection.Project(ready, goal, kernel, null, new(), null));
+        Assert.Equal(first!.Id.Value, excluded.HoldRequestId);
+        Assert.Equal(!current, OperatorAnswerTranscriptionHold.Classify(second, goal, ready.Projection.BranchRevision).IsHeld);
+
+        void Observe(string? revision) => GroupedAdmissionCandidateProjection.RecordTranscriptionReleases([goal], kernel,
+            [new(goal.Id, excluded)], _ => revision);
+        IEnumerable<string> Events() => goal.Timeline.Select(entry => entry.Message)
+            .Where(message => message.StartsWith("EVIDENCE_TRANSCRIPTION_RELEASED ", StringComparison.Ordinal));
+        Observe(null);
+        Assert.Empty(Events());
+        Observe(ready.Projection.BranchRevision);
+        if (current)
+        {
+            Assert.Equal($"EVIDENCE_TRANSCRIPTION_RELEASED request={second.Id.Value} reason=criterionClosed", Assert.Single(Events()));
+            return;
+        }
+
+        Assert.Empty(Events());
+        CompleteRound(kernel, goal, developer, AnswerTime.AddMinutes(1));
+        Observe(null);
+        Assert.Contains($"EVIDENCE_TRANSCRIPTION_RELEASED request={second.Id.Value} reason=dispatchAfterAnswer", Events());
+    }
 
     private static GateReadyCandidateProjectionResult.Ready Ready(GoalId id) => new(new(
         id, GoalLifecycleState.Verified, GateReadyVerificationState.Satisfied, ChangeRiskTier.Behavior,

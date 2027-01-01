@@ -81,7 +81,7 @@ public sealed class ConductorBoardFillHostDraftReasonsTests
     }
 
     private static string Prefix(BoardFillAssessmentTestFixture h, bool fileable, int verified = 1) =>
-        $"BOARD_FILL_DRAFT backlog={h.Item.Id[..8]} outcome=draft checks=4/4 draft={h.DraftPath}" +
+        $"BOARD_FILL_DRAFT backlog={h.Item.Id[..8]} outcome=draft checks=4/4 draft={h.DraftPath} epic=none why=priority" +
         $" verified={verified}/1 fileable={fileable.ToString().ToLowerInvariant()} depends=none reasons=";
 
     private static string ReportStored(BoardFillAssessmentTestFixture h, bool fileable, string[] reasons,
