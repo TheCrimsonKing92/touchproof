@@ -402,7 +402,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             (_testOverrides.MainBaselineDiscoveryCacheEnabled
                 ? new MainBaselineDiscoveryCache(MainBaselineDiscoveryCache.DefaultRootPath(_storageRoot.RootPath)) : null);
     }
-    internal ShadowStartGateStep ShadowStart { get; init; } = new();
     internal GoalAcceptanceVerifier(GoalAcceptanceVerifier source, IAcceptanceRunExecutionContext executionContext)
     {
         _runner = source._runner;
@@ -415,7 +414,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         _leaseSleep = source._leaseSleep;
         _requiresTestTelemetryReceipt = source._requiresTestTelemetryReceipt;
         _executionContext = executionContext;
-        ShadowStart = source.ShadowStart;
         SourceRevertedContinuation = source.SourceRevertedContinuation;
         _testOverrideSource = source._testOverrideSource; _testOverrides = source._testOverrides;
     }
@@ -665,13 +663,17 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             engineSettings.DeclaredTestSettings, selectedExecution)
                 .WithObligationRetainedChecks(effectivePlan.ObligationRetainedChecks, dispatchedChecks, effectivePlan.ObligationUnresolvedSelectors), dispatchedChecks,
             goalId, EmitGateProgress, _timeProvider, worktreePath, effectivePlan.BalancedLayout);
-        await using var shadow = ShadowStart.Start(changedFiles, executionOwner.ProjectHomeDirectory, worktreePath,
-            dotnetTestBuildPhase, engineSettings.ResolveCheckTimeout(null), executionOwner.CancellationToken);
+
         if (scopedChecks is not null)
         {
             var batch = await RunCheckBatchAsync(
-                dispatchedChecks, partitionVerdictCache, worktreePath, goalId,
-                stableSlotIndex, stableSlotLease, dotnetTestBuildPhase,
+                dispatchedChecks,
+                partitionVerdictCache,
+                worktreePath,
+                goalId,
+                stableSlotIndex,
+                stableSlotLease,
+                dotnetTestBuildPhase,
                 shardConcurrencyBudget,
                 executionOwner.CancellationToken,
                 executionOwner: executionOwner).ConfigureAwait(false);
@@ -753,8 +755,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             checks.AddRange(batch.Results);
             retried |= batch.Retried;
         }
-        if (await shadow.CompleteAsync(checks).ConfigureAwait(false) is { } shadowCheck)
-            checks.Add(shadowCheck);
+
         phaseAccountant.TransitionTo(AcceptanceGatePhaseNames.PolicySynthesis);
         if (partitionVerdictCache?.CompleteAttempt() is { } partitionCacheReceipt) checks.Add(partitionCacheReceipt);
         partitionVerdictCache?.RecordSemanticDeduplications(effectivePlan.SemanticDeduplications);
