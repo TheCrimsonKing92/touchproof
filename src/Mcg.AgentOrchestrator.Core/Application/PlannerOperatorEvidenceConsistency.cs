@@ -38,6 +38,9 @@ public static class PlannerOperatorEvidenceConsistency
                     continue;
                 var identity = new PlannerEvidenceIdentity(goal.Id.Value, task.Id.Value, brief.Value,
                     payload.CriterionIndex, payload.EvidenceKey);
+                // A legacy request can predate the worker declaration and still needs reconciliation.
+                if (!recorded.Any(item => item.PlannerIdentity == identity) &&
+                    PlannerEvidenceRecorder.ResolveSetAside(goal, directive) is not null) continue;
                 var index = payload.CriterionIndex - 1;
                 var criterion = index >= 0 && index < version.Spec.AcceptanceCriteria.Count
                     ? version.Spec.AcceptanceCriteria[index].Trim() : "<outside authoritative criteria>";

@@ -29,6 +29,10 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.NotEmpty(classes);
         Assert.Empty(CoverageErrors(lanes, classes));
         Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ReverseDependencyEvidenceGateClassEquivalenceTests).FullName!)).Name, StringComparison.Ordinal);
+        Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ReverseDependencyEvidenceGateClassPredicateTests).FullName!)).Name, StringComparison.Ordinal);
+        Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(AcceptanceMainVerificationFullVerificationOnlyTests).FullName!)).Name, StringComparison.Ordinal);
         var focusedExclusionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(FocusedEvidenceFullVerificationOnlyExclusionTests).FullName!));
@@ -151,6 +155,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var rerunLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(SoloRepairCandidateRerunRouteTests).FullName!));
         Assert.StartsWith("Balanced ", rerunLane.Name, StringComparison.Ordinal);
+        var unresolvedLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(SoloRepairUnresolvedCandidateRouteTests).FullName!));
+        Assert.StartsWith("Balanced ", unresolvedLane.Name, StringComparison.Ordinal);
         var attributionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(SoloRepairAttributionHoldOwnerTests).FullName!));
         Assert.StartsWith("Balanced ", attributionLane.Name, StringComparison.Ordinal);

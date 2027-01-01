@@ -1775,7 +1775,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     new(candidate.Goal.Id, candidate.CandidateKey, candidate.Goal.AuthoritativeBrief.Version, focusedEvidenceRequest!,
                         requestContext?.FindingRoundFingerprint, requestContext?.BatchId, supersededAttempt?.AttemptId,
                         target?.Key, target?.WorktreePath, _executionDirectory, target?.ProjectHomeDirectory ?? ProjectHomeDirectory),
-                    target?.EngineSettings ?? requestContext?.DeadlineEngineSettings ?? requestContext?.ProjectResolutionSettings);
+                    target?.EngineSettings ?? requestContext?.DeadlineEngineSettings ?? requestContext?.ProjectResolutionSettings,
+                    FocusedEvidenceAttemptDeadline.PriorLaunchPendingHoldAge(candidate.Goal, _utcNow()));
                 deadline = DeadlineCapture is { } step
                     ? step.TryTake(request, out var requestKey, out var hold) ??
                         throw new FocusedEvidenceDeadlineCapturePendingException(new(request.Key.GoalId, requestKey), hold!)

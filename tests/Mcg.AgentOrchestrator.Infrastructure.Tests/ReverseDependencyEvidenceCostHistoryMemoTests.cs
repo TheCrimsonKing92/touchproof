@@ -129,6 +129,148 @@ public sealed class ReverseDependencyEvidenceCostHistoryMemoTests(ITestOutputHel
         if (change == "rewrite") Assert.Contains(failing, opens);
     }
 
+    [Fact]
+    public void Same_candidate_and_reordered_changed_files_read_gate_classes_once()
+    {
+        using var fixture = new ReceiptFixture();
+        var calls = 0;
+        var gates = new ReverseDependencyEvidenceGateClassMemo((root, files, home, texts) =>
+        {
+            calls++;
+            return ReverseDependencyEvidenceGateClasses.Read(root, files, home, texts);
+        });
+        var candidate = new string('a', 40);
+        var attempts = new ReverseDependencyEvidenceAttemptReceiptMemo();
+        ReverseDependencyEvidenceCostInputs? first = null;
+        ReverseDependencyEvidenceCostInputs? reordered = null;
+        var (kernel, _) = SimpleGoal();
+        var driver = MakeDriver(createWorkspace: _ =>
+        {
+            ConductorTickStepLedger.ObserveWalkSubstepCandidate(candidate);
+            first = ReadCandidate(["src/Widget.cs", "src/Other.cs"]);
+            reordered = ReadCandidate(["src/Other.cs", "src/Widget.cs"]);
+            return fixture.Root;
+        });
+        var tick = ConductorLoopStepFixture.OneTick(new ConductorBatchLoop(), kernel, driver);
+        Assert.NotNull(first);
+        Assert.Null(first.UnavailableReason);
+        Assert.Equal(first, reordered);
+        var line = ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
+        var totals = line.Split(" walk_substeps=")[1].Split(' ')[0].Split(',');
+        var total = Assert.Single(totals, value => value.Split(':')[0] == "cost-history-gate-classes");
+        Assert.Equal("2", total.Split(':')[3]);
+        Assert.Equal(1, calls);
+
+        ReverseDependencyEvidenceCostInputs ReadCandidate(string[] files) =>
+            ReverseDependencyEvidenceCostHistory.Read(fixture.Root, fixture.StateRoot, ["Selected"], files,
+                fixture.Root, () => fixture.Now, memo: attempts, candidateSha: candidate, gateClassMemo: gates);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Blank_project_home_shares_the_absent_home_key(string home)
+    {
+        var calls = 0;
+        var memo = new ReverseDependencyEvidenceGateClassMemo((_, _, _, _) =>
+        {
+            calls++;
+            return ["Selected"];
+        });
+        memo.Read("repo", ["A"], home, "abc");
+        memo.Read("repo", ["A"], null, "abc");
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void Candidate_read_uses_supplied_source_texts_and_reuses_the_result()
+    {
+        var texts = new SelectionSourceTexts();
+        var calls = 0;
+        var memo = new ReverseDependencyEvidenceGateClassMemo((_, _, _, supplied) =>
+        {
+            Assert.Same(texts, supplied);
+            calls++;
+            return ["Selected"];
+        });
+        memo.Read("repo", ["A"], "home", "abc", texts);
+        memo.Read("repo", ["A"], "home", "abc", texts);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void Differing_key_component_reads_gate_classes_again()
+    {
+        var calls = 0;
+        var memo = new ReverseDependencyEvidenceGateClassMemo((_, _, _, _) =>
+        {
+            calls++;
+            return ["Selected"];
+        });
+        memo.Read("repo", ["A"], "home", "abc");
+        Assert.Equal(1, calls);
+        memo.Read("repo", ["A", "B"], "home", "abc");
+        Assert.Equal(2, calls);
+        memo.Read("repo", ["A"], "home", "ABC");
+        Assert.Equal(3, calls);
+        memo.Read("repo", ["A"], "other", "abc");
+        Assert.Equal(4, calls);
+        memo.Read("other", ["A"], "home", "abc");
+        Assert.Equal(5, calls);
+        memo.Read("repo", ["A", "A"], "home", "abc");
+        Assert.Equal(5, calls);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Candidate_less_reads_are_never_reused(string? candidate)
+    {
+        var calls = 0;
+        var memo = new ReverseDependencyEvidenceGateClassMemo((_, _, _, _) =>
+        {
+            calls++;
+            return ["Selected"];
+        });
+        memo.Read("repo", ["A"], "home", candidate);
+        memo.Read("repo", ["A"], "home", candidate);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void Throwing_gate_class_read_is_not_stored()
+    {
+        var calls = 0;
+        var memo = new ReverseDependencyEvidenceGateClassMemo((_, _, _, _) =>
+        {
+            if (++calls == 1) throw new InvalidOperationException("scan failed");
+            return ["Selected"];
+        });
+        Assert.Throws<InvalidOperationException>(() => memo.Read("repo", ["A"], "home", "abc"));
+        Assert.Equal("Selected", Assert.Single(memo.Read("repo", ["A"], "home", "abc")));
+        Assert.Equal("Selected", Assert.Single(memo.Read("repo", ["A"], "home", "abc")));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void Memoized_gate_classes_match_uncached_history_on_first_and_repeated_read()
+    {
+        using var fixture = new ReceiptFixture();
+        var gates = new ReverseDependencyEvidenceGateClassMemo();
+        var attempts = new ReverseDependencyEvidenceAttemptReceiptMemo();
+        var expected = PreChangeReverseDependencyEvidenceCostHistory.Read(
+            fixture.Root, fixture.StateRoot, ["Selected"], ["src/Widget.cs"], fixture.Root, () => fixture.Now);
+        Assert.Null(expected.UnavailableReason);
+        Assert.Equal(0.5, expected.FailureRate);
+        Assert.Equal(expected, ReadCandidate());
+        Assert.Equal(expected, ReadCandidate());
+
+        ReverseDependencyEvidenceCostInputs ReadCandidate() =>
+            ReverseDependencyEvidenceCostHistory.Read(fixture.Root, fixture.StateRoot, ["Selected"], ["src/Widget.cs"],
+                fixture.Root, () => fixture.Now, memo: attempts, candidateSha: new string('b', 40), gateClassMemo: gates);
+    }
+
     private static readonly DateTime Baseline = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     private static ReverseDependencyEvidenceAttemptReceiptMemo PastDatedMemo(ReceiptFixture fixture, List<string> listed)

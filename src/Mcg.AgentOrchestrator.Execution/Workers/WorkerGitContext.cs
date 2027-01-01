@@ -781,7 +781,14 @@ internal sealed class WorkerGitContext
         return new SourceLineRange(anchorLine + 1, lines.Length);
     }
 
-    internal string BuildDiffSummary(string workingDirectory, bool preserveCompleteArtifact = false)
+    private const string UnavailableGitData = "- git data unavailable for this workspace.";
+
+    internal static string UnavailableDiffSummarySections { get; } = string.Join(Environment.NewLine,
+        UnavailableGitData, string.Empty, "## Changed Files Against HEAD", UnavailableGitData,
+        string.Empty, "## Diff Stat Against HEAD", UnavailableGitData);
+
+    internal string BuildDiffSummary(string workingDirectory, bool preserveCompleteArtifact = false,
+        string? suppliedSections = null)
     {
         var lines = new List<string>
         {
@@ -793,19 +800,17 @@ internal sealed class WorkerGitContext
             "## Git Status"
         };
 
-        if (!LooksLikeGitWorkspace(workingDirectory))
-        {
-            lines.Add("- git data unavailable for this workspace.");
-            lines.Add(string.Empty);
-            lines.Add("## Changed Files Against HEAD");
-            lines.Add("- git data unavailable for this workspace.");
-            lines.Add(string.Empty);
-            lines.Add("## Diff Stat Against HEAD");
-            lines.Add("- git data unavailable for this workspace.");
-            return string.Join(Environment.NewLine, lines);
-        }
+        var header = string.Join(Environment.NewLine, lines) + Environment.NewLine;
+        if (suppliedSections is null && !LooksLikeGitWorkspace(workingDirectory))
+            return header + UnavailableDiffSummarySections;
 
-        lines.AddRange(ReadGitSection(workingDirectory, ["status", "--short"], scanStatus: true));
+        var summary = header + (suppliedSections ?? ReadDiffSummarySections(workingDirectory));
+        return WorkerContextHelpers.TrimArtifactBlock(summary, DiffSummaryMaxChars, preserveCompleteArtifact);
+    }
+
+    internal static string ReadDiffSummarySections(string workingDirectory)
+    {
+        var lines = ReadGitSection(workingDirectory, ["status", "--short"], scanStatus: true);
         lines.Add(string.Empty);
         lines.Add("## Changed Files Against HEAD");
         lines.AddRange(ReadGitSection(workingDirectory, ["diff", "--name-status", "HEAD", "--"]));
@@ -813,8 +818,7 @@ internal sealed class WorkerGitContext
         lines.Add("## Diff Stat Against HEAD");
         lines.AddRange(ReadGitSection(workingDirectory, ["diff", "--stat", "HEAD", "--"]));
 
-        var summary = string.Join(Environment.NewLine, lines);
-        return WorkerContextHelpers.TrimArtifactBlock(summary, DiffSummaryMaxChars, preserveCompleteArtifact);
+        return string.Join(Environment.NewLine, lines);
     }
 
     private static bool LooksLikeGitWorkspace(string workingDirectory)
@@ -827,7 +831,7 @@ internal sealed class WorkerGitContext
     {
         if (!TryRunGit(workingDirectory, arguments, out var output, scanStatus: scanStatus))
         {
-            return ["- git data unavailable for this workspace."];
+            return [UnavailableGitData];
         }
 
         var lines = output

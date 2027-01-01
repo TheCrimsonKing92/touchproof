@@ -32,6 +32,34 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             ? attempt : null;
     }
 
+    internal static bool IsEligibleFailedPreReviewAttempt(ConductorParallelAcceptanceAttempt? attempt, string goalId) =>
+        attempt is { Kind: PreReviewEvidenceDispatchKind, ReconciledAt: not null, CompletedAt: not null,
+            Outcome: ConductorParallelAcceptanceAttemptOutcome.Failed, SupersededBy: null,
+            InvalidatedAt: null, RegateRequestedAt: null } &&
+        attempt.GoalId == goalId && !string.IsNullOrWhiteSpace(attempt.BranchHeadSha);
+
+    internal bool TryRequestFailedPreReviewRegate(Goal goal, string expectedAttemptId, string expectedCandidate,
+        Func<string?> currentCandidate)
+    {
+        var directory = Path.Combine(_rootDirectory, goal.Id.Value);
+        using var custody = _tryAcquireAttemptWriterLease(directory, TimeSpan.Zero);
+        if (custody is null) return false;
+        lock (MetadataWriteGate)
+        {
+            var latest = TryReadLatest(goal.Id.Value);
+            if (latest is null || latest.AttemptId != expectedAttemptId) return false;
+            var attempt = ReadCanonicalAttempt(latest.MetadataPath, goal.Id.Value);
+            if (attempt.AttemptId != expectedAttemptId || IsCapacityReservingAttempt(attempt) ||
+                !IsEligibleFailedPreReviewAttempt(attempt, goal.Id.Value) ||
+                !string.Equals(attempt.BranchHeadSha, expectedCandidate, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(expectedCandidate, currentCandidate(), StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            WriteAttemptFile(attempt with { RegateRequestedAt = _utcNow() });
+            return true;
+        }
+    }
+
     internal bool TryInvalidatePassedReceipt(Goal goal, string expectedAttemptId, string expectedCandidate,
         ConductorEvidenceSupersessionCause cause, string detail, Func<string?> currentCandidate)
     {

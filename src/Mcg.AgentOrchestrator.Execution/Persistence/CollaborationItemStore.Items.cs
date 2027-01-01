@@ -211,33 +211,87 @@ public sealed partial class CollaborationItemStore
             await RunNonQueryAsync(conn, "BEGIN IMMEDIATE", cancellationToken);
             try
             {
-                var resolvedAt = DateTimeOffset.UtcNow;
-                var answerHistory = new[]
-                {
-                    new HumanInputAnswerRecord(
-                        Guid.NewGuid().ToString("n"),
-                        resolution,
-                        resolvedAt)
-                };
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = """
-                    UPDATE collaboration_items
-                    SET status = 'Resolved', resolved_at = $resolved_at, resolution = $resolution,
-                        answer_history_json = $answer_history_json
-                    WHERE id = $id
-                      AND status NOT IN ('Resolved', 'Closed')
-                    """;
-                cmd.Parameters.AddWithValue("$resolved_at", resolvedAt.ToString("O"));
-                cmd.Parameters.AddWithValue("$resolution", resolution);
-                cmd.Parameters.AddWithValue("$answer_history_json", Serialize(answerHistory));
-                cmd.Parameters.AddWithValue("$id", itemId);
-                var rows = await cmd.ExecuteNonQueryAsync(cancellationToken);
+                var rows = await ResolveOpenItemAsync(conn, itemId, resolution, cancellationToken);
                 await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
                 return rows > 0;
             }
             catch
             {
                 try { await RunNonQueryAsync(conn, "ROLLBACK", cancellationToken); } catch { }
+                throw;
+            }
+        }, cancellationToken);
+    }
+
+    private static async Task<int> ResolveOpenItemAsync(
+        SqliteConnection conn, string itemId, string resolution, CancellationToken cancellationToken)
+    {
+        var resolvedAt = DateTimeOffset.UtcNow;
+        var answerHistory = new[]
+        {
+            new HumanInputAnswerRecord(
+                Guid.NewGuid().ToString("n"),
+                resolution,
+                resolvedAt)
+        };
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE collaboration_items
+            SET status = 'Resolved', resolved_at = $resolved_at, resolution = $resolution,
+                answer_history_json = $answer_history_json
+            WHERE id = $id
+              AND status NOT IN ('Resolved', 'Closed')
+            """;
+        cmd.Parameters.AddWithValue("$resolved_at", resolvedAt.ToString("O"));
+        cmd.Parameters.AddWithValue("$resolution", resolution);
+        cmd.Parameters.AddWithValue("$answer_history_json", Serialize(answerHistory));
+        cmd.Parameters.AddWithValue("$id", itemId);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public Task<int> ResolveOpenSpecClarificationsRaisedBeforeAsync(
+        string goalId,
+        string resolution,
+        DateTimeOffset raisedBefore,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(goalId))
+            throw new ArgumentException("Goal id cannot be empty.", nameof(goalId));
+
+        return WithBusyRetryAsync(async () =>
+        {
+            await using var conn = OpenConnection();
+            await RunNonQueryAsync(conn, "BEGIN IMMEDIATE", cancellationToken);
+            try
+            {
+                var ids = new List<string>();
+                await using (var select = conn.CreateCommand())
+                {
+                    select.CommandText = """
+                        SELECT id, raised_at, correlation_key FROM collaboration_items
+                        WHERE goal_id = $goal_id AND type = 'Clarification'
+                          AND status NOT IN ('Resolved', 'Closed') AND correlation_key IS NOT NULL
+                        """;
+                    select.Parameters.AddWithValue("$goal_id", goalId);
+                    await using var reader = await select.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        if (SpecClarificationKey.IsSpecClarification(reader.GetString(2)) &&
+                            DateTimeOffset.Parse(reader.GetString(1), System.Globalization.CultureInfo.InvariantCulture,
+                                System.Globalization.DateTimeStyles.RoundtripKind) < raisedBefore)
+                            ids.Add(reader.GetString(0));
+                    }
+                }
+
+                var count = 0;
+                foreach (var id in ids)
+                    count += await ResolveOpenItemAsync(conn, id, resolution, cancellationToken);
+                await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
+                return count;
+            }
+            catch
+            {
+                try { await RunNonQueryAsync(conn, "ROLLBACK", CancellationToken.None); } catch { }
                 throw;
             }
         }, cancellationToken);

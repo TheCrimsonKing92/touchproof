@@ -56,6 +56,7 @@ internal static class AcceptanceMtpFailureOutput
         {
             details.Add(
                 $"[FAIL] {checkName}: failed — no TRX produced (shard was killed or crashed before reporter flushed)");
+            details.Add(BuildMissingTrxReason(result));
             return string.Join(Environment.NewLine, details);
         }
 
@@ -84,6 +85,53 @@ internal static class AcceptanceMtpFailureOutput
         }
 
         return string.Join(Environment.NewLine, details);
+    }
+
+    private static string BuildMissingTrxReason(CommandResult result)
+    {
+        var cause = result switch
+        {
+            { LaneStallSilence: { } silence, LaneStallLimit: { } limit } =>
+                FormattableString.Invariant($"stalled silent={(long)silence.TotalSeconds}s limit={(long)limit.TotalSeconds}s"),
+            { TimedOut: true } => "timed-out",
+            { CaptureLimited: true } => "capture-limited",
+            { ExitCode: 0 } => "host-exited code=0 without a TRX",
+            _ => FormattableString.Invariant($"host-exited code={result.ExitCode}")
+        };
+        var elapsed = result.Elapsed switch
+        {
+            null => "unknown",
+            { TotalSeconds: < 60 } duration => FormattableString.Invariant($"{duration.TotalSeconds:0.#}s"),
+            { } duration => FormattableString.Invariant($"{duration.TotalMinutes:0.#}m")
+        };
+
+        // Output contains stdout followed by stderr. Completion lines do not indicate start order.
+        const string prefix = "[Long Running Test] '";
+        var lastTest = "unknown";
+        using var reader = new StringReader(result.Output);
+        while (reader.ReadLine() is { } line)
+        {
+            var record = line.Trim();
+            if (!record.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var end = record.LastIndexOf("', Elapsed:", StringComparison.Ordinal);
+            if (end <= prefix.Length)
+            {
+                continue;
+            }
+
+            var name = record[prefix.Length..end].Trim();
+            if (name.Length > 0)
+            {
+                lastTest = new string(name.Select(c => char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c).ToArray());
+            }
+        }
+
+        return FormattableString.Invariant(
+            $"reason: {cause}; elapsed={elapsed}; stdout={result.StdoutBytes} bytes; stderr={result.StderrBytes} bytes; last started test {lastTest}");
     }
 
     private static string BuildEmptyMtpFailureDiagnostic(

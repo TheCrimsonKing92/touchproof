@@ -200,17 +200,29 @@ internal static class FocusedReverseDependentLaneSplitter
         }
         var classes = selectedClasses.Order(StringComparer.Ordinal)
             .Select(name => (Name: name, Seconds: history.PredictSeconds("Infrastructure.Tests:" + name) ?? 0)).ToArray();
-        var knownTotal = classes.Where(item => IsUsable(item.Seconds)).Sum(item => item.Seconds);
-        var unknown = classes.Where(item => !IsUsable(item.Seconds)).Select(item => item.Name)
-            .Concat(selectors.Where(selector => !matchedSelectors.Contains(selector))).ToArray();
-        if (unknown.Length > 0)
+        var unmatched = selectors.Where(selector => !matchedSelectors.Contains(selector)).ToArray();
+        if (unmatched.Length > 0)
+        {
+            var knownTotal = classes.Where(item => IsUsable(item.Seconds)).Sum(item => item.Seconds);
             return FullGate(FormattableString.Invariant(
-                $"total estimate unknown (known subtotal {knownTotal} seconds); no usable estimate for {string.Join(", ", unknown)}"));
-        if (knownTotal <= focusedBudget)
+                $"total estimate unknown (known subtotal {knownTotal} seconds); no usable estimate for {string.Join(", ", unmatched)}"));
+        }
+
+        // Reserve a whole destination lane so each untimed class is isolated when split.
+        var placementSeconds = pool.Count == 0 ? laneBudget : remaining.Max();
+        for (var index = 0; index < classes.Length; index++)
+        {
+            if (IsUsable(classes[index].Seconds)) continue;
+            if (!IsUsable(placementSeconds))
+                return FullGate("no available lane capacity for untimed classes");
+            classes[index].Seconds = placementSeconds;
+        }
+        var total = classes.Sum(item => item.Seconds);
+        if (total <= focusedBudget)
             return new([focused]);
-        if (pool.Count < 2 || knownTotal > poolBudget)
+        if (pool.Count < 2 || total > poolBudget)
             return FullGate(FormattableString.Invariant(
-                $"estimated {knownTotal} seconds exceeds the focused lane budget and the available pool cannot split it"));
+                $"estimated {total} seconds exceeds the focused lane budget and the available pool cannot split it"));
 
         var order = Enumerable.Range(0, classes.Length)
             .OrderByDescending(index => classes[index].Seconds).ThenBy(index => classes[index].Name, StringComparer.Ordinal)
@@ -218,12 +230,12 @@ internal static class FocusedReverseDependentLaneSplitter
         var largest = classes[order[0]];
         if (largest.Seconds > remaining.Max())
             return FullGate(FormattableString.Invariant(
-                $"estimated {knownTotal} seconds; {largest.Name} estimates {largest.Seconds} seconds and exceeds every available lane"));
+                $"estimated {total} seconds; {largest.Name} estimates {largest.Seconds} seconds and exceeds every available lane"));
 
         var assignments = new int[classes.Length];
         if (!PlaceClasses(order.Select(index => classes[index].Seconds).ToArray(), remaining, assignments))
             return FullGate(FormattableString.Invariant(
-                $"estimated {knownTotal} seconds cannot be assigned within the available lane budgets"));
+                $"estimated {total} seconds cannot be assigned within the available lane budgets"));
 
         var shards = new List<Check>();
         for (var laneIndex = 0; laneIndex < pool.Count; laneIndex++)

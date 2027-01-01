@@ -40,7 +40,8 @@ internal static class MergeTrainPrefixRunner
             partition.AssertGoalBranchesUnchanged();
             var interpreted = ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection);
             if (CheckExecution(result, interpreted) is { } refused)
-                return new(null, result.Checks.SelectMany(check => check.TestResultPaths ?? []).ToArray(), runId, refused);
+                return RetainRefusal(workspace.OrchestratorDirectory, runId, prefix.Count, refused,
+                    result.Checks.SelectMany(check => check.TestResultPaths ?? []).ToArray());
             if (CheckTree(tree, MergeTrainReproductionTree.Read(partition.Path), beforeRun: false) is { } changedTree)
                 return new(null, interpreted.TestResultPaths, runId, changedTree);
             // A fresh build scope and TRX codebase bind even a main-only run to its own tree/output.
@@ -91,8 +92,45 @@ internal static class MergeTrainPrefixRunner
                 check.Name, check.ExitCode, check.ExecutedTestCount, check.FailureClassification,
                 Predicate = check.CompletionDecision?.FailedPredicate
             })),
-            ["summary"] = result.Summary
+            ["summary"] = result.Summary,
+            ["checkOutputTails"] = JsonSerializer.Serialize(result.Checks.Select(check => new
+            {
+                name = check.Name,
+                outputTail = check.OutputTail is { Length: > 4000 } tail ? tail[^4000..] : check.OutputTail
+            }))
         });
+    }
+
+    internal static MergeTrainPrefixBisection.RunResult RetainRefusal(string orchestratorDirectory, string runId,
+        int prefixCount, M8.Unavailability refusal, IReadOnlyList<string> reportedTrx)
+    {
+        var root = Path.Combine(orchestratorDirectory, "acceptance-gate-attempts", runId);
+        try
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root, "refusal.json"),
+                JsonSerializer.Serialize(new { reason = refusal.Reason, evidence = refusal.Evidence }));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Diagnostic failures must preserve the original refusal and allow independent TRX copies.
+        }
+
+        var paths = reportedTrx.ToArray();
+        for (var index = 0; index < paths.Length; index++)
+        {
+            var destination = Path.Combine(root, $"prefix-{prefixCount}-{index}.trx");
+            try
+            {
+                File.Copy(paths[index], destination, overwrite: false);
+                paths[index] = destination;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+            {
+                // Keep the reported path when this copy failed.
+            }
+        }
+        return new(null, paths, runId, refusal);
     }
 
     internal static MergeTrainPrefixBisection.RunResult ReadExecution(IReadOnlyList<string> paths, string runId,

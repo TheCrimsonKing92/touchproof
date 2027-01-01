@@ -118,6 +118,74 @@ public sealed class GoalAcceptanceVerifierMtpFailureOutputTests
         }
     }
 
+    [Xunit.Fact]
+    public void NoTrxHostExitNamesCodeElapsedAndUnknownTest()
+    {
+        var result = new GoalAcceptanceVerifier.CommandResult(3, string.Empty, Elapsed: TimeSpan.FromSeconds(45));
+
+        var output = AcceptanceMtpFailureOutput.BuildMtpFailureOutputForTests("guard", result, []);
+
+        Assert.StartsWith("[FAIL] guard: failed — no TRX produced (shard was killed or crashed before reporter flushed)", output, StringComparison.Ordinal);
+        Assert.Contains("reason: host-exited code=3", output, StringComparison.Ordinal);
+        Assert.Contains("elapsed=45s", output, StringComparison.Ordinal);
+        Assert.Contains("last started test unknown", output, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void NoTrxStallNamesSilenceLimitAndLastStartedTest()
+    {
+        var result = new GoalAcceptanceVerifier.CommandResult(
+            124,
+            """
+            [Long Running Test] 'Ns.A.First', Elapsed: 00:02:00
+            [Long Running Test] 'Ns.B.Second', Elapsed: 00:02:00
+            passed Ns.C.Done (5ms)
+            [Long Running Test] 'Incomplete
+            """,
+            TimedOut: true, Timeout: TimeSpan.FromMinutes(40), Elapsed: TimeSpan.FromMinutes(12),
+            StdoutBytes: 6348, StderrBytes: 19,
+            LaneStallSilence: TimeSpan.FromSeconds(605), LaneStallLimit: TimeSpan.FromSeconds(600));
+
+        var output = AcceptanceMtpFailureOutput.BuildMtpFailureOutputForTests("guard", result, []);
+
+        Assert.Contains("Verification command timed out after", output, StringComparison.Ordinal);
+        Assert.Contains("reason: stalled silent=605s limit=600s", output, StringComparison.Ordinal);
+        Assert.Contains("elapsed=12m; stdout=6348 bytes; stderr=19 bytes", output, StringComparison.Ordinal);
+        Assert.EndsWith("last started test Ns.B.Second", output, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void NoTrxTimeoutNamesCause()
+    {
+        var result = new GoalAcceptanceVerifier.CommandResult(
+            124, string.Empty, TimedOut: true, Timeout: TimeSpan.FromMinutes(5));
+
+        var output = AcceptanceMtpFailureOutput.BuildMtpFailureOutputForTests("guard", result, []);
+
+        Assert.Contains("reason: timed-out", output, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void NoTrxCaptureLimitNamesCause()
+    {
+        var result = new GoalAcceptanceVerifier.CommandResult(
+            1, string.Empty, CaptureLimited: true, CaptureLimitBytes: 1048576);
+
+        var output = AcceptanceMtpFailureOutput.BuildMtpFailureOutputForTests("guard", result, []);
+
+        Assert.Contains("reason: capture-limited", output, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void NoTrxExitZeroNamesMissingReport()
+    {
+        var result = new GoalAcceptanceVerifier.CommandResult(0, string.Empty);
+
+        var output = AcceptanceMtpFailureOutput.BuildMtpFailureOutputForTests("guard", result, []);
+
+        Assert.Contains("reason: host-exited code=0 without a TRX", output, StringComparison.Ordinal);
+    }
+
     private static string MtpFixturePath(string fileName) =>
         Path.Combine(
             InfrastructureTestSupport.FindRepositoryRoot(),

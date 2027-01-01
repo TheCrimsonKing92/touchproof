@@ -171,6 +171,37 @@ public sealed class PlannerOutputContractRejectedPlanCorpusTests : WorkerDispatc
             AgentOutputDirectives.WorkerResultTemplateLinesForRole(AgentRole.Planner)[0], StringComparison.Ordinal);
     }
 
+    [Xunit.Fact]
+    public void Goald97655d7ObservedNewFilesLineWithProseCitationsIsAccepted()
+    {
+        var root = CreateTempDirectory();
+        const string harness = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/RetainedFailedFocusedEvidenceReaderTests.cs";
+        Write(root, harness, "// Parallel-safe:");
+        const string line = "- `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FailedPreReviewRegateRequestTests.cs` (new file): class `FailedPreReviewRegateRequestTests`, no Isolation trait, so it falls in the Remainder partition. It has its own private harness modelled on `RetainedFailedFocusedEvidenceReaderTests.cs::Harness`, with fixtures for the retained red receipt, a passing trx written under `<root>/operator-evidence/`, no evidence, and a changed candidate. It spawns no git process: the head resolver is a lambda fed to `OperatorIntentCoordinator.BuildFailedPreReviewRegate`.";
+        Xunit.Assert.True(Validate(root, out var diagnostic, body: "\n" + line, index: harness + "\0"), diagnostic);
+    }
+
+    [Xunit.Fact]
+    public void Goald97655d7MarkedSlashEndingNewFileCitationIsRejectedAndNamed()
+    {
+        const string body = "- `tests/Generated/` (new file)\n- `src/Other/` (new file)";
+        Xunit.Assert.False(Validate(CreateTempDirectory(), out var diagnostic, body: body));
+        Xunit.Assert.Contains("new files", diagnostic, StringComparison.Ordinal);
+        Xunit.Assert.Contains("List each created path in backticks with (new file)", diagnostic, StringComparison.Ordinal);
+        Xunit.Assert.Contains("`tests/Generated/` is not an exact repository file path", diagnostic, StringComparison.Ordinal);
+        Xunit.Assert.Contains("inspected heading", diagnostic, StringComparison.Ordinal);
+        Xunit.Assert.Contains("inspected section-body excerpt", diagnostic, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void UnmarkedSlashEndingNewFilesSpanIsStillRejected()
+    {
+        const string body = "See `tests/Generated/` for output.";
+        Xunit.Assert.False(Validate(CreateTempDirectory(), out var diagnostic, body: body));
+        Xunit.Assert.Contains("new files", diagnostic, StringComparison.Ordinal);
+        Xunit.Assert.Contains("`tests/Generated/` is not an exact repository file path", diagnostic, StringComparison.Ordinal);
+    }
+
     private static void Write(string root, string relative, string content)
     {
         var path = Path.Combine(root, relative);

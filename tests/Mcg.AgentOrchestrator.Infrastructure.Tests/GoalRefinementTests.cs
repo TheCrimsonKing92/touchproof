@@ -1835,6 +1835,277 @@ public sealed class GoalRefinementTests
         Xunit.Assert.DoesNotContain(secondQuestion, reason, StringComparison.Ordinal);
     }
 
+    private static async Task SetClarificationRaisedAtAsync(
+        OrchestratorWorkspace workspace, string id, DateTimeOffset raisedAt)
+    {
+        var path = Path.Combine(workspace.OrchestratorDirectory, StoreSchemaRegistry.CollaborationItems.Database);
+        using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
+        await connection.OpenAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE collaboration_items SET raised_at = $time WHERE id = $id";
+        command.Parameters.AddWithValue("$time", raisedAt.ToString("O"));
+        command.Parameters.AddWithValue("$id", id);
+        Xunit.Assert.Equal(1, await command.ExecuteNonQueryAsync());
+    }
+
+    private static async Task<(OrchestratorWorkspace Workspace, Goal Goal, CollaborationItemStore Store)>
+        ReviseBriefWithOpenClarificationsAsync()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(CreateTempDirectory());
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Add a benchmark");
+        var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        var topics = new[]
+        {
+            "brief-gap-v1-123456789abcd",
+            "ownership-v1-123456789abcdef0",
+            AcceptanceCriterionFeasibility.BuildTopicKey("Measure throughput on the target host")
+        };
+        foreach (var topic in topics)
+        {
+            var body = $"Question: Resolve {topic}?";
+            if (topic == topics[2])
+                body += "\nFork kind: feasibility";
+            await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value, topic,
+                body, SpecClarificationKey.Build(goal.Id, topic));
+        }
+
+        kernel.ReviseGoalBrief(goal.Id, "Measure throughput on the test host");
+        goal = kernel.GetGoal(goal.Id);
+        foreach (var item in await store.ListAsync(goal.Id.Value))
+            await SetClarificationRaisedAtAsync(workspace, item.Id, goal.AuthoritativeBrief.RecordedAt.AddTicks(-1));
+        return (workspace, goal, store);
+    }
+
+    private static async Task<(OrchestratorWorkspace Workspace, AgentOrchestratorKernel Kernel, Goal Goal, CollaborationItemStore Store)>
+        ReviseActiveGoalWithClarificationsAsync()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(CreateTempDirectory());
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Benchmark throughput");
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        foreach (var topic in new[] { "host", "sample-size" })
+        {
+            await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+                topic, $"Question: Choose {topic}?", SpecClarificationKey.Build(goal.Id, topic));
+        }
+
+        kernel.ReviseGoalBrief(goal.Id, "Measure throughput on the test host");
+        goal = kernel.GetGoal(goal.Id);
+        Xunit.Assert.Equal(2, goal.AuthoritativeBrief.Version);
+        Xunit.Assert.NotEqual(GoalStatus.Draft, goal.Status);
+        foreach (var item in await store.ListAsync(goal.Id.Value))
+            await SetClarificationRaisedAtAsync(workspace, item.Id, goal.AuthoritativeBrief.RecordedAt.AddTicks(-1));
+        return (workspace, kernel, goal, store);
+    }
+
+    [Xunit.Fact]
+    public async Task TickFactsSupersedePriorBriefClarificationsSoRevisedGoalLeavesAwaitingClarification()
+    {
+        var (workspace, _, goal, store) = await ReviseActiveGoalWithClarificationsAsync();
+        var before = await store.ListAsync(goal.Id.Value);
+        Xunit.Assert.Equal(2, before.Count);
+        Xunit.Assert.All(before, item => Xunit.Assert.Equal(CollaborationItemStatus.Raised, item.Status));
+        var open = GoalRefinementGate.HasOpenClarification(workspace, goal);
+        Xunit.Assert.True(open);
+        Xunit.Assert.Equal(GoalLifecycleState.AwaitingClarification,
+            GoalLifecycle.ResolveState(goal, new GoalLifecycleFacts(HasOpenClarification: open)));
+
+        var pending = GoalRefinementGate.HasOpenClarificationAfterPriorBriefSupersession(workspace, goal);
+
+        Xunit.Assert.False(pending);
+        var after = (await store.ListAsync(goal.Id.Value)).ToDictionary(item => item.Id);
+        foreach (var original in before)
+        {
+            var item = after[original.Id];
+            Xunit.Assert.Equal(CollaborationItemStatus.Resolved, item.Status);
+            Xunit.Assert.StartsWith("item-superseded", item.Resolution!, StringComparison.Ordinal);
+        }
+        Xunit.Assert.NotEqual(GoalLifecycleState.AwaitingClarification,
+            GoalLifecycle.ResolveState(goal, new GoalLifecycleFacts(HasOpenClarification: pending)));
+    }
+
+    [Xunit.Fact]
+    public Task TickFactsKeepClarificationRaisedAtCurrentBriefCutoffOpen() =>
+        AssertCurrentClarificationBlocksAsync(0);
+
+    [Xunit.Fact]
+    public Task TickFactsKeepClarificationRaisedAfterCurrentBriefCutoffOpen() =>
+        AssertCurrentClarificationBlocksAsync(1);
+
+    private static async Task AssertCurrentClarificationBlocksAsync(int ticksAfterCutoff)
+    {
+        var (workspace, _, goal, store) = await ReviseActiveGoalWithClarificationsAsync();
+        var current = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+            "api-version", "Question: Which API version?", SpecClarificationKey.Build(goal.Id, "api-version"));
+        await SetClarificationRaisedAtAsync(workspace, current.Id,
+            goal.AuthoritativeBrief.RecordedAt.AddTicks(ticksAfterCutoff));
+
+        var pending = GoalRefinementGate.HasOpenClarificationAfterPriorBriefSupersession(workspace, goal);
+
+        Xunit.Assert.True(pending);
+        var remaining = Xunit.Assert.Single(await store.ListAsync(goal.Id.Value),
+            item => item.Status == CollaborationItemStatus.Raised);
+        Xunit.Assert.Equal(current.Id, remaining.Id);
+        Xunit.Assert.Equal(GoalLifecycleState.AwaitingClarification,
+            GoalLifecycle.ResolveState(goal, new GoalLifecycleFacts(HasOpenClarification: pending)));
+    }
+
+    [Xunit.Fact]
+    public async Task BoardAndMonitoringReadsLeavePriorBriefClarificationOpenAndUnwritten()
+    {
+        var (workspace, kernel, goal, store) = await ReviseActiveGoalWithClarificationsAsync();
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(kernel);
+        var before = await store.ListAsync(goal.Id.Value);
+        Xunit.Assert.Equal(2, before.Count);
+
+        async Task AssertStillOpenAsync()
+        {
+            var items = (await store.ListAsync(goal.Id.Value)).ToDictionary(item => item.Id);
+            Xunit.Assert.Equal(before.Count, items.Count);
+            foreach (var original in before)
+            {
+                var item = items[original.Id];
+                Xunit.Assert.Equal(CollaborationItemStatus.Raised, item.Status);
+                Xunit.Assert.Null(item.Resolution);
+                Xunit.Assert.Empty(item.AnswerHistory ?? []);
+            }
+        }
+
+        var output = CaptureConsole(() => GoalBoardCommand.Run(
+            ["goals", "--board", "--all"], repository, workspace,
+            processSnapshotFactory: () => ProcessCommandLineSnapshot.Empty));
+        Xunit.Assert.Contains("attention=2", output, StringComparison.Ordinal);
+        await AssertStillOpenAsync();
+
+        Xunit.Assert.True(GoalMonitoringSubscriptionCommand.ReadLifecycleFacts(workspace, goal).HasOpenClarification);
+        await AssertStillOpenAsync();
+        Xunit.Assert.Contains(goal.Id, GoalRefinementGate.OpenClarificationGoalIds(workspace, [goal.Id]));
+        await AssertStillOpenAsync();
+
+        Xunit.Assert.False(GoalRefinementGate.HasOpenClarificationAfterPriorBriefSupersession(workspace, goal));
+    }
+
+    [Xunit.Fact]
+    public async Task RevisedBriefSupersedesPriorVersionClarificationsInTheEvaluatingTick()
+    {
+        var (workspace, goal, store) = await ReviseBriefWithOpenClarificationsAsync();
+        var before = await store.ListAsync(goal.Id.Value);
+        Xunit.Assert.Equal(3, before.Count);
+        Xunit.Assert.All(before, item => Xunit.Assert.Equal(CollaborationItemStatus.Raised, item.Status));
+
+        GoalRefinementGate.TryBuildAwaitingClarificationEscalationReason(workspace, goal, null, out _);
+
+        var after = (await store.ListAsync(goal.Id.Value)).ToDictionary(item => item.Id);
+        foreach (var original in before)
+        {
+            var item = after[original.Id];
+            Xunit.Assert.Equal(CollaborationItemStatus.Resolved, item.Status);
+            Xunit.Assert.Contains("item-superseded", item.Resolution!, StringComparison.Ordinal);
+            Xunit.Assert.Contains("brief v2", item.Resolution!, StringComparison.Ordinal);
+            Xunit.Assert.Equal(item.Resolution, Xunit.Assert.Single(item.AnswerHistory!).Text);
+        }
+    }
+
+    [Xunit.Fact]
+    public async Task RevisedBriefSupersessionLeavesNoStaleEscalationOrAwaitingReason()
+    {
+        var (workspace, goal, _) = await ReviseBriefWithOpenClarificationsAsync();
+        var events = CreateTempDirectory();
+        var writer = new GoalLifecycleEventWriter(events);
+        writer.AppendGoalCreated(goal.Id, goal.Objective);
+
+        var blocked = GoalRefinementGate.TryBuildAwaitingClarificationEscalationReason(
+            workspace, goal, writer, out var reason);
+
+        Xunit.Assert.False(blocked);
+        Xunit.Assert.Empty(reason);
+        Xunit.Assert.False(GoalRefinementGate.HasOpenClarification(workspace, goal));
+        Xunit.Assert.DoesNotContain("StaleClarificationDetected",
+            await File.ReadAllTextAsync(writer.EventFilePath(goal.Id)), StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public async Task ClarificationRaisedAtOrAfterCurrentBriefCutoffStaysOpenAndPending()
+    {
+        var (workspace, goal, store) = await ReviseBriefWithOpenClarificationsAsync();
+        var cutoff = goal.AuthoritativeBrief.RecordedAt;
+        var currentIds = new List<string>();
+        foreach (var topic in new[] { "api-version", "retry-policy" })
+        {
+            var item = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+                topic, $"Question: Choose {topic}?", SpecClarificationKey.Build(goal.Id, topic));
+            await SetClarificationRaisedAtAsync(workspace, item.Id, cutoff.AddTicks(currentIds.Count));
+            currentIds.Add(item.Id);
+        }
+
+        Xunit.Assert.True(GoalRefinementGate.TryBuildAwaitingClarificationEscalationReason(
+            workspace, goal, null, out var reason));
+        Xunit.Assert.Contains("2 pending", reason, StringComparison.Ordinal);
+        var items = await store.ListAsync(goal.Id.Value);
+        Xunit.Assert.Equal(5, items.Count);
+        foreach (var item in items)
+        {
+            var expected = currentIds.Contains(item.Id) ? CollaborationItemStatus.Raised : CollaborationItemStatus.Resolved;
+            Xunit.Assert.Equal(expected, item.Status);
+        }
+    }
+
+    [Xunit.Fact]
+    public async Task SpecClarificationSupersessionLeavesDecisionAndVerifyItemsOpenAndReturnsCount()
+    {
+        var (workspace, goal, store) = await ReviseBriefWithOpenClarificationsAsync();
+        var cutoff = goal.AuthoritativeBrief.RecordedAt;
+        foreach (var type in new[] { CollaborationItemType.Decision, CollaborationItemType.Verify, CollaborationItemType.Clarification })
+        {
+            var item = await store.RaiseAsync(type, goal.Id.Value, type.ToString(), "Review scope", $"other:{type}");
+            await SetClarificationRaisedAtAsync(workspace, item.Id, cutoff.AddTicks(-1));
+        }
+
+        var otherGoal = GoalId.New();
+        var peer = await store.RaiseAsync(CollaborationItemType.Clarification, otherGoal.Value,
+            "API", "Which API version?", SpecClarificationKey.Build(otherGoal, "api-version"));
+        await SetClarificationRaisedAtAsync(workspace, peer.Id, cutoff.AddTicks(-1));
+
+        Xunit.Assert.Equal(3, await store.ResolveOpenSpecClarificationsRaisedBeforeAsync(goal.Id.Value, "superseded", cutoff));
+        Xunit.Assert.Equal(0, await store.ResolveOpenSpecClarificationsRaisedBeforeAsync(goal.Id.Value, "retry", cutoff));
+        Xunit.Assert.Equal(CollaborationItemStatus.Raised, Xunit.Assert.Single(await store.ListAsync(otherGoal.Value)).Status);
+        var items = await store.ListAsync(goal.Id.Value);
+        Xunit.Assert.Equal(6, items.Count);
+        foreach (var item in items)
+        {
+            if (SpecClarificationKey.IsSpecClarification(item.CorrelationKey))
+                Xunit.Assert.Equal("superseded", item.Resolution);
+            else
+                Xunit.Assert.Equal(CollaborationItemStatus.Raised, item.Status);
+        }
+    }
+
+    [Xunit.Fact]
+    public async Task StaleClarificationEscalationStillFiresForCurrentVersionResolvedIdentity()
+    {
+        var (workspace, goal, store) = await ReviseBriefWithOpenClarificationsAsync();
+        var events = CreateTempDirectory();
+        var writer = new GoalLifecycleEventWriter(events);
+        var key = SpecClarificationKey.Build(goal.Id, "api-version");
+        const string body = "Question: Which API version?";
+        await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value, "API", body, key);
+        Xunit.Assert.True(await store.TryResolveAsync(key, "Version 3"));
+        var reopened = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value, "API", body, key);
+        await SetClarificationRaisedAtAsync(workspace, reopened.Id, goal.AuthoritativeBrief.RecordedAt);
+
+        Xunit.Assert.True(GoalRefinementGate.TryBuildAwaitingClarificationEscalationReason(
+            workspace, goal, writer, out var reason));
+        Xunit.Assert.StartsWith("Stale spec clarification detected for goal", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains($"attention dismiss {goal.Id.Value[..8]}", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains("StaleClarificationDetected",
+            await File.ReadAllTextAsync(writer.EventFilePath(goal.Id)), StringComparison.Ordinal);
+        Xunit.Assert.Equal(reopened.Id, Xunit.Assert.Single(await store.ListAsync(goal.Id.Value),
+            item => item.Status == CollaborationItemStatus.Raised).Id);
+    }
+
     // --- Resolve clarification and record precedent ---
 
     [Xunit.Fact(DisplayName = "GoalRefinementService_resolving_clarification_records_precedent")]

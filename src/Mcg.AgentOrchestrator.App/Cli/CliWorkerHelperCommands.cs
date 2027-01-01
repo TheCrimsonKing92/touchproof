@@ -42,7 +42,25 @@ internal static class CliWorkerHelperCommands
     }
 
     internal static int SubmitResult(string[] args, TextWriter output, TextWriter error) =>
-        WorkerResultSubmission.RunSubmitCommand(args[1..], output, error, () => DateTimeOffset.UtcNow);
+        WorkerResultSubmission.RunSubmitCommand(args[1..], output, error, () => DateTimeOffset.UtcNow,
+            ProjectSupport(args));
+
+    private static Func<string, string?>? ProjectSupport(string[] args)
+    {
+        for (var index = 1; index + 1 < args.Length; index += 2)
+        {
+            if (args[index] != "--worktree") continue;
+            var worktree = args[index + 1];
+            if (string.IsNullOrWhiteSpace(worktree) || !File.Exists(AcceptanceManifestLocator.Resolve(worktree)))
+                return null;
+
+            var settings = new Lazy<AcceptanceGateEngineSettings>(() => AcceptanceGateEngineSettings.Load(worktree));
+            return project => GoalAcceptanceVerifier.TryResolveFocusedEvidenceProject(project, settings.Value, out _)
+                ? null
+                : GoalAcceptanceVerifier.FocusedEvidenceSupportedProjectForms(settings.Value);
+        }
+        return null;
+    }
 
     private static int Usage(TextWriter error)
     {

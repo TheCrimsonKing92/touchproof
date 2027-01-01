@@ -99,7 +99,7 @@ public sealed class GoalAcceptanceVerifierResolveGitScalarTests
         Assert.Equal(shape == "option", expected is null);
         using var capture = LaunchLockTelemetry.BeginCapture();
         Assert.Equal(expected, GoalAcceptanceVerifier.ResolveGitScalar(fixture.Repo, arguments));
-        Assert.Equal(shape == "verify" ? 0 : 1, capture.Snapshot().Launches);
+        Assert.Equal(shape is "verify" or "merge-base" ? 0 : 1, capture.Snapshot().Launches);
     }
 
     private static string? Oracle(string repo, params string[] arguments)

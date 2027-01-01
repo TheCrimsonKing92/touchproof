@@ -115,13 +115,13 @@ public sealed class FocusedEvidenceSiblingExpansionBoundTests
         Assert.Equal(new[] { "Derived07Tests" }, first.KeptSiblings);
         Assert.Equal(first.KeptSiblings, second.KeptSiblings);
         Assert.Equal(first.Reason, second.Reason);
-        Assert.Equal(1, calls);
+        Assert.Equal(2, calls);
 
         var path = Path.Combine(fixture.Root, FixtureDirectory, "Unrelated.cs");
         File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(path).AddMinutes(1));
         var third = bound.Resolve(fixture.Root, FixtureProject, "RequestedTests", Provider);
         Assert.Equal(first.KeptSiblings, third.KeptSiblings);
-        Assert.Equal(2, calls);
+        Assert.Equal(3, calls);
     }
 
     [Xunit.Theory]
@@ -165,7 +165,93 @@ public sealed class FocusedEvidenceSiblingExpansionBoundTests
             Assert.Equal(new[] { "Derived07Tests" },
                 bound.Resolve(root, FixtureProject, "RequestedTests", Provider).KeptSiblings);
 
-        Assert.Equal(4, calls);
+        Assert.Equal(5, calls);
+    }
+
+    [Xunit.Fact]
+    public void Resolve_ChangedPathSetMovesWithUntouchedSources_KeepsCurrentChangedSiblings()
+    {
+        using var fixture = CreateFixture();
+        var bound = new FocusedEvidenceSiblingExpansionBound(2);
+        var calls = 0;
+        IReadOnlyList<string> Provider(string _) =>
+            [FixtureDirectory + (++calls == 1 ? "Derived07Tests.cs" : "Derived12Tests.cs")];
+
+        var first = bound.Resolve(fixture.Root, FixtureProject, "RequestedTests", Provider);
+        Assert.Equal(1, calls);
+        Assert.Equal(new[] { "Derived07Tests" }, first.KeptSiblings);
+        Assert.Equal("bounded family=20 kept=1", first.Reason);
+
+        var second = bound.Resolve(fixture.Root, FixtureProject, "RequestedTests", Provider);
+        Assert.Equal(2, calls);
+        Assert.Equal(new[] { "Derived12Tests" }, second.KeptSiblings);
+        Assert.Equal(first.Reason, second.Reason);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("Extra.cs", "bounded family=21 kept=1")]
+    [Xunit.InlineData("Base.cs", "abstract-layer-changed")]
+    [Xunit.InlineData("Mid.cs", "abstract-layer-changed")]
+    [Xunit.InlineData("Nested/Deep/Copy.cs", "bounded family=21 kept=0")]
+    [Xunit.InlineData("Nested/Gone/Removed.cs", "bounded family=21 kept=0")]
+    [Xunit.InlineData("obj/Copy.cs", "bounded family=21 kept=0")]
+    [Xunit.InlineData("Removed.cs", "changed-source-unreadable")]
+    [Xunit.InlineData("Gone/Removed.cs", "changed-source-unreadable")]
+    [Xunit.InlineData("Broken.cs", "changed-source-unreadable", "Base.cs")]
+    [Xunit.InlineData("Base.cs", "changed-source-unreadable", "Broken.cs")]
+    public void Resolve_DifferentialCases_MatchResolverFamilyDeclaredByChangedSources(
+        string first, string expectedReason, string? second = null)
+    {
+        using var fixture = CreateFixture();
+        fixture.Write(FixtureDirectory + "Derived21Tests.cs",
+            "public partial class Derived21Tests : FamilyTestBase { [Xunit.Fact] public void Runs() { } }");
+        fixture.Write(FixtureDirectory + "Extra.cs", "public partial class Derived21Tests { }");
+        fixture.Write(FixtureDirectory + "Mid.cs", "public abstract class MidTestBase : FamilyTestBase { }");
+        fixture.Write(FixtureDirectory + "Nested/Nested.csproj", "<Project />");
+        fixture.Write(FixtureDirectory + "Nested/Deep/Copy.cs", "public class Derived05Tests { }");
+        fixture.Write(FixtureDirectory + "obj/Copy.cs", "public class Derived06Tests { }");
+        fixture.Write(FixtureDirectory + "Broken.cs", "public class Broken { void Runs( { }");
+        fixture.Write(FixtureDirectory + "Removed.cs", "public class Removed { }");
+        File.Delete(Path.Combine(fixture.Root, FixtureDirectory, "Removed.cs"));
+
+        var family = ResolveFixture(fixture.Root, 21);
+        var paths = new List<string> { FixtureDirectory + first };
+        if (second is not null)
+            paths.Add(FixtureDirectory + second);
+        var result = new FocusedEvidenceSiblingExpansionBound(2).Resolve(
+            fixture.Root, FixtureProject, "RequestedTests", _ => paths);
+
+        Assert.Equal(expectedReason, result.Reason);
+        if (first == "Extra.cs")
+        {
+            Assert.Contains("Derived21Tests", family);
+            Assert.Equal(family.Where(name => name == "Derived21Tests"), result.KeptSiblings);
+        }
+        else if (first is "Nested/Deep/Copy.cs" or "Nested/Gone/Removed.cs" or "obj/Copy.cs")
+            Assert.Empty(result.KeptSiblings);
+        else
+            Assert.Equal(family, result.KeptSiblings);
+    }
+
+    [Xunit.Fact]
+    public void Resolve_UnrelatedGeneratedAndBrokenSources_DoNotChangeResult()
+    {
+        using var fixture = CreateFixture();
+        var bound = new FocusedEvidenceSiblingExpansionBound(2);
+        IReadOnlyList<string> Provider(string _) => [FixtureDirectory + "Derived07Tests.cs"];
+        var baseline = bound.Resolve(fixture.Root, FixtureProject, "RequestedTests", Provider);
+        Assert.Equal(new[] { "Derived07Tests" }, baseline.KeptSiblings);
+
+        foreach (var directory in new[] { "obj", "bin" })
+        {
+            for (var index = 0; index < 150; index++)
+                fixture.Write($"{FixtureDirectory}{directory}/Debug/Gen{index}.cs", $"public class Gen{index} {{ }}");
+        }
+        fixture.Write(FixtureDirectory + "BrokenSibling.cs", "public class BrokenSibling { void Runs( { }");
+        ResolveFixture(fixture.Root);
+        var result = bound.Resolve(fixture.Root, FixtureProject, "RequestedTests", Provider);
+        Assert.Equal(baseline.KeptSiblings, result.KeptSiblings);
+        Assert.Equal(baseline.Reason, result.Reason);
     }
 
     [Xunit.Fact]

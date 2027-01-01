@@ -280,6 +280,54 @@ public sealed class AuthorRecommendationApplicationTests
         Assert.Equal(CollaborationItemStatus.Resolved, (await clarification.Reload()).Status);
     }
 
+    private const string BrokerQuestion =
+        """The brief makes profiling Developer work: "This profiling step is Developer work reported in that summary." It also says to "Run the class once and read its MERGE_TRAIN_FIXTURE_COUNTS line, then take an in-process CPU profile of the run." The Developer brief and build-only broker reportedly restrict the Developer to build-only execution, so it cannot run tests. The recommendation below would widen agent authority (Developer test execution under a build-only broker), which is an owner boundary I cannot cross myself. The brief does not settle it. Only the owner can lift the broker restriction or supply the baseline.""";
+    private const string BrokerRecommendation =
+        """Authorize the Developer to run the managed test runner from docs/operator-runbook.md for AcceptanceCohortWorkflowTestsMergeTrain only. Allow one ordinary baseline run and one separate profiled baseline run before any edit, then one ordinary run after the change. The Developer would read the MERGE_TRAIN_FIXTURE_COUNTS line and class CPU from each run and report them in the final summary. Keep the criteria unchanged and add no count, bound or budget test. If the owner prefers not to widen the broker, the owner or conductor should instead supply the baseline counts and CPU profile for 408a5e1d23694a670ce28ad5afe560a08bbc6fc6 and run the post-change measurement. The historical profile in docs/triage/merge-train-test-cpu-profile-2026-12-23.md covers an earlier revision, so it cannot stand in for the baseline.""";
+
+    [Xunit.Theory]
+    [Xunit.InlineData(BrokerQuestion, BrokerRecommendation)]
+    [Xunit.InlineData(BrokerQuestion, PlainRecommendation)]
+    [Xunit.InlineData(Question, "Authorize the Developer to run the managed test runner for one class")]
+    [Xunit.InlineData("Should we widen agent authority?", "Skip the acceptance gate.")]
+    public async Task AuthorityWidening_AfterTenWaits_RemainsHeld(string question, string recommendation)
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion("model-ask-owner", recommendation, question);
+        var hold = Assert.IsType<GoalHoldState>(fixture.Goal.CurrentHold);
+        fixture.Now = hold.StartedAt + Wait * 10;
+
+        fixture.Tick();
+
+        Assert.Empty(await fixture.Answers());
+        Assert.Empty(fixture.ApplicationEvents());
+        Assert.Equal(hold, fixture.Goal.CurrentHold);
+        var parsed = Assert.IsType<AuthorOwnerQuestionHold>(AuthorOwnerQuestionHold.TryParse(fixture.Goal.CurrentHold));
+        Assert.Equal("authority-widening", parsed.Reason);
+        Assert.Equal(OwnerQuestionReversibility.Irreversible, parsed.Reversibility);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("missing-evidence", PlainRecommendation)]
+    [Xunit.InlineData("model-ask-owner", Recommendation)]
+    public async Task InBounds_AtDeadline_AppliesReversibleRecommendation(string reason, string recommendation)
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion(reason, recommendation);
+        var hold = Assert.IsType<GoalHoldState>(fixture.Goal.CurrentHold);
+        var parsed = Assert.IsType<AuthorOwnerQuestionHold>(AuthorOwnerQuestionHold.TryParse(hold));
+        Assert.Equal(OwnerQuestionReversibility.Reversible, parsed.Reversibility);
+        fixture.Now = hold.StartedAt + Wait;
+
+        fixture.Tick();
+
+        var intent = Assert.Single(await fixture.Answers());
+        var answer = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options)!;
+        Assert.Equal($"AUTHOR_RECOMMENDATION_APPLIED\nquestion={Question}\nreason={reason}\n" +
+            $"class=reversible\nwait-seconds=300\n{recommendation}", answer.Text);
+        Assert.Contains($"kind=recommendation-applied reason={reason} class=reversible", Assert.Single(fixture.ApplicationEvents()));
+    }
+
     [Xunit.Fact]
     public async Task ConductorAssignedRecommendation_AfterTenWaits_RemainsHeld()
     {
@@ -547,11 +595,11 @@ public sealed class AuthorRecommendationApplicationTests
             Assert.Empty(await Answers());
         }
 
-        internal async Task RaiseQuestion(string reason, string recommendation)
+        internal async Task RaiseQuestion(string reason, string recommendation, string question = Question)
         {
             await CreateQuestion();
             new ConductorAuthorOwnerQuestion(Goal.Id.Value, OperatorAnswerTargetKind.Clarification,
-                Item.Id, Question, recommendation, reason).Raise(Kernel, Goal,
+                Item.Id, question, recommendation, reason).Raise(Kernel, Goal,
                 new GoalLifecycleEventWriter(_workspace.GoalLifecycleEventsDirectory),
                 new ConductEventLogWriter(_workspace.ConductEventsLogPath), Now, new HashSet<GoalId>());
         }

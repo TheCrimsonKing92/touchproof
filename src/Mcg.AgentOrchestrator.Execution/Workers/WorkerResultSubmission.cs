@@ -15,7 +15,8 @@ public static class WorkerResultSubmission
     public static string PathFor(string worktreeRoot, GoalId goalId) =>
         Path.Combine(worktreeRoot, ".orchestrator-context", goalId.Value, FileName);
 
-    public static WorkerResultSubmissionVerdict Validate(AgentRole role, string json, string worktreeRoot)
+    public static WorkerResultSubmissionVerdict Validate(AgentRole role, string json, string worktreeRoot,
+        Func<string, string?>? projectSupport = null)
     {
         var errors = new List<string>();
         if (role != AgentRole.Tester)
@@ -71,7 +72,7 @@ public static class WorkerResultSubmission
             values.TryAdd("commit", "none");
             foreach (var property in document.RootElement.EnumerateObject())
                 if (property.Name == "findings" && property.Value.ValueKind == JsonValueKind.Array)
-                    ValidateProjects(property.Value, worktreeRoot, errors);
+                    ValidateProjects(property.Value, worktreeRoot, errors, projectSupport);
             var block = string.Join('\n', new[] { "WORKER_RESULT:" }
                 .Concat(FieldOrder.Where(values.ContainsKey).Select(key => $"{key}: {values[key]}"))
                 .Append("END_WORKER_RESULT"));
@@ -82,7 +83,8 @@ public static class WorkerResultSubmission
         }
     }
 
-    private static void ValidateProjects(JsonElement findings, string root, List<string> errors)
+    private static void ValidateProjects(JsonElement findings, string root, List<string> errors,
+        Func<string, string?>? projectSupport)
     {
         var findingIndex = 0;
         foreach (var finding in findings.EnumerateArray())
@@ -96,9 +98,14 @@ public static class WorkerResultSubmission
                 {
                     if (selection.ValueKind == JsonValueKind.Object &&
                         selection.TryGetProperty("test_project", out var project) && project.ValueKind == JsonValueKind.String &&
-                        project.GetString() is { } value && value.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) &&
-                        !ProjectExistsUnder(root, value))
-                        errors.Add($"findings[{findingIndex}].evidence_request.selections[{selectionIndex}].test_project not found: {value}");
+                        project.GetString() is { } value)
+                    {
+                        var field = $"findings[{findingIndex}].evidence_request.selections[{selectionIndex}].test_project";
+                        if (value.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && !ProjectExistsUnder(root, value))
+                            errors.Add($"{field} not found: {value}");
+                        else if (projectSupport?.Invoke(value) is { } forms)
+                            errors.Add($"{field} unsupported for focused evidence: {value}. Accepted forms: {forms}");
+                    }
                     selectionIndex++;
                 }
             }
@@ -123,7 +130,8 @@ public static class WorkerResultSubmission
         }
     }
 
-    public static int RunSubmitCommand(string[] args, TextWriter output, TextWriter error, Func<DateTimeOffset> utcNow)
+    public static int RunSubmitCommand(string[] args, TextWriter output, TextWriter error, Func<DateTimeOffset> utcNow,
+        Func<string, string?>? projectSupport = null)
     {
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         var keys = new[] { "--worktree", "--task", "--path", "--input" };
@@ -141,7 +149,7 @@ public static class WorkerResultSubmission
             error.WriteLine($"REJECTED: input file not readable: {options["--input"]}");
             return 2;
         }
-        var verdict = Validate(AgentRole.Tester, json, options["--worktree"]);
+        var verdict = Validate(AgentRole.Tester, json, options["--worktree"], projectSupport);
         if (!verdict.Accepted)
         {
             foreach (var message in verdict.Errors) error.WriteLine($"REJECTED: {message}");

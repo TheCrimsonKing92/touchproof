@@ -153,6 +153,7 @@ internal static class GoalRefinementGate
         IGoalLifecycleEventWriter? eventWriter,
         out string reason)
     {
+        PriorBriefClarificationSupersession.Apply(workspace, goal);
         var items = ListGoalCollaborationItems(workspace, goal);
         if (!GoalRefinementService.HasOpenClarification(items))
         {
@@ -182,6 +183,12 @@ internal static class GoalRefinementGate
             : $"Resolve spec clarification before dispatching planner work: {openClarifications.Length} pending for goal {goal.Id.Value[..8]}. " +
               $"Run `attention show {goal.Id.Value[..8]}` to read and answer them.";
         return true;
+    }
+
+    public static bool HasOpenClarificationAfterPriorBriefSupersession(OrchestratorWorkspace workspace, Goal goal)
+    {
+        PriorBriefClarificationSupersession.Apply(workspace, goal);
+        return HasOpenClarification(workspace, goal);
     }
 
     public static bool HasOpenClarification(OrchestratorWorkspace workspace, Goal goal) =>

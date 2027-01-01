@@ -55,25 +55,15 @@ internal sealed partial class ConductorDriver
         }
 
         _buildServerShutdownRanThisTick = true;
-        return _buildServerShutdown(_buildServerShutdownTimeout);
+        return _buildServerShutdown();
     }
 
-    private static string RunBoundedBuildServerShutdown(Action shutdown, TimeSpan timeout)
+    private static string RunInjectedBuildServerShutdown(Action shutdown)
     {
         try
         {
-            var shutdownTask = Task.Run(shutdown);
-            if (shutdownTask.Wait(timeout))
-            {
-                return "ran";
-            }
-
-            _ = shutdownTask.ContinueWith(
-                static task => _ = task.Exception,
-                CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-            return "timeout";
+            shutdown();
+            return "ran";
         }
         catch
         {
@@ -81,7 +71,7 @@ internal sealed partial class ConductorDriver
         }
     }
 
-    private static string RunRetryOnlyRemediation(TimeSpan timeout) => "retry-only";
+    private static string RunRetryOnlyRemediation() => "retry-only";
 
     private static void AppendGateProgressEvent(
         ConductEventLogWriter writer,
