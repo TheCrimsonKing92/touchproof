@@ -376,6 +376,82 @@ public sealed class AcceptanceDotnetTestBatchSchedulerRunTests
         Assert.False(fixture.Started[2].Task.IsCompleted);
     }
 
+    [Fact]
+    public async Task UnkeyedSingleCheckStartsBesideThePartitionGroupWhileASharedKeyCheckWaits()
+    {
+        string[] checks = ["p1", "p2", "c", "a"];
+        Assert.True(AcceptanceDotnetTestBatchScheduler.CanOverlap<string>(
+            checks, true, 2, _ => true, check => check.StartsWith('p'), BatchKeys));
+
+        await using var fixture = new RunFixture(checks);
+        fixture.Start(partition: async (group, _, token) =>
+        {
+            fixture.Started[group.Index].SetResult();
+            await fixture.Release[group.Index].Task.WaitAsync(token);
+            return "partitions";
+        }, keys: BatchKeys);
+        await Observe(fixture.Started[0].Task, "partition entry");
+        fixture.Build.SetResult();
+        await Observe(fixture.Started[3].Task, "unkeyed check beside the held partition");
+        Assert.False(fixture.Started[2].Task.IsCompleted);
+        fixture.ReleaseAll();
+        Assert.Equal(new[] { "partitions", "c", "a" }, await fixture.Results());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedKeySingleCheckAndPartitionGroupNeverRunTogetherInEitherStartOrder(bool partitionFirst)
+    {
+        string[] checks = partitionFirst ? ["p1", "p2", "c", "a"] : ["c", "p1", "p2", "a"];
+        await using var fixture = new RunFixture(checks);
+        var follower = partitionFirst ? fixture.Index("c") : fixture.Index("p1");
+        var events = new ConcurrentQueue<string>();
+        async Task Hold(int index, CancellationToken token)
+        {
+            events.Enqueue(checks[index] + "-start");
+            fixture.Started[index].SetResult();
+            await fixture.Release[index].Task.WaitAsync(token);
+            events.Enqueue(checks[index] + "-finish");
+        }
+
+        fixture.Start(
+            partition: async (group, _, token) =>
+            {
+                await Hold(group.Index, token);
+                return "partitions";
+            },
+            single: async (check, token) =>
+            {
+                if (check == "a")
+                    fixture.Started[fixture.Index(check)].SetResult();
+                else
+                    await Hold(fixture.Index(check), token);
+                return (check, false);
+            },
+            keys: BatchKeys);
+        await Observe(fixture.Started[0].Task, "first key holder");
+        fixture.Build.SetResult();
+        // The scheduler has attempted the conflicting follower before reaching a.
+        await Observe(fixture.Started[3].Task, "unrelated follower entry");
+        Assert.False(fixture.Started[follower].Task.IsCompleted);
+        fixture.Release[0].SetResult();
+        await Observe(fixture.Started[follower].Task, "conflicting follower after key release");
+        fixture.ReleaseAll();
+        string[] expected = partitionFirst ? ["partitions", "c", "a"] : ["c", "partitions", "a"];
+        Assert.Equal(expected, await fixture.Results());
+        Assert.Equal(new[] { checks[0] + "-start", checks[0] + "-finish",
+            checks[follower] + "-start", checks[follower] + "-finish" }, events);
+    }
+
+    private static IReadOnlyCollection<string> BatchKeys(string check) => check switch
+    {
+        "p1" => ["host:H"],
+        "p2" => ["xunit:S"],
+        "c" => ["host:B", " XUNIT:s "],
+        _ => []
+    };
+
     private static TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static async Task Observe(Task task, string expectedEvent)

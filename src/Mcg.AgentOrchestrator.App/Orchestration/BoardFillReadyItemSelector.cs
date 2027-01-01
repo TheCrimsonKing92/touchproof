@@ -46,17 +46,29 @@ internal static class BoardFillReadyItemSelector
     internal static IEnumerable<(BacklogItem Item, BacklogReadiness Ready)> EvaluateCandidates(
         IReadOnlyList<BacklogItem> items, IReadOnlyList<Goal> goals, IReadOnlySet<string> alreadyDrafted,
         Func<BacklogItem, BacklogReadiness> readiness, IReadOnlyList<BoardFillDraftRound>? rounds = null,
-        string? currentMainHead = null, Func<string, string, IReadOnlyList<string>?>? changedFiles = null)
+        string? currentMainHead = null, Func<string, string, IReadOnlyList<string>?>? changedFiles = null,
+        Action<BacklogItem, string>? rejected = null)
     {
         var activeSources = goals.Where(goal => !goal.IsTerminal).Select(goal => goal.SourceBacklogItemId)
             .ToHashSet(StringComparer.Ordinal);
         var failures = rounds?.Where(BoardFillFailureKind.CountsTowardItem).ToLookup(round => round.BacklogItemId,
             StringComparer.Ordinal);
-        return items.Where(item => !alreadyDrafted.Contains(item.Id) &&
-            (failures is null || failures[item.Id].Count(round => round.ChangeStamp >= ChangeStamp(item)) < MaxFailedRoundsPerChange) &&
-            IneligibleCondition(item, activeSources.Contains(item.Id), currentMainHead, changedFiles) is null)
-            .DistinctBy(item => item.Id, StringComparer.Ordinal)
-            .Select(item => (Item: item, Ready: readiness(item)));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (alreadyDrafted.Contains(item.Id)) continue;
+            if (failures is not null && failures[item.Id].Count(round => round.ChangeStamp >= ChangeStamp(item)) >= MaxFailedRoundsPerChange)
+            {
+                rejected?.Invoke(item, "failed-rounds");
+                continue;
+            }
+            if (IneligibleCondition(item, activeSources.Contains(item.Id), currentMainHead, changedFiles) is { } condition)
+            {
+                rejected?.Invoke(item, $"ineligible:{condition}");
+                continue;
+            }
+            if (seen.Add(item.Id)) yield return (item, readiness(item));
+        }
     }
 
     internal static string? IneligibleCondition(BacklogItem item, bool hasActiveSource,
