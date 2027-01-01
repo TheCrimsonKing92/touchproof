@@ -713,7 +713,7 @@ internal sealed partial class ConductorDriver
                 checkAttributions,
                 baselineAttestation);
         _clearAcceptanceFailure = goal => kernel.ClearAcceptanceFailure(goal.Id);
-        _normalizeLifecycleState = (goal, reason) => kernel.NormalizeGoalLifecycleState(goal.Id, reason);
+        _normalizeLifecycleState = (goal, reason) => TerminalGoalDispatchableDesyncCheck.Normalize(kernel, goal, reason, _utcNow());
         _plannerEvidenceReadiness = new(kernel);
         _recordMissingBranchRetirement = RecordMissingBranchRetirement;
 
