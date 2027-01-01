@@ -36,7 +36,55 @@ internal static class GroupedAdmissionCandidateProjection
         var candidates = ConductorTickStepLedger.ObserveProjections(observed).Select(goal => new ConductorSpeculativeAcceptanceCandidate(
             goal.Id, driver.ProjectGroupedAdmissionCandidate(goal, policy, kernel, observeApproval))).ToArray();
         GroupedAdmissionOwnerApprovalHold.ReportExclusions(candidates, tick, recordProgress);
+        var facts = driver.AdmissionFacts;
+        RecordTranscriptionReleases(observed, kernel, candidates,
+            id => facts.Active ? facts.Reader?.Facts(id)?.Inputs.Branch : null);
         approvalEvents?.Observe(approvals!);
         return candidates;
+    }
+
+    private const string ReleasedToken = "EVIDENCE_TRANSCRIPTION_RELEASED";
+
+    internal static void RecordTranscriptionReleases(IEnumerable<Goal> goals, AgentOrchestratorKernel kernel,
+        IEnumerable<ConductorSpeculativeAcceptanceCandidate> candidates, Func<GoalId, string?>? admissionRevision = null)
+    {
+        var requests = kernel.HumanInputRequests.ToLookup(request => request.GoalId);
+        var projections = candidates.ToDictionary(item => item.GoalId, item => item.ProjectionResult);
+        foreach (var goal in goals)
+        {
+            var projection = projections[goal.Id];
+            var revision = (projection as GateReadyCandidateProjectionResult.Ready)?.Projection.BranchRevision
+                ?? admissionRevision?.Invoke(goal.Id);
+            var heldId = projection is GateReadyCandidateProjectionResult.Excluded
+                { Reason: GateReadyCandidateExclusionReason.EvidenceTranscriptionPending } excluded
+                ? excluded.HoldRequestId : null;
+            HashSet<string>? recordedRequests = null;
+            foreach (var (request, reason) in OperatorAnswerTranscriptionHold.SelectReleased(
+                requests[goal.Id], goal, revision, requireAdmissionRevision: true))
+            {
+                if (request.Id.Value == heldId)
+                    continue;
+
+                recordedRequests ??= RecordedReleaseRequests(goal);
+                var requestKey = $"request={request.Id.Value}";
+                if (recordedRequests.Contains(requestKey))
+                    continue;
+
+                kernel.RecordGoalPolicyDecision(goal.Id, $"{ReleasedToken} {requestKey} reason={reason}");
+                recordedRequests.Add(requestKey);
+            }
+        }
+    }
+
+    private static HashSet<string> RecordedReleaseRequests(Goal goal)
+    {
+        var requests = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in goal.Timeline)
+        {
+            if (entry.Kind == ProgressKind.GoalPolicyDecision &&
+                entry.Message.Split(' ', 3) is [ReleasedToken, var requestKey, _])
+                requests.Add(requestKey);
+        }
+        return requests;
     }
 }

@@ -12,7 +12,8 @@ internal sealed record AttentionJsonReadContext(
     IReadOnlyCollection<Goal>? Goals = null,
     IReadOnlyList<PlannerBriefAmendmentHoldAttentionView.Wait>? AmendmentHolds = null,
     IReadOnlyList<AttentionGoalReadFacts>? GoalFacts = null,
-    IReadOnlyList<AttentionEvidenceTranscriptionHoldView.Row>? EvidenceTranscriptionHolds = null)
+    IReadOnlyList<AttentionEvidenceTranscriptionHoldView.Row>? EvidenceTranscriptionHolds = null,
+    IReadOnlyList<AttentionEvidenceTranscriptionHoldView.ReleaseRow>? EvidenceTranscriptionReleases = null)
 {
     internal static async Task<AttentionJsonReadContext> ReadAsync(IOrchestratorStateQueries queries,
         OrchestratorWorkspace workspace, DateTimeOffset now, CancellationToken cancellationToken = default)
@@ -127,7 +128,8 @@ internal sealed record AttentionJsonReadContext(
                     (GoalStatus.Parked or GoalStatus.Failed or GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded))
                 .Select(ReadOwnerQuestion).ToArray(), projection.PostLandingDuties, goals,
             PlannerBriefAmendmentHoldAttentionView.Waits(kernel), projection.Goals,
-            options.IncludeGateEvidence ? AttentionEvidenceTranscriptionHoldView.Rows(kernels) : null);
+            options.IncludeGateEvidence ? AttentionEvidenceTranscriptionHoldView.Rows(kernels) : null,
+            options.IncludeGateEvidence ? AttentionEvidenceTranscriptionHoldView.ReleaseRows(kernels) : null);
         cancellationToken.ThrowIfCancellationRequested();
         return result;
     }
@@ -147,7 +149,8 @@ internal sealed record AttentionJsonReadContext(
         PlannerBriefAmendmentHoldAttentionView.Waits(kernel),
         kernel.Goals.Select(goal => new AttentionGoalReadFacts(goal.Id.Value, goal.Status,
             goal.AuthoritativeBrief.Version, SourceBacklogItemId: goal.SourceBacklogItemId, Title: goal.Objective)).ToArray(),
-        options.IncludeGateEvidence ? AttentionEvidenceTranscriptionHoldView.Rows([kernel]) : null);
+        options.IncludeGateEvidence ? AttentionEvidenceTranscriptionHoldView.Rows([kernel]) : null,
+        options.IncludeGateEvidence ? AttentionEvidenceTranscriptionHoldView.ReleaseRows([kernel]) : null);
 
     private static OwnerQuestionHoldBlocker ReadOwnerQuestion(AttentionOwnerQuestionEvidence evidence)
     {

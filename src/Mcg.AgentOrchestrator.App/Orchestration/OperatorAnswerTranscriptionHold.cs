@@ -23,31 +23,61 @@ internal static class OperatorAnswerTranscriptionHold
 
     internal static HumanInputRequest? SelectHeld(IEnumerable<HumanInputRequest> requests, Goal goal,
         string? candidate = null) =>
-        requests.Where(request => request.GoalId == goal.Id &&
-                request.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
-                request.AnsweredAt is { } answeredAt &&
-                OperatorAnswerTranscriptionRoute.Qualifies(goal, request) &&
-                !HasTranscribed(OperatorAnswerTranscriptionRoute.LatestTarget(goal, request), answeredAt) &&
-                !CriterionClosed(goal, request, candidate))
+        requests.Where(request => Classify(request, goal, candidate).IsHeld)
             .OrderBy(request => request.AnsweredAt)
             .ThenBy(request => request.Id.Value, StringComparer.Ordinal)
             .FirstOrDefault();
 
-    private static bool HasTranscribed(TaskSpec? target, DateTimeOffset answeredAt)
+    internal enum ReleaseReason { DispatchAfterAnswer, OperatorCloseAfterAnswer, CriterionClosed }
+
+    internal readonly record struct Classification(bool Eligible, ReleaseReason? Reason)
+    {
+        internal bool IsHeld => Eligible && Reason is null;
+    }
+
+    internal static Classification Classify(HumanInputRequest request, Goal goal, string? candidate = null)
+    {
+        if (request.GoalId != goal.Id || request.Kind != HumanWaitKind.ProspectiveAcceptanceEvidence ||
+            request.AnsweredAt is not { } answeredAt || !OperatorAnswerTranscriptionRoute.Qualifies(goal, request))
+            return default;
+
+        var target = OperatorAnswerTranscriptionRoute.LatestTarget(goal, request);
+        var reason = TranscribedBy(target, answeredAt);
+        if (reason is null && CriterionClosed(goal, request, candidate))
+            reason = ReleaseReason.CriterionClosed;
+        return new(true, reason);
+    }
+
+    internal static IEnumerable<(HumanInputRequest Request, string Reason)> SelectReleased(
+        IEnumerable<HumanInputRequest> requests, Goal goal, string? candidate = null, bool requireAdmissionRevision = false)
+    {
+        foreach (var request in requests.OrderBy(item => item.AnsweredAt).ThenBy(item => item.Id.Value, StringComparer.Ordinal))
+        {
+            if (Classify(request, goal, candidate).Reason is not { } reason)
+                continue;
+            // Only attention may rely on the obligation's own revision for closure.
+            if (reason == ReleaseReason.CriterionClosed && requireAdmissionRevision && string.IsNullOrWhiteSpace(candidate))
+                continue;
+
+            yield return (request, System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(reason.ToString()));
+        }
+    }
+
+    private static ReleaseReason? TranscribedBy(TaskSpec? target, DateTimeOffset answeredAt)
     {
         if (target?.Status != WorkTaskStatus.Completed)
-            return false;
+            return null;
+
+        // Developer retries historically count a dispatch at the answer timestamp.
+        if (target.LastDispatch is { } dispatch && (dispatch.DispatchedAt > answeredAt ||
+            target.RequiredRole == AgentRole.Developer && dispatch.DispatchedAt == answeredAt))
+            return ReleaseReason.DispatchAfterAnswer;
 
         if (target.LastVerification is { } latest && latest.CompletedAt > answeredAt &&
             ManualVerificationRecorder.IsPassedManualRecord(latest))
-            return true;
+            return ReleaseReason.OperatorCloseAfterAnswer;
 
-        if (target.LastDispatch is not { } dispatch)
-            return false;
-
-        // Developer retries historically count a dispatch at the answer timestamp.
-        return dispatch.DispatchedAt > answeredAt ||
-            target.RequiredRole == AgentRole.Developer && dispatch.DispatchedAt == answeredAt;
+        return null;
     }
 
     private static bool CriterionClosed(Goal goal, HumanInputRequest request, string? candidate)
