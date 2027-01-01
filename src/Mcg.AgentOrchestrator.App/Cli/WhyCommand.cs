@@ -14,9 +14,20 @@ internal static class WhyCommand
     internal static void Execute(IReadOnlyList<string> args, IOrchestratorStateQueries queries,
         OrchestratorWorkspace workspace, DateTimeOffset? now = null)
     {
+        var listJson = args.Count == 2 && args[1].Equals("--json", StringComparison.OrdinalIgnoreCase);
+        if (args.Count == 1 || listJson)
+        {
+            var entries = GoalWhyOverdueList.Read(queries, workspace, now ?? DateTimeOffset.UtcNow);
+            if (listJson)
+                Console.WriteLine(JsonSerializer.Serialize(entries, JsonSerializerOptions.Web));
+            else
+                GoalWhyOverdueList.WriteTo(entries, Console.Out);
+            return;
+        }
+
         if (args.Count is < 2 or > 3 || string.IsNullOrWhiteSpace(args[1]) || args[1].StartsWith('-') ||
             args.Count == 3 && !args[2].Equals("--json", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Usage: why <goal-prefix> [--json]");
+            throw new ArgumentException("Usage: why [<goal-prefix>] [--json]");
 
         var prefix = args[1];
         var ids = queries.ListGoalMetadataAsync().GetAwaiter().GetResult()

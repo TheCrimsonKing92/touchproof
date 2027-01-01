@@ -186,4 +186,128 @@ public sealed class WhyCommandTests : CliTaskQueryTestSupport, IDisposable
         Assert.All(probe.ObservedWriteOperationTags, Assert.Null);
         Assert.Empty(Directory.EnumerateFileSystemEntries(root));
     }
+
+    [Fact]
+    public void NoGoalListsOverdueGoalsOldestFirstAndOmitsUnboundedAndTerminal()
+    {
+        var older = new GoalId(new string('b', 32));
+        var width = new GoalId(new string('c', 32));
+        var completed = new GoalId(new string('d', 32));
+        var kernel = new AgentOrchestratorKernel();
+        foreach (var id in new[] { Target, older, width, completed })
+            kernel.CreateGoal(id, "Explain the gate", [new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer)]);
+        var snapshot = kernel.ExportSnapshot();
+        var seeded = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = snapshot.Goals.Select(goal => goal with
+            {
+                Status = goal.Id == completed.Value ? GoalStatus.Completed : GoalStatus.Verified,
+                LandingBlocker = goal.Id == width.Value
+                    ? new("verified-admission/acceptance-width-admission", "width", "width", Now.AddDays(-5), "conductor", "next-tick")
+                    : new("dependency:deadbeef/dependency-wait", "dependency", "edge",
+                        Now.AddHours(goal.Id == Target.Value ? -30 : -40), "conductor", "next-tick")
+            }).ToArray()
+        });
+        var probe = new ProbeStateRepository(seeded);
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        var text = CaptureConsole(() => WhyCommand.Execute(["why"], probe, workspace, Now));
+        Assert.Collection(text.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries),
+            line => Assert.Contains(older.Value, line), line => Assert.Contains(Target.Value, line));
+        Assert.DoesNotContain(width.Value, text);
+        Assert.DoesNotContain(completed.Value, text);
+    }
+
+    [Fact]
+    public void NoGoalWithNothingOverduePrintsOneLineAndEmptyJsonArray()
+    {
+        var probe = new ProbeStateRepository(Seed(new("dependency:deadbeef/dependency-wait", "dependency",
+            "edge", Now.AddHours(-24), "conductor", "next-tick")));
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        Assert.Equal("No goal is past a declared bound." + Environment.NewLine,
+            CaptureConsole(() => WhyCommand.Execute(["why"], probe, workspace, Now)));
+        using var json = JsonDocument.Parse(CaptureConsole(() => WhyCommand.Execute(["why", "--json"], probe, workspace, Now)));
+        Assert.Empty(json.RootElement.EnumerateArray());
+    }
+
+    [Fact]
+    public void NoGoalEntriesCarryMechanismOwnerExitWaitDeadlineAndUnbudgetedNeverQualify()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        const string mechanism = "dependency:deadbeef/dependency-wait";
+        var probe = new ProbeStateRepository(Seed(new(mechanism, "dependency", "edge",
+            Now.AddHours(-30), "conductor", "next-tick")));
+        var text = CaptureConsole(() => WhyCommand.Execute(["why"], probe, workspace, Now));
+        Assert.Equal($"goal={Target.Value} status=Verified mechanism={mechanism} owner=conductor " +
+            $"exit=AgedOut at 24 hours wait=1.06:00:00 deadline={Now.AddHours(-6):O}", text.TrimEnd());
+        using var json = JsonDocument.Parse(CaptureConsole(() => WhyCommand.Execute(["why", "--json"], probe, workspace, Now)));
+        var item = Assert.Single(json.RootElement.EnumerateArray());
+        Assert.Equal(Target.Value, item.GetProperty("goalId").GetString());
+        Assert.Null(item.GetProperty("goalName").GetString());
+        Assert.Equal("Verified", item.GetProperty("status").GetString());
+        Assert.Equal(mechanism, item.GetProperty("mechanism").GetString());
+        Assert.Equal("conductor", item.GetProperty("owner").GetString());
+        Assert.Equal("AgedOut at 24 hours", item.GetProperty("exit").GetString());
+        Assert.Equal(108000d, item.GetProperty("wait").GetDouble());
+        Assert.Equal(Now.AddHours(-6), item.GetProperty("deadline").GetDateTimeOffset());
+
+        var unbounded = new ProbeStateRepository(Seed(new("gate/acceptance-apparatus-hold", "gate failed",
+            "gate", Now.AddDays(-100), "operator", "acceptance-retry")));
+        Assert.Equal("No goal is past a declared bound.",
+            CaptureConsole(() => WhyCommand.Execute(["why"], unbounded, workspace, Now)).TrimEnd());
+        Assert.Equal("[]", CaptureConsole(() => WhyCommand.Execute(["why", "--json"], unbounded, workspace, Now)).TrimEnd());
+    }
+
+    [Fact]
+    public void NoGoalFormsUseSelectiveReadsWithoutWritesOrGit()
+    {
+        var kernel = Seed();
+        var done = new GoalId(new string('f', 32));
+        kernel.CreateGoal(done, "Finished", [new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer)]);
+        var snapshot = kernel.ExportSnapshot();
+        var probe = new ProbeStateRepository(AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = snapshot.Goals.Select(goal => goal.Id == done.Value
+                ? goal with { Status = GoalStatus.Completed } : goal).ToArray()
+        })) { ThrowOnOutbox = true };
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        using var census = GitLaunchWindowCensus.Install();
+        using var window = census.OpenWindow("why");
+        foreach (string[] args in new string[][] { ["why"], ["why", "--json"] })
+        {
+            Assert.Equal(CliCommandCapability.QueryOnly, CliCommandCapabilities.Classify(args));
+            Assert.Equal(args.Length == 1 ? "No goal is past a declared bound." : "[]",
+                ExecuteReadOnly(probe, workspace, args).TrimEnd());
+        }
+        Assert.Equal(0, window.Close().Total.Launches);
+        Assert.Equal(2, probe.ListGoalMetadataCount);
+        Assert.Equal(2, probe.LoadGoalsCount);
+        Assert.Equal(new[] { Target.Value, Target.Value }, probe.RequestedGoalIds);
+        Assert.Equal(probe.RequestedGoalIds, probe.LoadedGoalIds);
+        Assert.Equal(0, probe.FullLoadAttempts);
+        Assert.Equal(0, probe.SaveAttempts);
+        Assert.Equal(0, probe.MergeSaveAttempts);
+        Assert.Equal(0, probe.MutationAttempts);
+        Assert.All(probe.ObservedWriteOperationTags, Assert.Null);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+    }
+
+    [Fact]
+    public void PrefixFormsRejectExtraPositionalAndUnknownFlag()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        var probe = new ProbeStateRepository(Seed());
+        string[][] invalidForms =
+        [
+            ["why", "abc1", "def2"],
+            ["why", "--bogus"],
+            ["why", "abc1", "--bogus"],
+            ["why", "--json", "abc1"]
+        ];
+
+        foreach (var args in invalidForms)
+        {
+            var error = Assert.Throws<ArgumentException>(() => WhyCommand.Execute(args, probe, workspace, Now));
+            Assert.Equal("Usage: why [<goal-prefix>] [--json]", error.Message);
+        }
+    }
 }
