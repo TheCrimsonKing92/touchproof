@@ -306,8 +306,8 @@ internal sealed partial class ConductorBatchLoop
             driver.ParallelAcceptanceAttemptCoordinator.TryReadWorkspaceProbeBackoff(ConductorParallelAcceptanceCandidate.Create(
                 kernel.GetGoal(candidate.GoalId), 0, ready.Projection.LandingPaths, ready.Projection.BranchRevision, ready.Projection.MainRevision), out _))
             .Select(candidate => candidate.GoalId.Value).ToHashSet(StringComparer.Ordinal));
-        state.CohortEligible = state.CohortEligible
-            .Where(goal => !workspaceProbeBackoffGoalIds.Contains(goal.Id.Value)).ToArray();
+        state.CohortEligible = MergeTrainOldestWaiterPassBound.For(this)
+            .ApplyProbeBackoff(state.CohortEligible, workspaceProbeBackoffGoalIds);
         state.ProductionCandidates = state.ProductionCandidates
             .Where(candidate => !workspaceProbeBackoffGoalIds.Contains(candidate.GoalId.Value)).ToArray();
         seat?.Check(state.CohortEligible, "prep-probe-backoff");
@@ -349,10 +349,10 @@ internal sealed partial class ConductorBatchLoop
                 eligible.Any(goal => goal.Id == state.OldestWaiterObservation.Waiter?.Id), state.AcceptanceCensus,
                 (goal, census) => EvaluateSoloAcceptanceAdmissibility(kernel, driver, goal, policy, census, state.ConfiguredAcceptanceWidth,
                     state.ActiveAttemptSlotIndexes, state.ActiveCandidates, state.LiveAttemptGoalIds, state.OldestWaiterObservation, false, tick),
-                tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines)))
+                tick, Progress))
         {
-            var trainRun = driver.RunMergeTrain(trainSelection, eligible, policy,
-                runGateInBackground: true, gateOnly: drainAdmissionOnly);
+            MergeTrainFormationLeftOut.Record(trainSelection, bound.FormationGoals(state.CohortEligible), bound.LastLeftOut, tick, Progress);
+            var trainRun = driver.RunMergeTrain(trainSelection, eligible, policy, runGateInBackground: true, gateOnly: drainAdmissionOnly);
             state.GroupedAdmissionOpen = trainRun.MemberResults.Count > 0;
             PassedPairReservation.CurrentSeat?.Resolve(state.GroupedAdmissionOpen ? null : "train-run-no-members");
             PassedMergeTrainReceiptAdmission.RecordMergeTrainResult(
