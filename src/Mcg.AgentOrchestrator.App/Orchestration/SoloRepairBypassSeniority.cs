@@ -1,5 +1,7 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
+using MemberAdmission = Mcg.AgentOrchestrator.App.Orchestration.TrainMemberAdmissionTransitions;
 using static Mcg.AgentOrchestrator.App.Orchestration.ConductorBatchLoop;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -11,6 +13,8 @@ internal sealed class SoloRepairBypassSeniority(Func<Goal, string?, bool>? isRep
     private int _lastTick;
     private GoalId? _repairPendingOldest;
     private readonly HashSet<GoalId> _deferredSoloReceiptReplays = [];
+    private ILookup<GoalId, MemberAdmission.Binding>? _trainBindings;
+    private string? _bindingReadFailure;
     private GoalId? _reservationWaiter;
     private GoalPriority? _reservedPriority;
     private int _reservationAge;
@@ -27,6 +31,8 @@ internal sealed class SoloRepairBypassSeniority(Func<Goal, string?, bool>? isRep
         _lastTick = tick;
         _repairPendingOldest = null;
         _deferredSoloReceiptReplays.Clear();
+        _trainBindings = null;
+        _bindingReadFailure = null;
         BlockingSeniorThisTick = null;
         _reservationConfirmedThisTick = false;
         if (_reservationWaiter is { } waiter)
@@ -137,14 +143,88 @@ internal sealed class SoloRepairBypassSeniority(Func<Goal, string?, bool>? isRep
 
     internal void RecordRepairPendingOldest(GoalId goal) => _repairPendingOldest = goal;
 
+    private static ILookup<GoalId, MemberAdmission.Binding> ReadBindings(MergeTrainAcceptanceStore store,
+        IReadOnlyDictionary<string, ParallelLandingOutcome>? groupedResults = null)
+    {
+        var bindings = new List<(GoalId Goal, MemberAdmission.Binding Binding)>();
+        foreach (var receipt in store.ReadWaitingPassedReceipts())
+        {
+            var refused = groupedResults is not null && receipt.Identity.Members.Any(member =>
+                PassedAcceptanceReceiptReplay.HasRefusedCarryHold(member.GoalId, groupedResults));
+            var train = receipt.Identity.Value;
+            var wait = store.ReadReceiptWait(train);
+            foreach (var member in receipt.Identity.Members)
+                bindings.Add((member.GoalId, new(train, receipt.ReceiptId, receipt.CompletedAt,
+                    member.CandidateRevision, receipt.Identity.ObservedMainRevision, wait, refused)));
+        }
+        return bindings.ToLookup(item => item.Goal, item => item.Binding);
+    }
+
+    internal bool TryReadBindings(MergeTrainAcceptanceStore? store, int tick, Action<string> report,
+        IReadOnlyDictionary<string, ParallelLandingOutcome>? groupedResults = null)
+    {
+        if (_bindingReadFailure is not null) return false;
+        if (store is null || _trainBindings is not null) return true;
+        try
+        {
+            _trainBindings = ReadBindings(store, groupedResults);
+            return true;
+        }
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+            _bindingReadFailure = $"TRAIN_RECEIPT_READ_FAILED tick={tick} error={error.GetType().Name} detail={error.Message.ReplaceLineEndings(" ")}";
+            report(_bindingReadFailure);
+            return false;
+        }
+    }
+
+    private MemberAdmission.ReceiptFirst? BlockingReceipt(Goal goal, ConductorDriver driver, ConductorAutonomyPolicy policy,
+        bool grouped = false)
+    {
+        if (_trainBindings is null || !_trainBindings.Contains(goal.Id)) return null;
+        var ready = driver.ProjectCachedGateReadyCandidate(goal, policy) as GateReadyCandidateProjectionResult.Ready;
+        return MemberAdmission.Decide(_trainBindings[goal.Id].ToArray(), ready is null ? null :
+            new(ready.Projection.CandidateRevision, ready.Projection.MainRevision), grouped).First;
+    }
+
+    internal (Goal[], ConductorSpeculativeAcceptanceCandidate[]) ExcludeBoundMembers(
+        Goal[] eligible, ConductorSpeculativeAcceptanceCandidate[] candidates, IReadOnlySet<string> activeMembers,
+        ConductorDriver driver, ConductorAutonomyPolicy policy, IReadOnlyDictionary<string, ParallelLandingOutcome> results,
+        int tick, List<string> progress)
+    {
+        // The receipt pass can consume, retire or replace any of the reconcile-time bindings.
+        _trainBindings = null;
+        if (!TryReadBindings(driver.MergeTrainReceiptStore, tick, progress.Add, results)) return ([], []);
+        var excluded = new HashSet<string>(activeMembers, StringComparer.Ordinal);
+        foreach (var goal in eligible)
+            if (!excluded.Contains(goal.Id.Value) && BlockingReceipt(goal, driver, policy, grouped: true) is not null)
+                excluded.Add(goal.Id.Value);
+        _trainBindings = null;
+        return PassedReceiptMemberAdmissionGuard.Exclude(eligible, candidates, excluded);
+    }
+
     internal void ReplayPassedSoloReceipt(Goal goal, ConductorDriver driver, ConductorAutonomyPolicy policy,
         Func<AcceptanceEngineHealthSnapshot?> readHealth, Dictionary<string, ParallelLandingOutcome> results,
         HashSet<GoalId> changedGoalIds, int tick, List<string> progress, Action<string, List<string>> recordProgress)
     {
         driver._soloBaselineRepair?.UseBypassSeniority(this);
-        if (GoalId is { } senior && senior != goal.Id)
+        if (!TryReadBindings(driver.MergeTrainReceiptStore, tick, line => recordProgress(line, progress)))
         {
             _deferredSoloReceiptReplays.Add(goal.Id);
+            return;
+        }
+        var receipt = BlockingReceipt(goal, driver, policy);
+        // A binding refusal is observable before replay and lets the receipt pass release peers.
+        if (receipt is not null && driver.TryHoldRepeatSoloAcceptance(goal, policy, readHealth(), bindingOnly: true) is { } hold)
+        {
+            PassedAcceptanceReceiptReplay.RecordRepeatGateHold(hold, results, tick, progress, recordProgress);
+            return;
+        }
+        if (receipt is not null || (GoalId is { } senior && senior != goal.Id))
+        {
+            _deferredSoloReceiptReplays.Add(goal.Id);
+            if (receipt is not null)
+                recordProgress($"ADMISSION tick={tick} result=deferred reason=TrainMemberReceiptFirst goal={goal.Id.Value[..8]} train={receipt.Train}", progress);
             return;
         }
 
@@ -164,6 +244,31 @@ internal sealed class SoloRepairBypassSeniority(Func<Goal, string?, bool>? isRep
     {
         // An expiry or admission can end protection after reconciliation. Honor the same receipt
         // and operator checks before this goal can start new gate work in the current tick.
+        if (!TryReadBindings(driver.MergeTrainReceiptStore, tick, line => recordProgress(line, progress)))
+        {
+            var unavailable = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, _bindingReadFailure!)
+            {
+                Owner = ConductorHoldOwner.AcceptanceQueue,
+                Decision = new PolicyDecisionRecord("train-member-admission", "Hold", 1,
+                    "TrainReceiptReadFailed", _bindingReadFailure!, [new PolicyDecisionFact("wake", "next-tick")])
+            };
+            results[goal.Id.Value] = new(new ConductorAdvanceResult(goal.Id.Value, goal.Id.Value[..8], policy.Name, unavailable), null);
+            return true;
+        }
+        if (BlockingReceipt(goal, driver, policy) is { } first)
+        {
+            var reason = $"reason=TrainMemberReceiptFirst train={first.Train} receipt={first.ReceiptId} owner={first.Owner} wake={first.Wake}";
+            var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, reason)
+            {
+                Owner = ConductorHoldOwner.AcceptanceQueue,
+                Decision = new PolicyDecisionRecord("train-member-admission", "Hold", 1, "TrainMemberReceiptFirst", reason,
+                    [new PolicyDecisionFact("train", first.Train), new PolicyDecisionFact("receipt", first.ReceiptId),
+                     new PolicyDecisionFact("owner", first.Owner), new PolicyDecisionFact("wake", first.Wake)])
+            };
+            results[goal.Id.Value] = new(new ConductorAdvanceResult(goal.Id.Value, goal.Id.Value[..8], policy.Name, held), null);
+            recordProgress($"ADMISSION tick={tick} result=held {reason} goal={goal.Id.Value[..8]}", progress);
+            return true;
+        }
         if (GoalId is not null || !_deferredSoloReceiptReplays.Remove(goal.Id)) return false;
 
         ReplayPassedSoloReceipt(goal, driver, policy, readHealth, results, changedGoalIds, tick, progress, recordProgress);

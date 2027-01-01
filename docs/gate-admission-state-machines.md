@@ -361,6 +361,31 @@ The sole owning writer is `src/Mcg.AgentOrchestrator.Core/Application/SelectionD
 | 8 | Unclassified | Every expected identity executed and none failed | ExecutedPass | `SelectionDispositionReducer.Reduce` confirms complete passing execution. | Terminal |
 | 9 | Unclassified | Remaining evidence includes an unexecuted expected skip without corroboration | AmbiguousOrMissingResults | `SelectionDispositionReducer.Reduce` withholds a pass. | Terminal |
 
+## M10. Train member admission
+
+**States.** Each waiting passed receipt binds a goal to a candidate and observed main.
+`TrainMemberAdmissionTransitions.Decide` derives one disposition from the current bindings,
+their M1 decisions and the member's Ready projection. Only the receipt selector checks the
+whole train. The batch loop defers solo replay without recording a goal result, then reads
+the bindings again after the receipt pass, before grouped or solo acquisition.
+
+| State | Legal transition and bound | Owning writer |
+| --- | --- | --- |
+| NoReceipt | No binding remains after landing or expiry. FreshAdmissionAllowed immediately. | TrainMemberAdmissionTransitions.Decide |
+| ReceiptLandable | A matching LandNow and current revisions give the train first turn. Landing removes the binding. The next owning pass reassesses any remaining receipt under M1's ten unused passes. | TrainMemberAdmissionTransitions.Decide |
+| ReceiptHeldRepairable | Missing evidence, unresolved decisions and holds retain ReceiptFirst with the decision owner and wake. Recheck at the next receipt pass. M1 releases at ten qualifying observations, 30 minutes of member wait or seven days of guard age as applicable. M4 retains its pending landing deadline. | TrainMemberAdmissionTransitions.Decide |
+| BindingObsolete | Revision drift keeps the member blocked until the receipt pass records Retire or removes the binding. The M1 unused-pass limit also applies. | TrainMemberAdmissionTransitions.Decide |
+| ReleasedToFreshAdmission | Every binding has a named Retire decision or qualifies for the grouped peer exception below. FreshAdmissionAllowed immediately for that path, subject to seniority and operator checks. | TrainMemberAdmissionTransitions.Decide |
+
+When a member has a refused-carry hold, the batch excludes that member from grouped work.
+Its eligible peers may regroup because the old train cannot run with that member.
+Solo replay still requires retirement or disappearance of the receipt to protect landing order.
+An unreadable binding snapshot defers replay and holds new admission until the next tick.
+
+An overlapping loser retains its own decision and names the selected receipt through
+`EarlierSelectionKept`. Once that train lands, the next receipt pass can retire the
+loser for stale main. Each remaining binding can still block the member independently.
+
 ## K19S. Temporary source-arm custody
 
 `SourceArmCustodyTransitions` owns the detached source arm. Each exit resolves synchronously within the current evidence run, including cancellation and exceptional unwinding. The arm takes no new lease.
@@ -433,6 +458,8 @@ the stop in force pending explicit intervention.
 21. **M7 operator and holder writers.** The `OperatorCancel`, `SupersededMainStop` and `HolderLease` partials retain their own stop, invalidation and holder-settlement metadata writes.
 
 22. **K19 creation.** The separate `ConductorWorkspacePreparation.Create` route checks existing directories independently of the missing-worktree receipt.
+
+23. **M10 replay 54d11b73, resolved.** A solo replay during attempt reconciliation could move main before the train decision. ReceiptFirst defers that replay through the receipt pass. A member already decided by other work still counts toward M1 unused-pass expiry.
 
 ## Enforcement follow-ups
 

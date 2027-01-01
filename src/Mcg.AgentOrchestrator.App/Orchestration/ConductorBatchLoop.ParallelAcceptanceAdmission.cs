@@ -285,8 +285,8 @@ internal sealed partial class ConductorBatchLoop
                 kernel, BypassSeniority.BlockingSeniorThisTick, drainAdmissionOnly));
         seat?.Check(state.CohortEligible, "prep-train-receipts");
         seat?.CheckCandidates(state.ProductionCandidates, "prep-train-receipts");
-        (state.CohortEligible, state.ProductionCandidates) = PassedReceiptMemberAdmissionGuard.Exclude(
-            state.CohortEligible, state.ProductionCandidates, activeCohortMemberGoalIds);
+        (state.CohortEligible, state.ProductionCandidates) = BypassSeniority.ExcludeBoundMembers(
+            state.CohortEligible, state.ProductionCandidates, activeCohortMemberGoalIds, driver, policy, state.Results, tick, changedGoalLines);
         seat?.Check(state.CohortEligible, "passed-receipt-member-guard");
         var trainAdmission = DecideLiveAcceptanceAdmission(state.AcceptanceCensus, state.ConfiguredAcceptanceWidth);
         state.OrderedEligible = PassedAcceptanceReceiptReplay.ExcludeRefusedCarryHolds(state.OrderedEligible, state.Results);
