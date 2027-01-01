@@ -55,18 +55,32 @@ internal static class GroupedAdmissionCandidateProjection
             var heldId = projection is GateReadyCandidateProjectionResult.Excluded
                 { Reason: GateReadyCandidateExclusionReason.EvidenceTranscriptionPending } excluded
                 ? excluded.HoldRequestId : null;
+            HashSet<string>? recordedRequests = null;
             foreach (var (request, reason) in OperatorAnswerTranscriptionHold.SelectReleased(requests[goal.Id], goal, revision))
             {
                 if (request.Id.Value == heldId)
                     continue;
 
-                var prefix = $"{ReleasedToken} request={request.Id.Value} ";
-                if (goal.Timeline.Any(entry => entry.Kind == ProgressKind.GoalPolicyDecision &&
-                    entry.Message.StartsWith(prefix, StringComparison.Ordinal)))
+                recordedRequests ??= RecordedReleaseRequests(goal);
+                var requestKey = $"request={request.Id.Value}";
+                if (recordedRequests.Contains(requestKey))
                     continue;
 
-                kernel.RecordGoalPolicyDecision(goal.Id, $"{prefix}reason={reason}");
+                kernel.RecordGoalPolicyDecision(goal.Id, $"{ReleasedToken} {requestKey} reason={reason}");
+                recordedRequests.Add(requestKey);
             }
         }
+    }
+
+    private static HashSet<string> RecordedReleaseRequests(Goal goal)
+    {
+        var requests = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in goal.Timeline)
+        {
+            if (entry.Kind == ProgressKind.GoalPolicyDecision &&
+                entry.Message.Split(' ', 3) is [ReleasedToken, var requestKey, _])
+                requests.Add(requestKey);
+        }
+        return requests;
     }
 }
