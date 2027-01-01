@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 public sealed class PlannerOperatorEvidenceConsistencyTests
 {
     private const string CompletionMismatchNote = "planner-evidence-owner-mismatch-completion-";
-    private const string ReviewerRefusal = "criterion 1 declares worker owner Reviewer";
+    private const string SetAside = "Planner evidence request set aside:";
     private const string Candidate = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string Criterion = "Supply the retained corpus provenance and empirical report.";
     private const string WorkerCriterion = "Preserve deterministic source validation.";
@@ -19,7 +19,7 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
     [InlineData("post-implementation", "operator")]
     [InlineData("post-implementation", "OPERATOR")]
     [InlineData("post-landing", "operator")]
-    public void RecorderRefusesOperatorRequestWhenCriterionDeclaresReviewer(string availability, string owner)
+    public void RecorderSetsAsideOperatorRequestWhenCriterionDeclaresReviewer(string availability, string owner)
     {
         var f = new Fixture(criterion: ReviewerCriterion);
         var output = Request.Replace("\"post-implementation\"", $"\"{availability}\"", StringComparison.Ordinal)
@@ -29,10 +29,8 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
 
         var diagnostic = f.Kernel.RecordPlannerEvidenceBatch(f.Goal, f.Planner, batch, f.Goal.AuthoritativeBrief.Version, out _);
 
-        Assert.NotNull(diagnostic);
-        Assert.Contains("criterion 1 declares worker owner Reviewer", diagnostic);
-        Assert.Contains("Drop the operator request", diagnostic);
-        Assert.Contains("re-emit the batch", diagnostic);
+        Assert.Null(diagnostic);
+        Assert.Contains("criterion 1 key=corpus declares worker owner Reviewer", Assert.Single(f.SetAsideNotes()).Message);
         Assert.Empty(f.Kernel.HumanInputRequests);
         Assert.Null(f.Hold);
     }
@@ -356,19 +354,70 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task CompletionOwnerMismatch_FirstRejection_RetriesWithDiagnostic(bool useDispatch)
+    public async Task MixedBatchRecordsFiveGateRequestsAndSetsAsideTwoReviewerRequests(bool useDispatch)
+    {
+        var criteria = Enumerable.Range(1, 5)
+            .Select(i => $"Check behavior {i}. Developer owns; Acceptance executes. TEST-VERIFIABLE.")
+            .Append(ReviewerCriterion)
+            .Append("Check recovery. Reviewer owns; Reviewer executes. TEST-VERIFIABLE.").ToArray();
+        var f = new Fixture(dispatchPlanner: useDispatch, criteria: criteria);
+        var gates = Enumerable.Range(1, 5).Select(i => $$"""
+            PLANNER_EVIDENCE_REQUEST: {"criterion_index":{{i}},"evidence_key":"gate-{{i}}","availability":"post-implementation","owner":"acceptance-gate","needed":"Run checks","reason":"Acceptance executes","tests":["PlannerOperatorEvidenceConsistencyTests"]}
+            """);
+        var requests = new[] { 6, 7 }.Select(i => Request
+            .Replace("\"criterion_index\":1", $"\"criterion_index\":{i}", StringComparison.Ordinal)
+            .Replace("\"corpus\"", $"\"review-{i}\"", StringComparison.Ordinal));
+
+        await f.CompletePlanAsync(useDispatch, string.Join("\n", gates.Concat(requests)));
+
+        AssertCompletedWithoutRetry(f);
+        Assert.Equal(Enumerable.Range(1, 5), f.Goal.GateTestObligations
+            .Select(item => item.PlannerEvidence!.CriterionIndex).Order());
+        Assert.Collection(f.SetAsideNotes(),
+            note => Assert.Contains("criterion 6 key=review-6 declares worker owner Reviewer", note.Message),
+            note => Assert.Contains("criterion 7 key=review-7 declares worker owner Reviewer", note.Message));
+        Assert.Empty(f.Kernel.HumanInputRequests);
+        Assert.Null(f.Hold);
+    }
+
+    [Theory]
+    [InlineData("marker")]
+    [InlineData("unmarked")]
+    [InlineData("mapped")]
+    public void EligibleOperatorRequestRecordsWithoutSetAside(string authority)
+    {
+        var criterion = authority switch
+        {
+            "marker" => Criterion + " Operator owns observation.",
+            "mapped" => ReviewerCriterion,
+            _ => Criterion
+        };
+        var f = new Fixture(criteria: [criterion, ReviewerCriterion]);
+        if (authority == "mapped") f.Map();
+        var second = Request.Replace("\"criterion_index\":1", "\"criterion_index\":2", StringComparison.Ordinal)
+            .Replace("\"corpus\"", "\"review\"", StringComparison.Ordinal);
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(Request + "\n" + second, AgentRole.Planner);
+
+        var diagnostic = f.Kernel.RecordPlannerEvidenceBatch(f.Goal, f.Planner, batch, f.Goal.AuthoritativeBrief.Version, out _);
+
+        Assert.Null(diagnostic);
+        var request = Assert.Single(f.Kernel.HumanInputRequests);
+        Assert.Equal("operator", request.EvidenceOwner);
+        Assert.Equal(batch.Directives[0].PlannerEvidence, request.PlannerEvidence);
+        Assert.Contains("criterion 2 key=review declares worker owner Reviewer", Assert.Single(f.SetAsideNotes()).Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SetAsideOnlyCompletesWithoutHold(bool useDispatch)
     {
         var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
 
         await f.CompletePlanAsync(useDispatch);
 
-        AssertOwnerMismatchRetry(f);
-        if (useDispatch)
-        {
-            var verification = Assert.Single(f.Planner.VerificationHistory,
-                item => item.CompletionVerdictRule == "planner-output-contract-rejected");
-            Assert.Contains(ReviewerRefusal, verification.OrchestratorFailureReason);
-        }
+        AssertSetAsideCompletion(f);
+        Assert.Empty(f.Kernel.GetPendingBlockingHumanInput(f.Goal.Id));
         Assert.Empty(f.Kernel.HumanInputRequests);
         Assert.Null(f.Hold);
     }
@@ -378,25 +427,14 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task CompletionOwnerMismatch_IdenticalRejection_StaysFailed(bool useDispatch, bool reload)
+    public async Task SetAsideCompletionPersistsWithoutRetry(bool useDispatch, bool reload)
     {
         var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
         await f.CompletePlanAsync(useDispatch);
-        AssertOwnerMismatchRetry(f);
-        var retry = Assert.Single(f.PlannerEvents(ProgressKind.TaskRetried));
         if (reload) f.Reload();
 
-        await f.CompletePlanAsync(useDispatch);
-
-        Assert.Equal(WorkTaskStatus.Failed, f.Planner.Status);
-        Assert.Equal(retry.Message, Assert.Single(f.PlannerEvents(ProgressKind.TaskRetried)).Message);
-        var failures = f.PlannerEvents(ProgressKind.TaskFailed);
-        Assert.Equal(2, failures.Length);
-        Assert.Equal(retry.Message, failures[^1].Message);
-        if (useDispatch) Assert.Equal(retry.Message, f.Planner.LastVerification!.OrchestratorFailureReason);
-        Assert.Collection(f.CompletionMismatchNotes(),
-            note => Assert.Equal(f.ExpectedMismatchNote("routed"), note.Message),
-            note => Assert.Equal(f.ExpectedMismatchNote("repeat"), note.Message));
+        AssertSetAsideCompletion(f);
+        Assert.Null(f.Hold);
         Assert.Empty(f.Kernel.HumanInputRequests);
     }
 
@@ -455,9 +493,12 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
         Assert.Contains("criterion 2 is outside the authoritative criteria", failure.Message);
         if (useDispatch) Assert.Equal(failure.Message, f.Planner.LastVerification!.OrchestratorFailureReason);
 
+        Assert.Empty(f.SetAsideNotes());
+        Assert.Empty(f.Goal.GateTestObligations);
+
         var eligible = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
         await eligible.CompletePlanAsync(useDispatch);
-        AssertOwnerMismatchRetry(eligible);
+        AssertSetAsideCompletion(eligible);
     }
 
     [Theory]
@@ -479,19 +520,23 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
 
         var workerOwned = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
         await workerOwned.CompletePlanAsync(useDispatch);
-        AssertOwnerMismatchRetry(workerOwned);
+        AssertSetAsideCompletion(workerOwned);
     }
 
-    private static void AssertOwnerMismatchRetry(Fixture f)
+    private static void AssertSetAsideCompletion(Fixture f)
     {
-        Assert.Equal(WorkTaskStatus.Assigned, f.Planner.Status);
-        Assert.Equal(RetryCause.CriterionEvidenceOwnerMismatch, f.Planner.PendingRetryCause);
-        var failure = Assert.Single(f.PlannerEvents(ProgressKind.TaskFailed));
-        Assert.Contains(ReviewerRefusal, failure.Message);
-        Assert.Contains("re-emit the batch", failure.Message);
-        var retry = Assert.Single(f.PlannerEvents(ProgressKind.TaskRetried));
-        Assert.Equal(failure.Message, retry.Message);
-        Assert.Equal(f.ExpectedMismatchNote("routed"), Assert.Single(f.CompletionMismatchNotes()).Message);
+        AssertCompletedWithoutRetry(f);
+        Assert.Contains("criterion 1 key=corpus declares worker owner Reviewer", Assert.Single(f.SetAsideNotes()).Message);
+    }
+
+    private static void AssertCompletedWithoutRetry(Fixture f)
+    {
+        Assert.Equal(WorkTaskStatus.Completed, f.Planner.Status);
+        Assert.Empty(f.PlannerEvents(ProgressKind.TaskFailed));
+        Assert.Empty(f.PlannerEvents(ProgressKind.TaskRetried));
+        Assert.Empty(f.CompletionMismatchNotes());
+        Assert.DoesNotContain(f.Planner.VerificationHistory,
+            item => item.CompletionVerdictRule == "planner-output-contract-rejected");
     }
 
     [Fact]
@@ -655,7 +700,8 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
         internal TaskSpec Planner => Kernel.GetTask(goalId, plannerId);
         internal TaskSpec Reviewer => Kernel.GetTask(goalId, reviewerId);
         internal PlannerOperatorEvidenceConsistencyHold? Hold => Kernel.GetPlannerOperatorEvidenceConsistencyHold(goalId);
-        internal Fixture(string? authority = null, bool twoCriteria = false, string criterion = Criterion, bool dispatchPlanner = true)
+        internal Fixture(string? authority = null, bool twoCriteria = false, string criterion = Criterion,
+            bool dispatchPlanner = true, IReadOnlyList<string>? criteria = null)
         {
             this.twoCriteria = twoCriteria;
             if (authority == "marker") criterion += " Operator owns observation.";
@@ -666,7 +712,7 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
             var goal = Kernel.CreateGoal("Keep operator evidence authoritative", [planner, reviewer]);
             goalId = goal.Id;
             Kernel.RecordGoalRefinement(goalId, new RefinedSpec(goal.Objective,
-                twoCriteria ? [criterion, WorkerCriterion] : [criterion], VerificationClass.TestVerifiable, [], [])
+                criteria ?? (twoCriteria ? [criterion, WorkerCriterion] : [criterion]), VerificationClass.TestVerifiable, [], [])
             {
                 OperatorOwnedAcceptanceCriteria = authority is "structured" or "postlanding" ? [criterion] : [],
                 AcceptanceGateOwnedAcceptanceCriteria = authority == "acceptance" ? [criterion] : [],
@@ -703,8 +749,8 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
             Goal.Timeline.Where(item => item.TaskId == plannerId && item.Kind == kind).ToArray();
         internal ProgressEvent[] CompletionMismatchNotes() => PlannerEvents(ProgressKind.TaskNote)
             .Where(note => note.Message.StartsWith(CompletionMismatchNote, StringComparison.Ordinal)).ToArray();
-        internal string ExpectedMismatchNote(string disposition) =>
-            $"{CompletionMismatchNote}{disposition} task={plannerId} brief=v{Goal.AuthoritativeBrief.Version} criterion=1 key=corpus";
+        internal ProgressEvent[] SetAsideNotes() => PlannerEvents(ProgressKind.TaskNote)
+            .Where(note => note.Message.StartsWith(SetAside, StringComparison.Ordinal)).ToArray();
         internal void Plan(string batch = Request, int exitCode = 0) => Kernel.RecordDispatchExecutionResult(goalId, plannerId,
             new TaskVerificationRecord("plan", "C:\\fixture", exitCode, batch + "\n" + Result, "", DateTimeOffset.UtcNow,
                 WorkerResultPresent: true, DispatchAttemptAt: Planner.LastDispatch!.DispatchedAt));

@@ -111,22 +111,16 @@ internal static class HumanInputAnswerRouting
         {
             var diagnostic = PlannerEvidenceCompletion.ValidateProvenance(task, verification, out var briefVersion);
             var blocked = false;
-            PlannerWorkerOwnedOperatorEvidenceRefusal? ownerMismatch = null;
             if (diagnostic is null)
             {
                 diagnostic = kernel.RecordPlannerEvidenceBatch(goal, task, batch, briefVersion, out blocked);
                 if (diagnostic is not null && !batch.IsMalformed &&
                     PlannerRoundRecovery.TryRequeueObsoleteBriefCompletion(kernel, goal, task, briefVersion))
                     return true;
-
-                if (diagnostic is not null)
-                    ownerMismatch = PlannerEvidenceRecorder.ResolveWorkerOwnedOperatorRefusal(goal, batch, briefVersion, diagnostic);
             }
             if (diagnostic is not null)
             {
                 PlannerEvidenceCompletion.Reject(kernel, goal, task, verification, diagnostic);
-                if (ownerMismatch is not null)
-                    PlannerEvidenceCompletionOwnerMismatchRetry.Route(kernel, goal, task.Id, ownerMismatch);
                 return true;
             }
 
