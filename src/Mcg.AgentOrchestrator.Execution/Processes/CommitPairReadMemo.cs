@@ -188,8 +188,7 @@ internal sealed class CommitPairReadMemo
                 return new Answer<T>(singleParentAnswer(first), null);
 
             bool Eligible(string operand) =>
-                (operand.Length == objectIdLength && IsFullCommitId(operand)) ||
-                (operation == Operation.MergeBase && (operand == "HEAD" || operand.StartsWith("refs/", StringComparison.Ordinal)));
+                operation == Operation.MergeBase || (operand.Length == objectIdLength && IsFullCommitId(operand));
 
             if (inProcess is not null && Eligible(first) && (Eligible(second) || CandidateHead(second)) &&
                 inProcess(common, firstId, secondId) is { } answer)
