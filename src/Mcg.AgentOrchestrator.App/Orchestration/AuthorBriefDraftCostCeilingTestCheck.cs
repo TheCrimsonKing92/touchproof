@@ -41,25 +41,29 @@ internal static class AuthorBriefDraftCostCeilingTestCheck
         @"\b(?:launch(?:es|ing)?|git (?:process )?(?:starts?|invocations?|calls?|runs?|launches)|invocations?|" +
         @"(?:file|source) sizes?|size ceilings?|line counts?|bytes?|[kmgt]i?b|durations?|wall (?:clock )?time|elapsed(?: time)?|runtime|ms|milliseconds?|seconds?|minutes?|hours?)\b");
     private const string Comparison = @"(?:\b(?:at most|at or below|no greater than|fewer than|less than)\b|≤|<=?)";
-    private const string Bound = @"(?:\b(?:up to|below|exactly|equals?|maximum|max|upper bound|ceiling|budget|cap|total|fixed)\b|==?)";
+    private const string Bound = @"(?:\b(?:up to|exactly|equals?|maximum|max|upper bound|ceiling|budget|cap|total|fixed)\b|==?)";
     private static readonly Regex Minimum = Pattern(@"\b(?:at least|more than|minimum|lower bound|no fewer than|over|above)\b\s*$|[>≥]\s*$");
     private const string Number = @"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|hundred|thousand)";
     private const string NamedLimit = @"(?-i:(?:Max|Limit|Ceiling)\w+)";
     private const string Count = @"(?:" + Number + @"|(?-i:[A-Z][A-Z_0-9]*_[A-Z_0-9]+)|" + NamedLimit + ")";
-    // "Under" also introduces an execution environment such as GIT_DIR.
-    private const string UnderCount = @"(?:" + Number + "|" + NamedLimit + @"|(?-i:MAX_[A-Z_0-9]+|[A-Z][A-Z_0-9]*_(?:MAX|LIMIT|BUDGET|CEILING|CAP)))";
+    // In ambiguous positions an environment name such as GIT_DIR can describe the launch context.
+    private const string LimitCount = @"(?:" + Number + "|" + NamedLimit + @"|(?-i:MAX_[A-Z_0-9]+|[A-Z][A-Z_0-9]*_(?:MAX|LIMIT|BUDGET|CEILING|CAP)))";
     private static string BoundWithCount(string separator) =>
-        "(?:" + Bound + separator + Count + @"|\bunder\b" + separator + UnderCount + ")";
+        "(?:" + Bound + separator + Count + @"|\b(?:under|below)\b" + separator + LimitCount + ")";
     // A runner name or CLI acronym only denotes an amount behind an explicit comparison.
     private const string Amount = @"(?:" + Count + @"|(?-i:[A-Z][A-Z_0-9]*|[A-Z][a-z]+[A-Z]\w*))";
     private static readonly Regex CountBefore = Pattern(
-        @"(?:\b" + Count + @"\s+(?:total |process |source |code |cold |warm |fixture |test |additional |cached |new ){0,3}|" +
+        @"(?:\b" + LimitCount + @"\s+(?:total |process |source |code |cold |warm |fixture |test |additional |cached |new ){0,3}|" +
         @"(?:" + Comparison + @"\s*(?:of\s+)?" + Amount + "|" + BoundWithCount(@"\s*(?:of\s+)?") + @")\s+(?:\w+ ){0,3})$");
     private const string ModifierGap = @"(?<gap>(?:[\p{L}_]\w* ){0,3})";
     private static readonly Regex GapBoundary = Pattern(@"\b(?:per|for each|at least|more than|minimum|over|above|under|below|than|after|when)\b|\b" + Count + @"\b");
-    private const string Link = @"(?:is|are|(?:(?:must|should|shall) )?(?:be|stays?|remains?)|(?:(?:do|does|must|should) not )?exceeds?|of|to|within|count of|total of)\s+";
+    private const string PredicateLink = @"(?:is|are|(?:(?:must|should|shall) )?(?:be|stays?|remains?)|(?:(?:do|does|must|should) not )?exceeds?|count of|total of)\s+";
+    private const string Preposition = @"(?:of|to|within)\s+";
+    private const string Link = "(?:" + PredicateLink + "|" + Preposition + ")";
     private static readonly Regex CountAfter = Pattern(
-        @"^\s*(?:for the )?(?:(?:" + ModifierGap + Link + @")?(?:" + Count + @"\b|(?:(?:at most|exactly|up to)\s+)?(?:once|twice)\b)|" +
+        @"^\s*(?:for the )?(?:" + ModifierGap + Preposition + LimitCount + @"\b|" +
+        "(?:" + ModifierGap + PredicateLink + ")?" + Count + @"\b|" +
+        "(?:" + ModifierGap + Link + @")?(?:(?:at most|exactly|up to)\s+)?(?:once|twice)\b|" +
         ModifierGap + "(?:" + Link + ")?(?:" + Comparison + @"(?:\s+(?:of|is|to))?\s*" + Amount + "|" +
         BoundWithCount(@"(?:\s+(?:of|is|to))?\s*") + @")\b)");
     private static readonly Regex QualifiedOnce = Pattern(@"\b(?:at most|no more than|exactly|up to|only)\s+once$");
