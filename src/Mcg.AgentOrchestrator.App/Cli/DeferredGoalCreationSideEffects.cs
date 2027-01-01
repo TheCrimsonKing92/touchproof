@@ -56,7 +56,8 @@ internal sealed record GoalCreationDeliveryReceipt(
     GoalCreationDeliveryDisposition Disposition,
     IReadOnlyList<GoalCreationCollaborationEffect> CollaborationEffects,
     IReadOnlyList<GoalCreationLifecycleEffect> LifecycleEffects,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EpicId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EpicId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceBacklogItemId = null);
 
 internal sealed record GoalCreationDeliveryResult(
     string GoalId,
@@ -147,14 +148,15 @@ internal static class GoalCreationSideEffectDelivery
         GoalId goalId,
         IReadOnlyList<GoalCreationCollaborationEffect> collaborationEffects,
         IReadOnlyList<GoalCreationLifecycleEffect> lifecycleEffects,
-        string? epicId = null)
+        string? epicId = null,
+        string? sourceBacklogItemId = null)
     {
         var receipt = new GoalCreationDeliveryReceipt(
             Version: 1,
             goalId.Value,
             GoalCreationDeliveryDisposition.Pending,
             collaborationEffects,
-            lifecycleEffects, epicId);
+            lifecycleEffects, epicId, sourceBacklogItemId);
         return new OrchestratorStateOutboxMessage(
             MessageId(goalId.Value),
             OutboxKind,
@@ -259,6 +261,10 @@ internal static class GoalCreationSideEffectDelivery
         AgentOrchestratorKernel kernel,
         CancellationToken cancellationToken)
     {
+        if (receipt.SourceBacklogItemId is { } itemId)
+            await BacklogPinConsumption.ConsumeForNewLinkAsync(workspace, receipt.GoalId, itemId, cancellationToken)
+                .ConfigureAwait(false);
+
         var collaborationStore = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         foreach (var effect in receipt.CollaborationEffects)
         {
