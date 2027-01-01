@@ -181,28 +181,27 @@ private static bool? TryExecutePortfolioCommand(string command, IReadOnlyList<st
         case "epic-outcome-proposals":
             return EpicOutcomeMigrationProposals.Execute(parts, context.Workspace);
 
-        case "epic-plan":
-        case "epic-plan-add":
-        case "epic-plan-move":
-        case "epic-plan-remove":
-        case "epic-plan-done":
-        case "epic-decide":
-        case "epic-bar":
+        case "epic-plan" or "epic-plan-add" or "epic-plan-move" or "epic-plan-remove" or
+             "epic-plan-done" or "epic-decide" or "epic-bar":
             return EpicPlanCommands.Execute(command, parts, context);
 
         case "epic-rename":
         case "epic-describe":
         {
             var rename = command == "epic-rename";
-            CliArgumentParser.RequirePartCount(parts, 3, rename ? "epic-rename <epic> <new-title>" : "epic-describe <epic> <text> | epic-describe <epic> --text-file <path>");
-            var text = ResolveTextArgumentOrDefault(parts, 2, null, rename ? [] : ["--text-file"])
+            CliArgumentParser.RequirePartCount(parts, 3, rename ? "epic-rename <epic> <new-title>" : CliCommandHelp.EpicDescribeSyntax);
+            var program = CliCommandHelp.ParseEpicProgram(parts, rename);
+            var text = program.HasValue ? null : ResolveTextArgumentOrDefault(parts, 2, null, rename ? [] : ["--text-file"])
                 ?? throw new ArgumentException(rename ? CliCommandHelp.EpicRenameUsage : CliCommandHelp.EpicDescribeUsage);
             var store = new PortfolioStore(context.Workspace.PortfolioStorePath);
             var epic = store.ResolveEpicAsync(parts[1]).GetAwaiter().GetResult()
                 ?? throw new InvalidOperationException($"Epic '{parts[1]}' was not found.");
-            var updated = store.UpdateEpicAsync(epic.Id, title: rename ? text : null, description: rename ? null : text)
+            var updated = store.UpdateEpicAsync(epic.Id, title: rename ? text : null, description: rename ? null : text, program: program)
                 .GetAwaiter().GetResult();
-            Console.WriteLine(rename ? $"Renamed epic: [{updated.Id}] {updated.Title}" : $"Updated epic description: [{updated.Id}] {updated.Title}");
+            if (program.HasValue)
+                Console.WriteLine($"Updated epic program: [{updated.Id}] {updated.Title} program={(updated.Program ? "on" : "off")}");
+            else
+                Console.WriteLine(rename ? $"Renamed epic: [{updated.Id}] {updated.Title}" : $"Updated epic description: [{updated.Id}] {updated.Title}");
             return false;
         }
 

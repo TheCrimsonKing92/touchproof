@@ -204,9 +204,9 @@ public sealed class StoreSchemaRegistryTests
     [InlineData(null, StoreSchemaState.Missing)]
     [InlineData(0, StoreSchemaState.Older)]
     [InlineData(1, StoreSchemaState.Older)]
-    [InlineData(2, StoreSchemaState.Older)]
-    [InlineData(3, StoreSchemaState.Current)]
-    [InlineData(4, StoreSchemaState.Newer)]
+    [InlineData(3, StoreSchemaState.Older)]
+    [InlineData(4, StoreSchemaState.Current)]
+    [InlineData(5, StoreSchemaState.Newer)]
     public void Verify_RecordedVersion_ClassifiesWithoutChangingRecord(int? version, StoreSchemaState expected)
     {
         using var conn = OpenMemory();
@@ -231,9 +231,9 @@ public sealed class StoreSchemaRegistryTests
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
+    [InlineData(5)]
     public void UpgradeToCurrent_ExistingRecord_UpgradesOnlyOlderAndPreservesOtherStores(int version)
     {
         using var conn = OpenMemory();

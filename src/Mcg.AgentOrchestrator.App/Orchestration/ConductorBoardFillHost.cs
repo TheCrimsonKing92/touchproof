@@ -29,6 +29,7 @@ internal sealed partial class ConductorBoardFillHost
     private readonly Action<string, string>? _appendBacklogNote;
     private readonly Func<string, string, IReadOnlyList<string>?>? _changedFiles;
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly Func<BoardFillProgramCoverage.Snapshot>? _programCoverage;
     private BoardFillDraftRound? _running;
     private Task<BoardFillRoundResult>? _round;
     private AgentOrchestratorKernel? _kernel;
@@ -60,9 +61,11 @@ internal sealed partial class ConductorBoardFillHost
         Func<string, string, IReadOnlyList<string>?>? changedFiles = null,
         ICollaborationItemStore? epicAttention = null,
         Func<IReadOnlyList<BoardFillDraftRound>, DateTimeOffset, IReadOnlyList<string>, IReadOnlyList<BacklogItem>>? schedulingBacklog = null,
-        Func<string, IReadOnlyList<Goal>, IReadOnlyList<BoardFillLandedTestEvidence>?>? landedTestEvidence = null)
+        Func<string, IReadOnlyList<Goal>, IReadOnlyList<BoardFillLandedTestEvidence>?>? landedTestEvidence = null,
+        Func<BoardFillProgramCoverage.Snapshot>? programCoverage = null)
     {
         _store = store;
+        _programCoverage = programCoverage;
         _landedTestEvidence = landedTestEvidence;
         Rounds = new(store);
         _draft = draft;
@@ -177,10 +180,12 @@ internal sealed partial class ConductorBoardFillHost
             return policy.BoardFillMode == ConductorBoardFillMode.Shadow
                 ? BoardBelowTargetMonitor.ModeNotFile : BoardBelowTargetMonitor.AuthorRefusalStreak;
         }
-        var item = BoardFillReadyItemSelector.SelectReady(candidates, preferredOrder,
+        var ordered = BoardFillReadyItemSelector.OrderReady(candidates, preferredOrder,
             epicMembers, missing => _epicMembership.Ask(missing, now),
             nearDuplicate: BoardFillNearDuplicate.Lookup(items, goals, rounds, now),
-            nearDuplicateSkipped: AnnotateNearDuplicate);
+            nearDuplicateSkipped: AnnotateNearDuplicate).ToArray();
+        var choice = BoardFillProgramCoverage.Select(ordered, goals, ordered.Length == 0 ? null : _programCoverage?.Invoke());
+        var item = choice.Item;
         if (item is null)
         {
             if (stopped.Count > 0)
@@ -188,7 +193,7 @@ internal sealed partial class ConductorBoardFillHost
             return policy.BoardFillMode == ConductorBoardFillMode.Shadow ? BoardBelowTargetMonitor.ModeNotFile
                 : BoardBelowTargetMonitor.NoReadyItem;
         }
-        _running = _store.Begin(item, now);
+        _running = _store.Begin(item, now, choice.EpicId, choice.Why);
         // Only immutable identity crosses the thread boundary; the model never reads the live kernel.
         _round = Task.Run(() => RunRoundAsync(item.Id));
         return null;
@@ -327,9 +332,10 @@ internal sealed partial class ConductorBoardFillHost
     {
         foreach (var round in ReadRounds().Where(round => round.Assessment is not null && !round.Reported))
         {
+            var epic = round.SelectedForEpicId is { } id ? id[..Math.Min(8, id.Length)] : "none";
             var detail = $"BOARD_FILL_DRAFT backlog={round.BacklogItemId[..Math.Min(8, round.BacklogItemId.Length)]} " +
                 $"outcome={round.Outcome} checks={round.Checks.Count(check => check.Passed)}/{round.Checks.Count} " +
-                $"draft={round.DraftPath ?? "none"}";
+                $"draft={round.DraftPath ?? "none"} epic={epic} why={round.SelectionReason}";
             var assessment = round.Assessment!;
             detail += $" verified={assessment.Verification.VerifiedCount}/{assessment.Verification.BulletCount}" +
                 $" fileable={assessment.Fileable.ToString().ToLowerInvariant()} depends=" +

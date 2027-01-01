@@ -33,7 +33,7 @@ public sealed class ConductorBoardFillHostAssessmentTests
         Assert.Equal(new[] { first.Id.Value, second.Id.Value }.Order(), round.Assessment.Scope.Depends.Select(dependency => dependency.GoalId));
         Assert.All(round.Assessment.Scope.Depends, dependency => Assert.Equal("ExactFile src/Feature/File.cs<->src/Feature/File.cs", dependency.Reason));
         using var entry = BoardFillTestHarness.Event(Assert.Single(BoardFillTestHarness.LifecycleEvents(h.EventPath)));
-        var prefix = $"BOARD_FILL_DRAFT backlog={h.Item.Id[..8]} outcome=draft checks=4/4 draft={h.DraftPath}";
+        var prefix = $"BOARD_FILL_DRAFT backlog={h.Item.Id[..8]} outcome=draft checks=4/4 draft={h.DraftPath} epic=none why=priority";
         var depends = string.Join(',', new[] { first.Id.Value, second.Id.Value }.Order().Select(id => id[..8]));
         var reasons = verified ? "none" : "premise-bullet-1:contradicted";
         Assert.Equal(prefix + $" verified={(verified ? 1 : 0)}/1 fileable={verified.ToString().ToLowerInvariant()} depends={depends} reasons={reasons}",
