@@ -160,8 +160,13 @@ public sealed class ConductorDriverTestsPreTesterEvidenceRefresh
         scenario.CompleteTester();
         var launches = 0;
         ConductorParallelAcceptanceAttemptCoordinator Coordinator() => new(scenario.AttemptsRoot,
-            TrunkBranchName.Default, isProcessAlive: pid => pid == 7105,
-            launchOwnedProcess: _ => { launches++; return new(7105); }, acquireStableSlotLease: (_, _) => null);
+            TrunkBranchName.Default, isProcessAlive: pid => pid == scenario.LiveProcessId,
+            launchOwnedProcess: _ =>
+            {
+                launches++;
+                scenario.LiveProcessId = 7105;
+                return new(7105);
+            }, acquireStableSlotLease: (_, _) => null);
         var coordinator = Coordinator();
         Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance(coordinator).Outcome);
         var attempt = Assert.Single(coordinator.GetUnreconciledAttempts([scenario.Goal.Id.Value]));
@@ -180,10 +185,102 @@ public sealed class ConductorDriverTestsPreTesterEvidenceRefresh
             ConductorParallelAcceptanceCandidate.Create(scenario.Goal, 0, [], CandidateSha, null),
             ConductorAutonomyPolicy.Permissive,
             (current, _, _, _, _) => ConductorParallelAcceptanceRunResult.Focused(current, scenario.RunGreen(request)));
+        scenario.LiveProcessId = null;
 
         Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance(coordinator).Outcome);
         Assert.Equal(1, launches);
         AssertFreshGreen(scenario, old);
+    }
+
+    // The timeout guards against hangs. The live attempt stays pending until explicitly completed.
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void RefreshPendingOnRunningAttemptHoldsWithFreshStartedEntry()
+    {
+        using var scenario = new Scenario(buildPhaseOnly: true);
+        var coordinator = scenario.StartForeignAttempt();
+        var foreign = Assert.Single(coordinator.GetUnreconciledAttempts([scenario.Goal.Id.Value]));
+
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance(coordinator).Outcome);
+
+        Assert.Contains(foreign.AttemptId, held.Reason, StringComparison.Ordinal);
+        AssertPendingRefresh(scenario, held);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void RefreshStillIncompleteOnSecondTickHoldsWithoutSkipOrSecondMarker()
+    {
+        using var scenario = new Scenario(buildPhaseOnly: true);
+        var coordinator = scenario.StartForeignAttempt();
+        Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance(coordinator).Outcome);
+
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance(coordinator).Outcome);
+
+        AssertPendingRefresh(scenario, held);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void RefreshMarkerWithoutFreshEntryHoldsNamingFreshReceipt()
+    {
+        using var scenario = new Scenario(buildPhaseOnly: true);
+        var coordinator = scenario.StartForeignAttempt();
+        var old = scenario.Latest();
+        scenario.Kernel.RecordFindingEvidenceRequest(scenario.Goal.Id, scenario.Tester.Id,
+            PreTesterEvidenceRefreshRule.FormatMarker(new(CandidateSha, old.ReceiptId, "fresh-after-restart")));
+        Assert.Equal(old.ReceiptId, scenario.Latest().ReceiptId);
+
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance(coordinator).Outcome);
+
+        AssertPendingRefresh(scenario, held);
+    }
+
+    private static void AssertPendingRefresh(Scenario scenario, ConductorAdvanceOutcome.Held held)
+    {
+        var marker = Assert.Single(scenario.RefreshMarkers());
+        Assert.Equal(1, PreTesterEvidenceRefreshRule.CountForCandidate(scenario.Goal, scenario.Tester.Id, CandidateSha));
+        Assert.Contains(CandidateSha, held.Reason, StringComparison.Ordinal);
+        Assert.Contains(marker.FreshReceiptId, held.Reason, StringComparison.Ordinal);
+        var latest = scenario.Latest();
+        Assert.Equal(marker.FreshReceiptId, latest.ReceiptId);
+        Assert.Equal("started", latest.Outcome);
+        Assert.Equal(0, scenario.Dispatches);
+        Assert.DoesNotContain(scenario.Goal.Timeline, evt =>
+            evt.Message.Contains("prior-outcome-not-started", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void RefreshFreshCaptureGreenAfterHoldDispatchesTesterWithFreshReceipt()
+    {
+        using var scenario = new Scenario(buildPhaseOnly: true);
+        var coordinator = scenario.StartForeignAttempt();
+        Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance(coordinator).Outcome);
+        Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance(coordinator).Outcome);
+        Assert.Equal(0, scenario.Dispatches);
+        var candidate = ConductorParallelAcceptanceCandidate.Create(scenario.Goal, 0, [], CandidateSha, null);
+        var foreign = Assert.Single(coordinator.GetUnreconciledAttempts([scenario.Goal.Id.Value]));
+        coordinator.RunAttemptForTests(foreign, candidate, ConductorAutonomyPolicy.Permissive,
+            (current, _, _, _, _) => ConductorParallelAcceptanceRunResult.Focused(current, scenario.RunGreen("Core.Tests:DeclaredCoreTests")));
+        scenario.LiveProcessId = null;
+        coordinator.MarkReconciled(foreign);
+
+        Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance(coordinator).Outcome);
+        var fresh = Assert.Single(coordinator.GetUnreconciledAttempts([scenario.Goal.Id.Value]));
+        var marker = Assert.Single(scenario.RefreshMarkers());
+        Assert.Equal(marker.FreshReceiptId, fresh.FocusedEvidenceReceiptId);
+        var request = string.Join("; ", scenario.Latest().Selections);
+        coordinator.RunAttemptForTests(fresh, candidate, ConductorAutonomyPolicy.Permissive,
+            (current, _, _, _, _) => ConductorParallelAcceptanceRunResult.Focused(current, scenario.RunGreen(request)));
+        scenario.LiveProcessId = null;
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance(coordinator).Outcome);
+        Assert.Equal(1, scenario.Dispatches);
+        Assert.Contains(Assert.Single(scenario.DeliveredIndex), line =>
+            line.Contains("verdict=green", StringComparison.Ordinal) &&
+            line.Contains("receipt=" + marker.FreshReceiptId, StringComparison.Ordinal));
+        Assert.Empty(scenario.Escalations);
     }
 
     [Fact]
@@ -346,6 +443,28 @@ public sealed class ConductorDriverTestsPreTesterEvidenceRefresh
         }
 
         public string AttemptsRoot => Path.Combine(_root, "attempts");
+        public int? LiveProcessId { get; set; }
+
+        public ConductorParallelAcceptanceAttemptCoordinator StartForeignAttempt()
+        {
+            Assert.IsType<ConductorAdvanceOutcome.Held>(Advance().Outcome);
+            Assert.Equal("unusable", Latest().Outcome);
+            var nextProcessId = 7105;
+            var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(AttemptsRoot,
+                TrunkBranchName.Default, isProcessAlive: pid => pid == LiveProcessId,
+                launchOwnedProcess: _ =>
+                {
+                    LiveProcessId = nextProcessId++;
+                    return new(LiveProcessId.Value);
+                }, acquireStableSlotLease: (_, _) => null);
+            var foreign = coordinator.EvaluateFocusedEvidence(
+                ConductorParallelAcceptanceCandidate.Create(Goal, 0, [], CandidateSha, null),
+                ConductorAutonomyPolicy.Permissive, "Core.Tests:DeclaredCoreTests",
+                (_, _, _, _) => throw new InvalidOperationException("Expected a background attempt."),
+                new("foreign", "foreign-batch", []));
+            Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, foreign.Kind);
+            return coordinator;
+        }
 
         private ConductorParallelAcceptanceAttemptCoordinator Coordinator() => new(AttemptsRoot,
             TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null);

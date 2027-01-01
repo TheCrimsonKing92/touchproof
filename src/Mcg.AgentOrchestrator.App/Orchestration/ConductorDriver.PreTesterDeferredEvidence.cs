@@ -34,15 +34,8 @@ internal sealed partial class ConductorDriver
         CreateFindingEvidenceBatchId, CreateFindingEvidenceReceiptId);
 
     private bool TryRunPreTesterDeferredEvidence(
-        Goal goal,
-        TaskSpec developer,
-        TaskSpec tester,
-        string worktreePath,
-        string? candidateSha,
-        string goalPrefix,
-        ConductorAutonomyPolicy policy,
-        GoalLifecycleState fromState,
-        out ConductorAdvanceResult result)
+        Goal goal, TaskSpec developer, TaskSpec tester, string worktreePath, string? candidateSha,
+        string goalPrefix, ConductorAutonomyPolicy policy, GoalLifecycleState fromState, out ConductorAdvanceResult result)
     {
         result = default!;
         var recorder = PreTesterRecorder ?? PreTesterEvidenceRecorder.FromLegacy(_recordFindingEvidenceRequest, _recordFindingEvidenceRun);
@@ -60,9 +53,11 @@ internal sealed partial class ConductorDriver
         var priorEvidence = prior is { Outcome: "unusable" } ? _focusedEvidenceAttemptCoordinator.ReadFocusedReceiptEvidence(goal.Id, prior.ReceiptId, candidateSha!) : null;
         var apparatusUnusable = PreTesterApparatusReceiptClassifier.IsApparatusUnusable(priorEvidence);
         var refreshCount = PreTesterEvidenceRefreshRule.CountForCandidate(goal, tester.Id, candidateSha!);
+        var refresh = PreTesterEvidenceRefreshRule.LatestForCandidate(goal, tester.Id, candidateSha!);
+        var resume = prior is null || prior.ReceiptId == refresh?.SupersededReceiptId ? refresh : null;
         var superseded = PreTesterEvidenceRefreshRule.Decide(prior, apparatusUnusable, tester.PendingRetryCause, refreshCount) == PreTesterEvidenceRefreshDecision.Refresh ||
             PreTesterEvidenceRefreshRule.DecideBuildPhaseRefresh(prior, apparatusUnusable, PreTesterApparatusReceiptClassifier.IsBuildPhaseOnly(priorEvidence), refreshCount) == PreTesterEvidenceRefreshDecision.Refresh ? prior!.ReceiptId : null;
-        if (superseded is not null) prior = null;
+        if (superseded is not null || resume is not null) prior = null;
         if (prior is not null && prior.Outcome != "started")
         {
             if (prior.Outcome == "actionable-red")
@@ -79,11 +74,18 @@ internal sealed partial class ConductorDriver
                 PreTesterDeferredEvidenceExit.PriorOutcomeNotStarted, prior.Outcome, DeveloperDeferredTestClassNames.Parse(testsField)));
             return false;
         }
+        ConductorAdvanceOutcome.Held Pending(PreTesterAttemptObservation pending, string id)
+        {
+            var held = FocusedEvidencePendingHeld(fromState, pending.Decision, pending.Kind);
+            return refresh?.FreshReceiptId == id
+                ? held with { Reason = $"PRE_TESTER_REFRESH_PENDING: candidate_sha={candidateSha}; receipt_id={id}; {held.Reason}" }
+                : held;
+        }
         var observation = PreTesterAttemptObservation.ReadRunning(
             goal, prior, candidateSha!, policy, _focusedEvidenceAttemptCoordinator, TryReconcileFocusedEvidenceAttempt);
         if (observation is { Completed: false, Kind: ConductorParallelAcceptanceAttemptDecisionKind.Running })
         {
-            result = MakeResult(goal.Id.Value, goalPrefix, policy, FocusedEvidencePendingHeld(fromState, observation.Decision, observation.Kind));
+            result = MakeResult(goal.Id.Value, goalPrefix, policy, Pending(observation, prior!.ReceiptId));
             return true;
         }
         var settings = _getFindingEvidenceEngineSettings(goal);
@@ -92,10 +94,9 @@ internal sealed partial class ConductorDriver
         var integrationTip = GitRefFileResolver.TryResolve(worktreePath, $"refs/heads/{_integrationBranch}", out var tip)
             ? tip : null;
         var baseCommit = developer.LastDispatch!.BaseCommit!.Trim();
-        var refresh = PreTesterEvidenceRefreshRule.LatestForCandidate(goal, tester.Id, candidateSha!);
         var key = new PreTesterSelectionMemo.Key(goal.Id, tester.Id, candidateSha!, integrationTip,
             PreTesterSelectionMemo.Fingerprint(goal, tester, rawTestsField, baseCommit, worktreePath,
-                executionBasis, prior, superseded, refresh?.FreshReceiptId));
+                executionBasis, prior, superseded ?? resume?.SupersededReceiptId, refresh?.FreshReceiptId));
         var selection = PreTesterSelections.TryGet(key);
         if (selection is null)
         {
@@ -162,11 +163,13 @@ internal sealed partial class ConductorDriver
             if (abandoned) prior = null;
             needsReplacementStartedEntry |= abandoned;
             selection = PreTesterSelectionMemo.Entry.CreateWithinBound(key, guards, augmented, selected, normalizedDiff,
-                normalizedDeclaration, prior, superseded, refresh?.FreshReceiptId, goal, worktreePath, settings, PreTesterSerialCostInputs);
+                normalizedDeclaration, prior, superseded ?? resume?.SupersededReceiptId, refresh?.FreshReceiptId,
+                goal, worktreePath, settings, PreTesterSerialCostInputs);
             if (!abandoned && integrationTip is not null)
                 PreTesterSelections.Store(selection);
         }
 
+        if (resume is not null) selection = selection with { ReceiptId = resume.FreshReceiptId };
         var receiptId = selection.ReceiptId;
         if (superseded is not null)
         {
@@ -194,10 +197,10 @@ internal sealed partial class ConductorDriver
         var (completed, evidence, attempt, decision, kind) = observation;
         if (observation.IsPending)
         {
-            if (prior is null && !needsReplacementStartedEntry && kind == ConductorParallelAcceptanceAttemptDecisionKind.Started)
+            if (prior is null && !needsReplacementStartedEntry &&
+                (kind == ConductorParallelAcceptanceAttemptDecisionKind.Started || refresh?.FreshReceiptId == receiptId))
                 RecordStarted();
-            result = MakeResult(goal.Id.Value, goalPrefix, policy,
-                FocusedEvidencePendingHeld(fromState, decision, kind));
+            result = MakeResult(goal.Id.Value, goalPrefix, policy, Pending(observation, receiptId));
             return true;
         }
         var liveContext = _getPreReviewEvidenceContext(goal);
@@ -259,10 +262,7 @@ internal sealed partial class ConductorDriver
     }
 
     private bool TryEscalatePreTesterRedLoop(
-        Goal goal,
-        string goalPrefix,
-        ConductorAutonomyPolicy policy,
-        GoalLifecycleState fromState,
+        Goal goal, string goalPrefix, ConductorAutonomyPolicy policy, GoalLifecycleState fromState,
         out ConductorAdvanceResult result)
     {
         result = default!;
@@ -275,5 +275,4 @@ internal sealed partial class ConductorDriver
             : Escalate(goal, goalPrefix, policy, fromState, decision.Detail!);
         return true;
     }
-
 }
