@@ -13,6 +13,117 @@ internal sealed class SoloRepairPassedPairReservation(
     private readonly Dictionary<GoalId, GateReadyCandidateRevisionPair> _expiredPairs = new();
     private GateReadyCandidateRevisionPair? _pair;
     private bool _resumeOrdinaryAdmission;
+    private readonly Queue<(GoalId Goal, GateReadyCandidateRevisionPair Pair)> _expiredSeats = new();
+    internal SeatAttempt? CurrentSeat { get; private set; }
+
+    internal SeatAttempt? BeginGroupedPass(bool enabled, int tick, List<string> progress)
+    {
+        return CurrentSeat = enabled && _expiredSeats.TryPeek(out var seat)
+            ? new SeatAttempt(this, seat.Goal, seat.Pair, tick, progress) : null;
+    }
+
+    internal sealed class SeatAttempt(SoloRepairPassedPairReservation owner, GoalId reserved,
+        GateReadyCandidateRevisionPair pair, int tick, List<string> progress)
+    {
+        private string? _filter;
+
+        internal void Check(IEnumerable<Goal> goals, string filter)
+        {
+            if (_filter is null && !goals.Any(goal => goal.Id == reserved))
+                _filter = filter;
+        }
+
+        internal void CheckCandidates(IEnumerable<ConductorSpeculativeAcceptanceCandidate> candidates, string filter)
+        {
+            if (_filter is null && !candidates.Any(candidate => candidate.GoalId == reserved))
+                _filter = filter;
+        }
+
+        internal void Prepare(ref ConductorSpeculativeAcceptanceCandidate[] candidates, string? closure)
+        {
+            if (owner.GoalId is not null)
+            {
+                owner.CurrentSeat = null;
+                return;
+            }
+            // Bypass seniority clears the entire candidate list before readiness can be checked.
+            if (closure == "bypass-seniority")
+                _filter ??= closure;
+            var candidate = candidates.FirstOrDefault(item => item.GoalId == reserved);
+            if (candidate?.ProjectionResult is not GateReadyCandidateProjectionResult.Ready ready)
+                _filter ??= "candidate-not-ready";
+            else if (pair != new GateReadyCandidateRevisionPair(ready.Projection.BranchRevision, ready.Projection.MainRevision))
+                _filter ??= "pair-changed";
+            if (_filter is not null)
+            {
+                Resolve(_filter);
+                return;
+            }
+            // Capacity can reopen before selection. Only prioritize the bounded selector, keeping goal order intact.
+            _filter = closure;
+            candidates = candidates.OrderByDescending(item => item.GoalId == reserved).ToArray();
+        }
+
+        internal void ResolveClosed(bool open, bool suppressed) =>
+            Resolve(suppressed ? "admission-suppressed" : open ? "acceptance-capacity" : _filter ?? "admission-suppressed");
+
+        internal void Resolve(string? filter)
+        {
+            if (owner.CurrentSeat != this) return;
+            if (filter is not null)
+                RecordProgress(tick, progress, $"result=not-seated reserved={reserved.Value[..8]} filter={filter}");
+            owner._expiredSeats.Dequeue();
+            owner.CurrentSeat = null;
+        }
+
+        internal void CheckSelection(ConductorMergeTrainSelection? selection,
+            IReadOnlyList<ConductorSpeculativeAcceptanceCandidate> candidates, IReadOnlySet<string> suppressed,
+            IReadOnlySet<string> ineligible, IReadOnlySet<string> implicated)
+        {
+            if (selection?.Members.Any(member => member.GoalId == reserved) == true) return;
+            // Skip receipts are deduplicated across ticks. Replay the pure selector on the same inputs.
+            string? skip = null;
+            ConductorMergeTrainSelector.Select(candidates, suppressed, ineligible, implicated,
+                (goal, reason) => { if (goal == reserved) skip = reason.ToString(); });
+            Resolve(skip ?? "no-train-selection");
+        }
+
+        internal void CheckGuard(Goal[] eligible, ConductorSpeculativeAcceptanceCandidate[] candidates)
+        {
+            if (!eligible.Any(goal => goal.Id == reserved) || !candidates.Any(c => c.GoalId == reserved))
+                Resolve("passed-receipt-member-guard");
+            else if (eligible.Length < ConductorMergeTrainSelector.MinimumMembers)
+                Resolve("minimum-members");
+        }
+    }
+
+    internal static string? GroupedClosure(GoalId? held, bool bypass, Func<bool> suppressed,
+        Goal? retry, bool capacity, bool enabled, Goal[] goals, Func<Goal, bool> circuitHold) =>
+        held is not null ? "passed-pair-reservation" :
+        bypass ? "bypass-seniority" :
+        suppressed() ? "admission-suppressed" :
+        retry is not null ? "transient-retry-priority" :
+        !capacity ? "acceptance-capacity" :
+        !enabled ? "merge-trains-disabled" :
+        goals.Length < ConductorMergeTrainSelector.MinimumMembers ? "minimum-members" :
+        goals.Any(circuitHold) ? "acceptance-engine-circuit" : null;
+
+    internal ConductorMergeTrainSelection? SelectTrain(MergeTrainOldestWaiterPassBound bound,
+        ConductorDriver driver, Goal[] eligible, ConductorSpeculativeAcceptanceCandidate[] candidates,
+        IReadOnlySet<string> liveIds, Func<IReadOnlySet<string>> readIneligible, int tick, Action<string> progress)
+    {
+        CurrentSeat?.CheckGuard(eligible, candidates);
+        if (eligible.Length < ConductorMergeTrainSelector.MinimumMembers) return null;
+        var suppressed = driver.ReadSuppressedGroupedPairs();
+        var ineligible = readIneligible();
+        var implicated = driver.ReadTrainImplicatedMemberKeys();
+        var selection = bound.Select(candidates, suppressed, ineligible, implicated, tick, progress);
+        CurrentSeat?.CheckSelection(selection, candidates, suppressed, ineligible, implicated);
+        if (selection is null || GoalSchedulingOrder.GroupKeepsHead(selection.Members.Select(member => member.GoalId.Value), eligible, liveIds))
+            return selection;
+        CurrentSeat?.Resolve("group-keeps-head");
+        return null;
+    }
 
     internal GoalId? GoalId { get; private set; }
     internal int Age { get; private set; }
@@ -100,6 +211,7 @@ internal sealed class SoloRepairPassedPairReservation(
     {
         if (GoalId is not { } goal || Age < TickBound) return;
         _expiredPairs[goal] = _pair!;
+        _expiredSeats.Enqueue((goal, _pair!));
         _resumeOrdinaryAdmission = true;
         Release("expired", record);
     }
