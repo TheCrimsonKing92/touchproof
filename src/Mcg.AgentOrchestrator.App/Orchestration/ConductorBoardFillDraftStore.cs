@@ -12,7 +12,7 @@ internal sealed record BoardFillDraftRound(string Id, string BacklogItemId, Date
     string? FailureKind = null, string? HoldReason = null, IReadOnlyList<string>? HeldPaths = null,
     bool HoldStartReported = false, DateTimeOffset? HoldReleasedAt = null, bool HoldReleaseReported = false,
     bool? RevisionAttempted = null, IReadOnlyList<string>? FirstPassFailingReasons = null,
-    string? DraftRejection = null)
+    string? DraftRejection = null, string? SelectedForEpicId = null, string SelectionReason = "priority")
 {
     internal DateTimeOffset ChangeStamp => ItemNewestNoteAt is { } note && note > ItemUpdatedAt ? note : ItemUpdatedAt;
 }
@@ -58,11 +58,12 @@ internal sealed partial class ConductorBoardFillDraftStore(string path)
         JsonSerializer.Deserialize<BoardFillDraftRound>(payload)
         ?? throw new InvalidDataException("Invalid board-fill round.");
 
-    internal BoardFillDraftRound Begin(BacklogItem item, DateTimeOffset now)
+    internal BoardFillDraftRound Begin(BacklogItem item, DateTimeOffset now,
+        string? epicId = null, string why = "priority")
     {
         var round = new BoardFillDraftRound(Guid.NewGuid().ToString("N"), item.Id, item.UpdatedAt,
             item.Notes.Count == 0 ? null : item.Notes.Max(note => note.CreatedAt),
-            null, null, null, null, [], now, null);
+            null, null, null, null, [], now, null, SelectedForEpicId: epicId, SelectionReason: why);
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = "INSERT INTO board_fill_rounds(round_id, payload) VALUES($id, $payload)";

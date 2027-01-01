@@ -99,7 +99,8 @@ internal static class CliCommandHelp
     public const string ExperimentTrainBacktestUsage = "Usage: experiment-train-backtest --since <timestamp with offset> [--training-count <n>]";
     public const string ExperimentApplyFlagUsage = "Usage: experiment-apply-flag <experiment> [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     public const string EpicRenameUsage = "Usage: epic-rename <epic> <new-title>";
-    public const string EpicDescribeUsage = "Usage: epic-describe <epic> <text> | epic-describe <epic> --text-file <path>";
+    internal const string EpicDescribeSyntax = "epic-describe <epic> <text> | epic-describe <epic> --text-file <path> | epic-describe <epic> --program <on|off>";
+    public const string EpicDescribeUsage = "Usage: " + EpicDescribeSyntax;
     public const string EpicPlanUsage = "Usage: epic-plan <epic>";
     public const string EpicPlanAddUsage = "Usage: epic-plan-add <epic> --backlog <id> [--at <n>] | epic-plan-add <epic> --step-file <path> [--at <n>]";
     public const string EpicPlanMoveUsage = "Usage: epic-plan-move <epic> <n> <m>";
@@ -548,7 +549,7 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry EpicDescribe = new(
         EpicDescribeUsage,
-        "Replace an epic's description; blank text clears it.");
+        "Replace an epic's description; blank text clears it. Use --program on or off to set program membership without changing the description.");
 
     private static readonly CommandHelpEntry EpicPlan = new(EpicPlanUsage +
         " [--json]",
@@ -1000,6 +1001,20 @@ internal static class CliCommandHelp
         TryResolveEntry(args, out var entry)
             ? entry.Usage
             : throw new InvalidOperationException($"No usage entry for '{args[0]}'.");
+
+    internal static bool? ParseEpicProgram(IReadOnlyList<string> parts, bool rename)
+    {
+        if (rename || !parts[2].Equals("--program", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (parts.Count != 4)
+            throw new ArgumentException(EpicDescribeUsage);
+        return parts[3].ToLowerInvariant() switch
+        {
+            "on" => true,
+            "off" => false,
+            _ => throw new ArgumentException(EpicDescribeUsage)
+        };
+    }
 
     internal static int? ParseEpicAssignPlanAt(IReadOnlyList<string> args)
     {
