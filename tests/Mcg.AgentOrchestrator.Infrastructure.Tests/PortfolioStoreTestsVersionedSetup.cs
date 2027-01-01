@@ -33,8 +33,9 @@ public sealed class PortfolioStoreTestsVersionedSetup : IDisposable
         Assert.Equal(oldSchema.Where(row => row.Name != "epics").ToArray(),
             newSchema.Where(row => oldSchema.Any(old => old.Name == row.Name) && row.Name != "epics").ToArray());
         foreach (var table in oldSchema.Where(row => row.Type == "table"))
-            Assert.Equal(Columns(legacy, table.Name), Columns(current, table.Name).Where(column => table.Name != "epics" || column.Name != "bar").ToArray());
+            Assert.Equal(Columns(legacy, table.Name), Columns(current, table.Name).Where(column => table.Name != "epics" || column.Name is not ("bar" or "program")).ToArray());
         Assert.Equal(new ColumnRow(8, "bar", "TEXT", 0, null, 0), Assert.Single(Columns(current, "epics").Where(column => column.Name == "bar")));
+        Assert.Equal(new ColumnRow(9, "program", "INTEGER", 1, "0", 0), Assert.Single(Columns(current, "epics").Where(column => column.Name == "program")));
         Assert.Equal(["store_name", "version", "applied_at"], Columns(current, StoreSchemaVersions.TableName).Select(column => column.Name).ToArray());
         Assert.Equal(StoreSchemaRegistry.Portfolio.CurrentVersion, StoreSchemaVersions.Read(current, "portfolio"));
     }
