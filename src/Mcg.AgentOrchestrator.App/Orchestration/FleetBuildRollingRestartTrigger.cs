@@ -99,7 +99,7 @@ internal sealed class FleetBuildRollingRestartTrigger(
             if (prefix is not { Count: >= 2 })
                 throw new InvalidOperationException("Adopted build launch prefix is unavailable.");
             var supervisor = new ProjectFleetSupervisor(new AdoptedBuildHost(
-                    new SystemConductorSupervisorProcessHost(), prefix), ProjectEnvironmentResolver.CreateSystem(),
+                    new FleetProjectProcessHost(registry.ListProjects), prefix), ProjectEnvironmentResolver.CreateSystem(),
                 null, () => commit, homeRoot);
             return new ProjectFleetRollingRestart(supervisor, ReadOldCommit, TimeProvider.System,
                     homeRoot: homeRoot, liveGateProbe: FleetRestartAdmissionHold.HasLiveGate,
