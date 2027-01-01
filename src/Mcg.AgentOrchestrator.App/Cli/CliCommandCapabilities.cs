@@ -27,7 +27,7 @@ internal static class CliCommandCapabilities
         "epic-plan",
         "architecture", "config", "model-outcomes",
         "loop-health", "operator-inbox", "durations", "dispatch-value", "brief", "provenance",
-        "backlog-list", "backlog-show", "backlog-similar", "goal-events", "timeline",
+        "backlog-list", "backlog-show", "backlog-similar", "goal-events", "why", "timeline",
         "owner-digest", "context-usage", "branch-report", "next", "readiness"
     };
 

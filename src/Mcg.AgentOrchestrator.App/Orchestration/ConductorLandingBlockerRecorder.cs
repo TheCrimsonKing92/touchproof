@@ -9,28 +9,9 @@ internal static class ConductorLandingBlockerRecorder
     internal const string DependencyWaitSlug = "dependency-wait";
 
     internal static readonly IReadOnlyDictionary<string, (string Actor, string Verb)> NextActions =
-        new Dictionary<string, (string, string)>(StringComparer.Ordinal)
-        {
-            [RecurringUnrelatedTestDisposition.HoldKey] = ("operator", "land-fix-item"),
-            [RecurringUnrelatedTestDisposition.RegateKey] = ("conductor", "next-tick"),
-            ["multi-repository-landing-failed"] = ("operator", "repair-multi-repository-landing"),
-            ["multi-repository-tuple-landing"] = ("conductor", "next-tick"),
-            ["multi-repository-acceptance-stale"] = ("conductor", "next-tick"),
-            ["multi-repository-acceptance-pending"] = ("conductor", "next-tick"),
-            ["multi-repository-landing-blocked"] = ("conductor", "next-tick"),
-            ["criterion-evidence-hold"] = ("evidence-owner", "criterion-evidence-record"),
-            ["operator-prelanding-repeat-gate"] = ("Operator", "criterion-evidence-record"),
-            ["acceptance-apparatus-hold"] = ("operator", "acceptance-retry"),
-            ["environmental-apparatus-hold"] = ("operator", "acceptance-retry"),
-            ["evidence-mutation-lease-hold"] = ("conductor", "next-tick"),
-            ["replacement-evidence-mutation-lease"] = ("conductor", "next-tick"),
-            ["acceptance-width-admission"] = ("conductor", "next-tick"),
-            ["gate-start-infrastructure-deferred"] = ("conductor", "next-tick"),
-            ["gate-start-build-slots-busy"] = ("conductor", "next-tick"),
-            ["gate-start-build-lock-blocked"] = ("conductor", "next-tick"),
-            ["attempt-running-in-background"] = ("conductor", "gate-reconciliation"),
-            [DependencyWaitSlug] = ("conductor", "next-tick")
-        };
+        ConductorHoldKindDescriptor.All
+            .Where(item => item.NextAction.HasValue)
+            .ToDictionary(item => item.Kind, item => item.NextAction!.Value, StringComparer.Ordinal);
 
     internal static bool IsDependencyWaitKind(string kind) =>
         kind.StartsWith(DependencyWaitStagePrefix, StringComparison.Ordinal) &&
