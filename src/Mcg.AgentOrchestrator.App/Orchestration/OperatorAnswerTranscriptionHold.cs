@@ -43,18 +43,23 @@ internal static class OperatorAnswerTranscriptionHold
 
         var target = OperatorAnswerTranscriptionRoute.LatestTarget(goal, request);
         var reason = TranscribedBy(target, answeredAt);
-        if (reason is null && target is not null && CriterionClosed(goal, request, candidate))
+        if (reason is null && CriterionClosed(goal, request, candidate))
             reason = ReleaseReason.CriterionClosed;
         return new(true, reason);
     }
 
     internal static IEnumerable<(HumanInputRequest Request, string Reason)> SelectReleased(
-        IEnumerable<HumanInputRequest> requests, Goal goal, string? candidate = null)
+        IEnumerable<HumanInputRequest> requests, Goal goal, string? candidate = null, bool requireAdmissionRevision = false)
     {
         foreach (var request in requests.OrderBy(item => item.AnsweredAt).ThenBy(item => item.Id.Value, StringComparer.Ordinal))
         {
-            if (Classify(request, goal, candidate).Reason is { } reason)
-                yield return (request, System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(reason.ToString()));
+            if (Classify(request, goal, candidate).Reason is not { } reason)
+                continue;
+            // Only attention may rely on the obligation's own revision for closure.
+            if (reason == ReleaseReason.CriterionClosed && requireAdmissionRevision && string.IsNullOrWhiteSpace(candidate))
+                continue;
+
+            yield return (request, System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(reason.ToString()));
         }
     }
 
