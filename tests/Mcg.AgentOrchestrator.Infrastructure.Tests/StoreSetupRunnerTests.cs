@@ -395,7 +395,7 @@ public sealed class StoreSetupRunnerTests
     }
 
     [Theory]
-    [InlineData(4)]
+    [InlineData(5)]
     [InlineData(99)]
     public void Run_NewerVersion_RefusesWithoutDowngrade(int version)
     {
