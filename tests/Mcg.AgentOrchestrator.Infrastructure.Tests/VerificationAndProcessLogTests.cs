@@ -24,6 +24,23 @@ public sealed class VerificationAndProcessLogTests
     Assert.Equal("Missing retry test.", failed.StandardError);
     Assert.False(failed.Succeeded);
 }
+    [Xunit.Fact(DisplayName = "ManualVerificationRecorder_predicates_classify_pass_fail_and_worker_records")]
+    public void ManualVerificationRecorderPredicatesClassifyPassFailAndWorkerRecords()
+    {
+        var completedAt = DateTimeOffset.UnixEpoch;
+        var passed = ManualVerificationRecorder.Create(true, "Accepted", @"C:\repo", completedAt);
+        var failed = ManualVerificationRecorder.Create(false, "Rejected", @"C:\repo", completedAt);
+        var worker = new TaskVerificationRecord("verify", @"C:\repo", 0, "OK", string.Empty, completedAt,
+            WorkerResultPresent: true);
+
+        Assert.True(ManualVerificationRecorder.IsPassedManualRecord(passed));
+        Assert.False(ManualVerificationRecorder.IsFailedManualRecord(passed));
+        Assert.False(ManualVerificationRecorder.IsPassedManualRecord(failed));
+        Assert.True(ManualVerificationRecorder.IsFailedManualRecord(failed));
+        Assert.False(ManualVerificationRecorder.IsPassedManualRecord(worker));
+        Assert.False(ManualVerificationRecorder.IsFailedManualRecord(worker));
+    }
+
     [Xunit.Fact(DisplayName = "ProcessLogReader_reads_available_process_logs")]
     public void ProcessLogReaderReadsAvailableProcessLogs()
 {

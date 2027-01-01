@@ -132,10 +132,11 @@ internal static class WorkerVerificationEvidence
         var latest = task.LastVerification ?? throw new ArgumentException(
             "Prior task has no verification output.", nameof(task));
         var latestProjection = ProjectStandardOutputForContextWithValidation(task, latest);
-        if (!latest.Command.StartsWith("manual-verification ", StringComparison.Ordinal))
+        var failedManual = ManualVerificationRecorder.IsFailedManualRecord(latest);
+        if (!failedManual && !ManualVerificationRecorder.IsPassedManualRecord(latest))
             return latestProjection;
 
-        var operatorContent = latest.Command == "manual-verification failed"
+        var operatorContent = failedManual
             ? BoundHeadAndTail(latest.AuthoritativeStandardError ?? latest.StandardError,
                 MalformedOutputExcerptMaxChars)
             : latestProjection.Content;

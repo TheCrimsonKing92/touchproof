@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -31,7 +32,14 @@ internal static class OperatorAnswerTranscriptionHold
 
     private static bool HasTranscribed(TaskSpec? target, DateTimeOffset answeredAt)
     {
-        if (target?.Status != WorkTaskStatus.Completed || target.LastDispatch is not { } dispatch)
+        if (target?.Status != WorkTaskStatus.Completed)
+            return false;
+
+        if (target.LastVerification is { } latest && latest.CompletedAt > answeredAt &&
+            ManualVerificationRecorder.IsPassedManualRecord(latest))
+            return true;
+
+        if (target.LastDispatch is not { } dispatch)
             return false;
 
         // Developer retries historically count a dispatch at the answer timestamp.
