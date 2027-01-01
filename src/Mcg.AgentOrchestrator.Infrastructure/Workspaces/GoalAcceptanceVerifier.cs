@@ -742,19 +742,19 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         else
         {
             var batch = await RunCheckBatchAsync(
-                dispatchedChecks,
-                partitionVerdictCache,
-                worktreePath,
-                goalId,
-                stableSlotIndex,
-                stableSlotLease,
-                dotnetTestBuildPhase,
+                dispatchedChecks, partitionVerdictCache, worktreePath, goalId,
+                stableSlotIndex, stableSlotLease, dotnetTestBuildPhase,
                 shardConcurrencyBudget,
                 executionOwner.CancellationToken,
                 executionOwner: executionOwner).ConfigureAwait(false);
             checks.AddRange(batch.Results);
             retried |= batch.Retried;
         }
+
+        if (await ShadowStartGateStep.RunIfTriggeredAsync(changedFiles, executionOwner.ProjectHomeDirectory, worktreePath,
+            dotnetTestBuildPhase, checks, engineSettings.ResolveCheckTimeout(null), executionOwner.CancellationToken)
+            .ConfigureAwait(false) is { } shadow)
+            checks.Add(shadow);
 
         phaseAccountant.TransitionTo(AcceptanceGatePhaseNames.PolicySynthesis);
         if (partitionVerdictCache?.CompleteAttempt() is { } partitionCacheReceipt) checks.Add(partitionCacheReceipt);
