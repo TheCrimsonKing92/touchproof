@@ -6,7 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class OperatorAnswerTranscriptionHold
 {
     internal const string Release = "the target task completes a dispatch after the answer " +
-        "(at or after for Developer), or the candidate's criterion obligation closes";
+        "(at or after for Developer), the candidate's criterion obligation closes, " +
+        "or the declared role has no target task in the goal";
 
     // Callers must include answered requests. The open landing waits alone cannot establish consumption.
     internal static GateReadyCandidateProjectionResult Apply(GateReadyCandidateProjectionResult projection,
@@ -28,7 +29,7 @@ internal static class OperatorAnswerTranscriptionHold
             .ThenBy(request => request.Id.Value, StringComparer.Ordinal)
             .FirstOrDefault();
 
-    internal enum ReleaseReason { DispatchAfterAnswer, OperatorCloseAfterAnswer, CriterionClosed }
+    internal enum ReleaseReason { DispatchAfterAnswer, OperatorCloseAfterAnswer, CriterionClosed, NoTargetTask }
 
     internal readonly record struct Classification(bool Eligible, ReleaseReason? Reason)
     {
@@ -45,6 +46,8 @@ internal static class OperatorAnswerTranscriptionHold
         var reason = TranscribedBy(target, answeredAt);
         if (reason is null && CriterionClosed(goal, request, candidate))
             reason = ReleaseReason.CriterionClosed;
+        if (reason is null && target is null)
+            reason = ReleaseReason.NoTargetTask;
         return new(true, reason);
     }
 
