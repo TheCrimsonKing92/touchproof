@@ -9,7 +9,8 @@ internal enum FailedRoundCheckpointDeclineCause
     PathOutsideWorktree,
     UnrelatedStagedPath,
     IndexSnapshotFailed,
-    CommitFailed
+    CommitFailed,
+    WorktreeScanDeadline
 }
 
 internal static class FailedRoundCheckpointDeclineCauseNames
@@ -24,6 +25,7 @@ internal static class FailedRoundCheckpointDeclineCauseNames
         FailedRoundCheckpointDeclineCause.UnrelatedStagedPath => "unrelated-staged-path",
         FailedRoundCheckpointDeclineCause.IndexSnapshotFailed => "index-snapshot-failed",
         FailedRoundCheckpointDeclineCause.CommitFailed => "commit-failed",
+        FailedRoundCheckpointDeclineCause.WorktreeScanDeadline => "worktree-scan-deadline",
         _ => throw new ArgumentOutOfRangeException(nameof(cause), cause, null)
     };
 }

@@ -5,6 +5,9 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class OperatorAnswerTranscriptionHold
 {
+    internal const string Release = "the target task completes a dispatch after the answer " +
+        "(at or after for Developer), or the candidate's criterion obligation closes";
+
     // Callers must include answered requests. The open landing waits alone cannot establish consumption.
     internal static GateReadyCandidateProjectionResult Apply(GateReadyCandidateProjectionResult projection,
         IEnumerable<HumanInputRequest> requests, Goal goal)

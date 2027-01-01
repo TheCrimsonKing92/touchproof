@@ -29,6 +29,7 @@ internal static class CliReadOnlyCommandRunner
         CliStatusJsonQueryCommand.IsStatusJsonCommand(args) ||
         CliStatusQueryCommand.IsStatusQueryCommand(args) ||
         CliReadinessQueryCommand.IsReadinessQueryCommand(args) ||
+        WhyCommand.IsCommand(args) ||
         CliGoalEventsQueryCommand.IsGoalEventsQueryCommand(args) ||
         CliGateStatusJsonQueryCommand.IsGateStatusJsonCommand(args) ||
         CliAttentionShowJsonQueryCommand.IsAttentionShowJsonCommand(args) ||
@@ -193,6 +194,13 @@ internal static class CliReadOnlyCommandRunner
         {
             CliReadinessQueryCommand.Execute(args, stateRepository, workspace, providers,
                 ref agents, ref workerProfiles, ref currentGoal);
+            changed = false;
+            return true;
+        }
+
+        if (WhyCommand.IsCommand(args))
+        {
+            WhyCommand.Execute(args, stateRepository, workspace, diagnosticsClock?.UtcNow);
             changed = false;
             return true;
         }

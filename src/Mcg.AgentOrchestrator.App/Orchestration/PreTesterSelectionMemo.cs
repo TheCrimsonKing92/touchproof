@@ -28,6 +28,34 @@ internal sealed class PreTesterSelectionMemo
         string Salt,
         string ReceiptId)
     {
+        internal ImmutableArray<PreTesterSelectionTiers.Deferred> DeferredToGate { get; init; } = [];
+
+        internal static Entry CreateWithinBound(Key key, PreTesterGuardSelections guards,
+            DeveloperDeferredTestSelection augmented, IReadOnlyList<FindingEvidenceSelection> declared,
+            DeveloperDeferredTestSelection normalizedDiff, DeveloperDeferredTestSelection normalizedDeclaration,
+            PreTesterEvidenceEntry? prior, string? superseded, string? freshReceiptId,
+            Goal goal, string worktreePath, AcceptanceGateEngineSettings settings,
+            Func<string, AcceptanceGateEngineSettings, PreTesterSerialEvidenceCostGuard.Inputs>? readCost)
+        {
+            var full = Create(key, guards, augmented, normalizedDiff, normalizedDeclaration, prior, superseded, freshReceiptId);
+            if (prior?.Outcome == "started" || guards.Tiers.Blanket.Count == 0) return full;
+            var inputs = readCost?.Invoke(worktreePath, settings) ??
+                PreTesterSerialEvidenceCostGuard.Read(worktreePath, settings, () =>
+                    PreTesterSerialEvidenceLaunch.ReadSelectionDeadline(goal, worktreePath, settings, full));
+            var cost = PreTesterSerialEvidenceCostGuard.Evaluate(full.Distinct, inputs, full.Request, settings, worktreePath);
+            if (cost.PredictedSeconds <= cost.BoundSeconds) return full;
+
+            var removed = guards.Tiers.BlanketOnly(full.Distinct, declared).ToArray();
+            if (removed.Length == 0) return full;
+            var retained = augmented with { Selections = full.Distinct.Except(removed).ToArray() };
+            return Create(key, guards, retained, normalizedDiff, normalizedDeclaration, prior, superseded, freshReceiptId)
+                with
+                {
+                    DeferredToGate = removed.Select(item => new PreTesterSelectionTiers.Deferred(
+                        item, "blanket-tier-deferred-to-gate")).ToImmutableArray()
+                };
+        }
+
         internal static Entry Create(Key key, PreTesterGuardSelections guards, DeveloperDeferredTestSelection augmented,
             DeveloperDeferredTestSelection normalizedDiff, DeveloperDeferredTestSelection normalizedDeclaration,
             PreTesterEvidenceEntry? prior, string? superseded, string? freshReceiptId)

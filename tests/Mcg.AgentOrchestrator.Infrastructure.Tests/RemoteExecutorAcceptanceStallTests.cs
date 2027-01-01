@@ -124,6 +124,52 @@ public sealed class RemoteExecutorAcceptanceStallTests
         Assert.Equal(1, result.Offers);
     }
 
+    [Xunit.Fact]
+    public void RemoteRed_SuppressesStallWithoutRecordingAcceptance()
+    {
+        var result = RemoteExecutorAcceptanceStall.Evaluate([Row(Now, "remote-red")], Now);
+        Assert.False(result.Stalled);
+        Assert.Null(result.LastAcceptedAt);
+        Assert.Equal(1, result.OfferOutcomeCounts["remote-red"]);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("lease-expired")]
+    [Xunit.InlineData("unreachable")]
+    [Xunit.InlineData("trx-incomplete")]
+    [Xunit.InlineData("REMOTE-RED")]
+    public void FailedOffer_StillStalls(string outcome)
+    {
+        var result = RemoteExecutorAcceptanceStall.Evaluate([Row(Now, outcome)], Now);
+        Assert.True(result.Stalled);
+        Assert.Null(result.LastAcceptedAt);
+        Assert.Equal(1, result.OfferOutcomeCounts[outcome]);
+    }
+
+    [Xunit.Fact]
+    public void AcceptedAlone_RecordsAcceptanceAndSuppressesStall()
+    {
+        var acceptedAt = Now.AddMinutes(-5);
+        var result = RemoteExecutorAcceptanceStall.Evaluate([Row(acceptedAt, "accepted")], Now);
+        Assert.False(result.Stalled);
+        Assert.Equal(acceptedAt, result.LastAcceptedAt);
+        Assert.Equal(1, result.OfferOutcomeCounts["accepted"]);
+    }
+
+    [Xunit.Fact]
+    public void StalledWindow_CountsOnlyEligibleOffersByOutcome()
+    {
+        var result = RemoteExecutorAcceptanceStall.Evaluate([
+            Row(Now, "unreachable"), Row(Now.AddMinutes(-5), "lease-expired"),
+            Row(Now.AddMinutes(-60), "lease-expired"), Row(Now, "executor-busy"),
+            Row(Now.AddMinutes(-61), "remote-red"), Row(Now.AddTicks(1), "remote-red")], Now);
+        Assert.True(result.Stalled);
+        Assert.Equal(3, result.Offers);
+        Assert.Equal(2, result.OfferOutcomeCounts.Count);
+        Assert.Equal(2, result.OfferOutcomeCounts["lease-expired"]);
+        Assert.Equal(1, result.OfferOutcomeCounts["unreachable"]);
+    }
+
     private static RemoteExecutorOutcomeRow Row(DateTimeOffset at, string outcome, string? reason = null) =>
         new(at, "one", "gate", "lane", outcome, reason);
 }
