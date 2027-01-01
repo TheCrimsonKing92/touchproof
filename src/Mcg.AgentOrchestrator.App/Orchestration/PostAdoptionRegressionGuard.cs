@@ -17,7 +17,8 @@ internal sealed class PostAdoptionRegressionGuard : IPostAdoptionRegressionTickO
     private static readonly ConditionalWeakTable<ConductorDriver, Lazy<IPostAdoptionRegressionTickObserver?>> Observers = new();
 
     private readonly object _sync = new();
-    private readonly PostAdoptionRegressionEvaluator _evaluator = new();
+    internal static readonly PostAdoptionRegressionEvaluator.Window AdoptionWindow = new(10, TimeSpan.FromMinutes(30));
+    private readonly PostAdoptionRegressionEvaluator _evaluator = new(AdoptionWindow);
     private readonly PostAdoptionRegressionReverter _reverter;
     private readonly Action<string> _reportInactive;
     private readonly PostAdoptionRegressionRecovery? _recovery;
@@ -155,37 +156,115 @@ internal sealed class PostAdoptionRegressionGuard : IPostAdoptionRegressionTickO
     {
         if (Observers.TryGetValue(driver, out var registered)) return registered.Value;
         return driver._cohortWorkspace is { } workspace
-            ? Observers.GetValue(driver, _ => new(() => ReportProductionInactivity(workspace))).Value
+            ? Observers.GetValue(driver, _ => new(() => Register(workspace))).Value
             : null;
     }
 
-    private static IPostAdoptionRegressionTickObserver? ReportProductionInactivity(OrchestratorWorkspace workspace)
+    internal static IPostAdoptionRegressionTickObserver? Register(OrchestratorWorkspace workspace,
+        Func<string?, string?, string?, ActivationFailedMainRevert.Result>? revert = null,
+        HomeBuildAdoptionDetector? detector = null, Func<ConductorSelfRelaunchRequest, bool>? requestRelaunch = null)
     {
-        // The pre-relaunch snapshot is supplied by a later slice. Current results cannot serve as evidence of prior eligibility.
-        var landingCommit = ReadRunningBuildCommit(workspace.ConductEventsLogPath);
-        var detail = InactiveDetail(landingCommit, InactiveReason(landingCommit, baseline: null)!);
-        if (landingCommit is null)
-            Console.Error.WriteLine(detail);
-        else
-            new ConductEventLogWriter(workspace.ConductEventsLogPath).Append("post-adoption-regression", null, detail);
-        return null;
+        var tail = new ConductEventsLogTail();
+        RunningBuild? lastKnown = null;
+        RunningBuild? Refresh(DateTimeOffset now)
+        {
+            var build = ReadRunningBuild(tail, workspace.ConductEventsLogPath, now, lastKnown);
+            if (build is not null) lastKnown = build;
+            return build;
+        }
+        var initial = Refresh(DateTimeOffset.UtcNow);
+        var log = new ConductEventLogWriter(workspace.ConductEventsLogPath);
+        void Append(string detail) => log.Append("post-adoption-regression", null, detail);
+
+        var directory = workspace.OrchestratorDirectory;
+        var root = workspace.ExecutionDirectory;
+        var branch = workspace.IntegrationBranch;
+        var reverter = new PostAdoptionRegressionReverter(root, branch, Append, revert);
+        var recovery = detector is not null && requestRelaunch is not null
+            ? new PostAdoptionRegressionRecovery(root, branch, directory, Append, detector, requestRelaunch)
+            : null;
+        var guard = new PostAdoptionRegressionGuard(null, null, default, reverter, Append, recovery);
+        void Activate(RunningBuild? build)
+        {
+            // The running build may have published a newer baseline since registration.
+            var snapshot = build?.AdoptedAt is null ? null : PostAdoptionBaselineSnapshot.Read(directory);
+            var commit = build?.Commit;
+            var baseline = build?.AdoptedAt is not null && snapshot is { Goals.Length: > 0 } &&
+                !string.Equals(snapshot.BuildCommit, commit, StringComparison.OrdinalIgnoreCase)
+                ? snapshot.Goals : null;
+            guard.Adopt(commit, baseline, build?.AdoptedAt ?? default);
+            if (commit is null)
+                Console.Error.WriteLine(InactiveDetail(null, InactiveReason(null, null)!));
+            else
+                guard.IsActive(); // Share the once-per-adoption diagnostic with subsequent observations.
+        }
+
+        Activate(initial);
+        return new PostAdoptionBaselineSnapshot.Collector(directory, initial, Refresh, Activate, guard);
     }
 
-    private static string? ReadRunningBuildCommit(string path)
+    // Null suspends both evaluation and publication until the supervisor identifies the build.
+    internal sealed record RunningBuild(string Commit, DateTimeOffset? AdoptedAt);
+
+    private static RunningBuild? ReadRunningBuild(ConductEventsLogTail tail, string path, DateTimeOffset now,
+        RunningBuild? lastKnown)
     {
         var state = ConductorRelaunchObservation.Empty;
+        DateTimeOffset? adoptedAt = null;
+        string? adoptedCommit = null;
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-            while (reader.ReadLine() is { } line)
-                if (ConductEventsLogTail.ParseLine(line) is { } row)
-                    state = ConductorRelaunchLogFold.Apply(state, row.At, row.Detail);
-            return state.RunningBuildCommit;
+            var paths = ConductEventLogGenerations.OldestFirst(path, DateTimeOffset.MinValue)
+                .Where(File.Exists).ToArray();
+            foreach (var row in tail.Rows(paths))
+            {
+                var previous = state;
+                state = ConductorRelaunchLogFold.Apply(state, row.At, row.Detail);
+                // A cold start can stamp a different build without an adoption. The fold
+                // leaves the state untouched for malformed build rows.
+                if (row.Detail.StartsWith("SUPERVISOR_BUILD ", StringComparison.Ordinal) &&
+                    !ReferenceEquals(previous, state) &&
+                    !string.Equals(state.RunningBuildCommit?.Trim(), adoptedCommit, StringComparison.OrdinalIgnoreCase))
+                {
+                    adoptedCommit = null;
+                    adoptedAt = null;
+                }
+                if (row.Detail.StartsWith("ACTIVATION_ADOPTED ", StringComparison.Ordinal))
+                {
+                    const string prefix = "adoptedCommit=";
+                    adoptedCommit = row.Detail.Split(' ').FirstOrDefault(
+                        token => token.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..];
+                    adoptedAt = adoptedCommit is null ? null : row.At;
+                }
+            }
+            // Retention can remove the supervisor stamp long before the next handoff.
+            // Keep evaluating newer adoption and schedule rows even without that stamp.
+            if (state.RunningBuildCommit is null && adoptedCommit is null)
+                adoptedAt = lastKnown?.AdoptedAt;
+            var commit = state.RunningBuildCommit?.Trim() ?? lastKnown?.Commit;
+            if (commit is null || !HomeBuildAdoptionDetector.IsCommit(commit)) return default;
+            // Adoption clears the scheduled relaunch before the supervisor stamps the successor build.
+            if (state is { ScheduledAt: { } scheduled, FailureOutcomeAt: null })
+            {
+                // A held relaunch can leave the incumbent running without a terminal outcome.
+                var latest = scheduled;
+                if (state.HandoffAt > latest) latest = state.HandoffAt.Value;
+                if (state.LastLiveGateAt > latest) latest = state.LastLiveGateAt.Value;
+                if (now - latest <= AdoptionWindow.MaxElapsed)
+                    return null;
+            }
+            if (adoptedCommit is not null && !string.Equals(commit, adoptedCommit, StringComparison.OrdinalIgnoreCase))
+            {
+                // A failed handoff can leave the old build running indefinitely.
+                if (now - adoptedAt > AdoptionWindow.MaxElapsed)
+                    return new(commit, null);
+                return null;
+            }
+            return new(commit, adoptedAt);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return null;
+            return lastKnown;
         }
     }
 
