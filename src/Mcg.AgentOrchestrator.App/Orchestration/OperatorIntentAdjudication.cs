@@ -22,7 +22,8 @@ internal sealed class OperatorIntentAdjudication(
     string? executionDirectory = null,
     Func<Goal, ConductorParallelAcceptanceAttempt?>? failedPreReviewHold = null,
     Func<Goal, ConductorParallelAcceptanceAttempt, bool>? requestFailedPreReviewRegate = null,
-    string? orchestratorDirectory = null)
+    string? orchestratorDirectory = null,
+    Func<AgentOrchestratorKernel, FailedRoundCheckpointPreDispatch>? closeCheckpoint = null)
 {
     private const string TemplateVersion = "operator-adjudication-v1";
     internal const string StewardAssurance = "steward";
@@ -132,6 +133,22 @@ internal sealed class OperatorIntentAdjudication(
                     if (!string.Equals(ResolveHead(goal.Id), head, StringComparison.OrdinalIgnoreCase))
                         Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
                             "steward-capability-boundary", now, recordTimeline);
+                }
+                else if (task.RequiredRole == AgentRole.Developer &&
+                         task.DispatchHistory.LastOrDefault()?.FailedRoundCheckpointReceipt is not null)
+                {
+                    var checkpoint = closeCheckpoint?.Invoke(kernel).CheckpointDeveloperClose(goal, task);
+                    var decline = checkpoint switch
+                    {
+                        FailedRoundCheckpointPreDispatch.CheckpointResult.Committed or
+                            FailedRoundCheckpointPreDispatch.CheckpointResult.Clean => null,
+                        FailedRoundCheckpointPreDispatch.CheckpointResult.Declined refused => refused.Cause.Format(),
+                        null => "execution-directory-unavailable",
+                        _ => throw new InvalidOperationException("Unexpected checkpoint result during Developer close.")
+                    };
+                    if (decline is not null)
+                        Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
+                            $"failed-round-checkpoint-declined: {decline}", now, recordTimeline);
                 }
                 CompleteAndVerify(kernel, goal, task, payload, now, CorrectionSource(intent));
                 break;
