@@ -5,33 +5,89 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Xunit;
 
-// Parallel-safe: each test owns its workspace and databases and uses the fixture's console capture.
+[Collection(TestCollections.CliProcessEnvironment)]
 public sealed class BacklogPinConsumptionTests : CliCommandTestBase
 {
     private protected override bool UsesGit => false;
 
     private static readonly DateTimeOffset FirstPin = DateTimeOffset.UnixEpoch.AddDays(1);
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Goal_releases_only_the_source_pin(bool useFinalizer)
+    [Fact]
+    public async Task Goal_releases_only_the_source_pin()
     {
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         var store = new BacklogStore(workspace.BacklogStorePath);
         var source = await AddPinned(store, "Update CLI help");
         var other = await AddPinned(store, "Improve dashboard layout");
-        var kernel = new AgentOrchestratorKernel();
-        var parts = GoalCommand(source, SeedCreationEpic(workspace));
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        FileGoal(workspace, repository, GoalCommand(source, SeedCreationEpic(workspace)));
 
-        if (useFinalizer)
-            FileWithFinalizer(parts, kernel, workspace);
-        else
-            ExecuteCliAndCapture(parts, kernel, workspace);
-
-        Assert.Equal(source.Id, Assert.Single(kernel.Goals).SourceBacklogItemId);
+        Assert.Equal(source.Id, Assert.Single((await repository.LoadAsync()).Goals).SourceBacklogItemId);
         await AssertReleased(workspace, store, source);
         await AssertKept(workspace, store, other);
+    }
+
+    [Fact]
+    public async Task Owner_claimed_after_preparation_keeps_the_pin()
+    {
+        var workspace = CreateRefinedWorkspace(CreateTempDirectory());
+        var store = new BacklogStore(workspace.BacklogStorePath);
+        var source = await AddPinned(store, "Update CLI help");
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        using var hook = GoalCreationSideEffectDelivery.UseBeforeStateCommit(_ =>
+        {
+            var competing = new AgentOrchestratorKernel();
+            var owner = competing.CreateGoal("Competing filing");
+            competing.SetGoalSourceBacklogItemLink(owner.Id, source.Id, SourceBacklogCoverage.Full);
+            repository.SaveAsync(competing).GetAwaiter().GetResult();
+        });
+
+        var refusal = Assert.Throws<InvalidOperationException>(() =>
+            FileGoal(workspace, repository, GoalCommand(source, SeedCreationEpic(workspace))));
+        Assert.Contains("GOAL_CREATE_PRECONDITION_CHANGED reason=source-backlog-", refusal.Message);
+        await AssertKept(workspace, store, source);
+    }
+
+    [Fact]
+    public async Task Queued_board_fill_releases_only_after_commit()
+    {
+        using var sandbox = ClearWorkerSandboxEnv();
+        var root = CreateTempDirectory();
+        var workspace = CreateRefinedWorkspace(root);
+        AgentCatalogStore.Save(workspace.AgentCatalogPath, AgentCatalog.Default());
+        WorkerProfileStore.Save(workspace.WorkerProfilePath, WorkerProfileCatalog.Default());
+        var store = new BacklogStore(workspace.BacklogStorePath);
+        var source = await AddPinned(store, "File this tested backlog slice");
+        SeedCreationEpic(workspace, source.Id);
+        var path = Path.Combine(root, "draft.md");
+        File.WriteAllText(path, BoardFillAssessmentTestFixture.Brief);
+        var request = new BoardFillIntakeRequest("pinned-draft", path, source.Id);
+        var adapter = new BoardFillCliGoalIntake(workspace);
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        Assert.True(adapter.File(request, CancellationToken.None).IsPending);
+        await AssertKept(workspace, store, source);
+
+        KeyedGoalCreationIntentTests.ApplyWorkspace(workspace);
+        Assert.Equal(Assert.Single((await repository.LoadAsync()).Goals).Id.Value, adapter.FindCreatedGoal(request.RequestKey));
+        await AssertReleased(workspace, store, source);
+    }
+
+    [Fact]
+    public async Task Repeated_delivery_records_one_release()
+    {
+        var workspace = CreateRefinedWorkspace(CreateTempDirectory());
+        var store = new BacklogStore(workspace.BacklogStorePath);
+        var source = await AddPinned(store, "Update CLI help");
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Update CLI help");
+        kernel.SetGoalSourceBacklogItemLink(goal.Id, source.Id, SourceBacklogCoverage.Full);
+        var message = GoalCreationSideEffectDelivery.CreateMessage(goal.Id, [], [], sourceBacklogItemId: source.Id);
+        var receipt = GoalCreationSideEffectDelivery.Deserialize(message);
+
+        await GoalCreationSideEffectDelivery.DeliverAsync(receipt, workspace, kernel, CancellationToken.None);
+        await AssertReleased(workspace, store, source);
+        await GoalCreationSideEffectDelivery.DeliverAsync(receipt, workspace, kernel, CancellationToken.None);
+        await AssertReleased(workspace, store, source);
     }
 
     [Theory]
@@ -74,7 +130,9 @@ public sealed class BacklogPinConsumptionTests : CliCommandTestBase
         var source = await AddPinned(store, "Update CLI help");
         var kernel = new AgentOrchestratorKernel();
         var parts = GoalCommand(source, SeedCreationEpic(workspace));
-        ExecuteCliAndCapture(parts, kernel, workspace);
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        FileGoal(workspace, repository, parts);
+        kernel = await repository.LoadAsync();
         await AssertReleased(workspace, store, source);
 
         var next = FirstPin.AddDays(1);
@@ -94,8 +152,9 @@ public sealed class BacklogPinConsumptionTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         var store = new BacklogStore(workspace.BacklogStorePath);
         var source = await store.AddAsync("Update CLI help");
-        var kernel = new AgentOrchestratorKernel();
-        ExecuteCliAndCapture(GoalCommand(source, SeedCreationEpic(workspace)), kernel, workspace);
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        FileGoal(workspace, repository, GoalCommand(source, SeedCreationEpic(workspace)));
+        var kernel = await repository.LoadAsync();
 
         Assert.Equal(source.Id, Assert.Single(kernel.Goals).SourceBacklogItemId);
         await AssertKept(workspace, store, source);
@@ -143,21 +202,19 @@ public sealed class BacklogPinConsumptionTests : CliCommandTestBase
         return (long)command.ExecuteScalar()!;
     }
 
-    private void FileWithFinalizer(IReadOnlyList<string> parts, AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace)
+    private void FileGoal(OrchestratorWorkspace workspace, ITransactionalOrchestratorStateRepository repository,
+        IReadOnlyList<string> parts)
     {
+        ModelFunctionCatalogStore.Save(workspace.ModelFunctionCatalogPath, new ModelFunctionCatalog([
+            new ModelFunctionBinding(ModelFunctionPurposes.SpecRefiner, ModelLane.CheapApi,
+                new ModelProfile("clarifying-refiner", "fake-model", ModelCapability.Text, SubscriptionMode.ApiKey),
+                Name: ModelFunctionPurposes.SpecRefiner)
+        ]));
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var profiles = WorkerProfileCatalog.Default();
-        var providers = new InMemoryModelProviderRegistry([]);
+        var providers = new InMemoryModelProviderRegistry([new ClarifyingGoalRefinerProvider()]);
         Goal? current = null;
-        var finalized = false;
-        CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(parts, kernel, workspace,
-            ref agents, providers, ref profiles, ref current,
-            finalizeGoalCreation: (goal, epicId, _) =>
-            {
-                new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel).GetAwaiter().GetResult();
-                EpicAtCreation.AssignAfterCommit(workspace, PortfolioMemberKind.Goal, goal.Id.Value, epicId);
-                finalized = true;
-            }));
-        Assert.True(finalized);
+        CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(parts, repository, workspace,
+            ref agents, providers, ref profiles, ref current));
     }
 }

@@ -192,11 +192,8 @@ private static void ApplySourceBacklogItemLink(CliExecutionContext context, Goal
         return;
     }
 
-    var newlyLinked = string.IsNullOrWhiteSpace(goal.SourceBacklogItemId);
     context.Kernel.SetGoalSourceBacklogItemLink(goal.Id, link.Item.Id, link.Coverage);
     ApplyBacklogPromotionDependencies(context, goal, link.Item);
-    if (newlyLinked)
-        BacklogPinConsumption.ConsumeForNewLink(context.Workspace, goal, link.Item.Id);
 }
 
 internal static void ValidateBacklogPromotionPrerequisites(CliExecutionContext context, BacklogItem item)
@@ -607,8 +604,11 @@ private static void PersistBacklogIntakeGoal(CliExecutionContext context, Backlo
         return;
 
     if (context.HasGoalCreationFinalizer)
+    {
         context.FinalizeGoalCreation(goal, epicId);
-    else if (context.CommitBacklogIntakeGoal is { } commit)
+        return;
+    }
+    if (context.CommitBacklogIntakeGoal is { } commit)
         commit(goal, epicId);
     else
     {
@@ -616,8 +616,8 @@ private static void PersistBacklogIntakeGoal(CliExecutionContext context, Backlo
         new BacklogIntakeRecordStore(context.Workspace.SqliteStatePath).MarkGoalCreated(item.Id, goal.Id.Value);
         EpicAtCreation.AssignGoalAfterCommit(context, goal, epicId);
     }
-
-    BacklogPinConsumption.ConsumeForNewLink(context.Workspace, goal, item.Id);
+    if (goal.SourceBacklogItemId == item.Id)
+        BacklogPinConsumption.ConsumeForNewLinkAsync(context.Workspace, goal.Id.Value, item.Id).GetAwaiter().GetResult();
 }
 
 private static void PrintBacklogIntakeRecord(BacklogIntakeRecord record, AgentOrchestratorKernel kernel)

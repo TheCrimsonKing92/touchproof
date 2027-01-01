@@ -1,18 +1,14 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
-using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class BacklogPinConsumption
 {
-    internal static void ConsumeForNewLink(OrchestratorWorkspace workspace, Goal goal, string itemId)
+    internal static async Task ConsumeForNewLinkAsync(
+        OrchestratorWorkspace workspace, string goalId, string itemId, CancellationToken cancellationToken = default)
     {
-        if (!string.Equals(goal.SourceBacklogItemId, itemId, StringComparison.Ordinal) ||
-            !File.Exists(workspace.BacklogStorePath))
-            return;
-
         var store = new BacklogStore(workspace.BacklogStorePath);
-        store.ReleasePinAsync(itemId, goal.Id.Value).GetAwaiter().GetResult();
+        await store.ReleasePinAsync(itemId, goalId, cancellationToken).ConfigureAwait(false);
     }
 }
