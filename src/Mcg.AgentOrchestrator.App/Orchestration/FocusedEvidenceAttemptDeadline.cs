@@ -9,6 +9,26 @@ internal static class FocusedEvidenceAttemptDeadline
     internal const string OverdueDetailPrefix = "focused-evidence-overdue";
     internal static readonly int DefaultGraceSeconds = new RemoteFocusedEvidenceSettings().GraceSeconds;
 
+    internal static TimeSpan? PriorLaunchPendingHoldAge(Goal goal, DateTimeOffset utcNow)
+    {
+        if (goal.CurrentHold is not { } hold || !Enum.IsDefined(typeof(GoalLifecycleState), hold.State))
+            return null;
+
+        // Pre-review records the detail directly. Finding evidence prefixes it with a source token.
+        const string lead = FocusedEvidenceDeadlineCapturePendingException.ReasonCode +
+            ": waiting for the focused-evidence launch deadline. capture=";
+        var detail = hold.Blocker;
+        if (!detail.StartsWith(lead, StringComparison.Ordinal))
+        {
+            var separator = detail.IndexOf(": ", StringComparison.Ordinal);
+            if (separator <= 0 || detail[..separator].Any(c => c == ':' || char.IsWhiteSpace(c)) ||
+                !detail.AsSpan(separator + 2).StartsWith(lead, StringComparison.Ordinal))
+                return null;
+        }
+
+        return utcNow > hold.StartedAt ? utcNow - hold.StartedAt : TimeSpan.Zero;
+    }
+
     internal static TimeSpan BoundFor(ConductorParallelAcceptanceAttempt attempt)
     {
         var checkTimeout = attempt.FocusedEvidenceDeadlineCheckTimeoutSeconds is { } seconds
