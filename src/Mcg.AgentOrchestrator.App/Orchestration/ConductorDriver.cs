@@ -27,7 +27,6 @@ internal sealed partial class ConductorDriver
     internal sealed class EvidenceMutationLeaseUnavailableException(string message)
         : InvalidOperationException(message);
     private const int MaxCriterionRetryEvidenceLines = 30;
-    private static readonly TimeSpan DefaultBuildServerShutdownTimeout = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan EvidenceMutationLeaseDuration = TimeSpan.FromMinutes(30);
     private const string CleanBaselineRedCorrelationKeyPrefix = "clean-baseline-red:";
 
@@ -49,8 +48,7 @@ internal sealed partial class ConductorDriver
     private readonly Func<Goal, ConductorAutonomyPolicy, GoalEvidenceOperationScope?, DispatchStartOutcome>? _startWithWorkspaceOwnership;
     private readonly Func<Goal, TaskId, bool> _reconcileExitedDispatch;
     private readonly Action<Goal, FailedGoalRecoveryDecision>? _beforeFailedGoalRecoveryEffect;
-    private readonly Func<TimeSpan, string> _buildServerShutdown;
-    private readonly TimeSpan _buildServerShutdownTimeout;
+    private readonly Func<string> _buildServerShutdown;
     private readonly Func<Goal, int?, DotnetBuildEnvironmentLease?, CancellationToken, AcceptanceRunExecutionOptions, AcceptanceVerificationSummary> _runAcceptanceVerification;
     private readonly Action<Goal, AcceptanceVerificationSummary> _runAdvisorySemanticAcceptance;
     private readonly Func<Goal, string, DotnetBuildEnvironmentLease?, CancellationToken, FocusedEvidenceRunResult> _runFocusedEvidence;
@@ -447,7 +445,6 @@ internal sealed partial class ConductorDriver
         _startRecordedDispatches = (goal, policy) => StartRecordedDispatches(goal, policy, null);
         _startWithWorkspaceOwnership = StartRecordedDispatches;
 
-        _buildServerShutdownTimeout = DefaultBuildServerShutdownTimeout;
         _buildServerShutdown = RunRetryOnlyRemediation;
 
         _runAcceptanceVerification = (goal, stableSlotIndex, stableSlotLease, cancellationToken, attemptOptions) =>
@@ -960,7 +957,6 @@ internal sealed partial class ConductorDriver
         Func<Goal, string?>? tryBuildAwaitingClarificationEscalationReason = null,
         Func<Goal, int>? getAcceptanceSlotCount = null,
         Func<int>? getWorkerAdmissionCapacity = null,
-        TimeSpan? buildServerShutdownTimeout = null,
         Func<Goal, GoalLifecycleState, string, LandingEscalationWriteResult>? writeEscalationWithResult = null,
         Func<Goal, PreReviewEvidenceContext>? getPreReviewEvidenceContext = null,
         Action<GoalId, TaskId, PreReviewEvidenceReceipt>? recordPreReviewEvidence = null,
@@ -1026,10 +1022,9 @@ internal sealed partial class ConductorDriver
         _beforeFailedGoalRecoveryEffect = beforeFailedGoalRecoveryEffect;
         _workerBuildRecoveryRetry = workerBuildRecoveryRetry;
         _workerBuildArtifactsPath = workerBuildArtifactsPath ?? (goalId => DotnetBuildEnvironmentManager.GoalArtifactsPath(goalId));
-        _buildServerShutdownTimeout = buildServerShutdownTimeout ?? DefaultBuildServerShutdownTimeout;
         _buildServerShutdown = buildServerShutdown is null
             ? RunRetryOnlyRemediation
-            : timeout => RunBoundedBuildServerShutdown(buildServerShutdown, timeout);
+            : () => RunInjectedBuildServerShutdown(buildServerShutdown);
         _runAcceptanceVerification = runAcceptanceVerificationWithOptions ?? ((goal, slot, lease, token, _) =>
             runAcceptanceVerificationWithLease is not null ? runAcceptanceVerificationWithLease(goal, slot, lease, token) :
             runAcceptanceVerificationWithSlot is not null ? runAcceptanceVerificationWithSlot(goal, slot) :
