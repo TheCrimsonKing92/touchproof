@@ -1413,9 +1413,9 @@ internal sealed partial class ConductorDriver
         var currentGoal = goal;
         var execution = ConductorTickStepLedger.MeasureWalkSubstep("hold-dispatch-start", () => DispatchStartExecutor.Execute(
             goal, goalPrefix, policy, fromState,
-            (g, p) => _dispatchWithWorkspaceOwnership is { } dispatch ? dispatch(g, p, workspaceOwnership) : _dispatchAndStart(g, p),
-            (g, p) => _startWithWorkspaceOwnership is { } start ? start(g, p, workspaceOwnership) : _startRecordedDispatches(g, p),
-            _recoverSandboxPrep, RunDispatchRemediation, () => currentGoal = GetCurrentGoal(currentGoal),
+            (g, p) => ConductorTickStepLedger.MeasureWalkSubstep("dispatch-start-dispatch-and-start", () => _dispatchWithWorkspaceOwnership is { } dispatch ? dispatch(g, p, workspaceOwnership) : _dispatchAndStart(g, p)),
+            (g, p) => ConductorTickStepLedger.MeasureWalkSubstep("dispatch-start-start-recorded", () => _startWithWorkspaceOwnership is { } start ? start(g, p, workspaceOwnership) : _startRecordedDispatches(g, p)),
+            action => ConductorTickStepLedger.MeasureWalkSubstep("dispatch-start-recover-sandbox-prep", () => _recoverSandboxPrep(action)), () => ConductorTickStepLedger.MeasureWalkSubstep("dispatch-start-remediation", RunDispatchRemediation), () => ConductorTickStepLedger.MeasureWalkSubstep("dispatch-start-read-goal", () => currentGoal = GetCurrentGoal(currentGoal)),
             timing =>
             {
                 if (timing.Phase == DispatchStartExecutor.PrepPhase)

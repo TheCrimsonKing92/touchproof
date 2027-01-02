@@ -69,11 +69,11 @@ internal sealed partial class ConductorDriver
             () => _getPreReviewEvidenceContext(goal));
         var (failingIdentities, laneClasses) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-failed-gate-classes",
             () => FailedGateFocusedClasses.ReadSets(goal, _parallelAcceptanceAttemptCoordinator.TryReadLatest, _executionDirectory));
-        context = PreReviewEvidenceContextBuilder.WithFailedGateClasses(
-            context, failingIdentities, laneClasses,
-            laneAdditions => _failedGateLaneCostOverride?.Invoke(laneAdditions) ??
-                FailedGateLaneSerialCostGuard.Read(_executionDirectory, goal.Id, _integrationBranch,
-                    _parallelAcceptanceAttemptCoordinator.ProjectHomeDirectory, laneAdditions));
+        context = ConductorTickStepLedger.MeasureWalkSubstep("candidate-failed-gate-lane-cost", () =>
+            PreReviewEvidenceContextBuilder.WithFailedGateClasses(context, failingIdentities, laneClasses,
+                laneAdditions => _failedGateLaneCostOverride?.Invoke(laneAdditions) ??
+                    FailedGateLaneSerialCostGuard.Read(_executionDirectory, goal.Id, _integrationBranch,
+                        _parallelAcceptanceAttemptCoordinator.ProjectHomeDirectory, laneAdditions)));
         if (string.IsNullOrWhiteSpace(context.CandidateSha))
         {
             result = Escalate(
@@ -85,7 +85,7 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        RecordTestImpactEvents(goal, goalPrefix, context);
+        ConductorTickStepLedger.MeasureWalkSubstep("candidate-test-impact-events", () => RecordTestImpactEvents(goal, goalPrefix, context));
 
         var round = GetCurrentReviewerRoundNumber(goal, reviewerTask);
         var currentReceipt = reviewerTask.PreReviewEvidenceReceipt;
@@ -101,13 +101,11 @@ internal sealed partial class ConductorDriver
             return false;
         }
 
+        IReadOnlyList<PreReviewEvidenceReceipt> constituentReceipts = [];
         if (!context.MappingNeedsInput && !context.NoApplicableTests && !string.IsNullOrWhiteSpace(context.FocusedRequest) &&
-            PreReviewEvidenceReceipts.TryReuse(
-                reviewerTask,
-                goal.Id.Value,
-                context.CandidateSha,
-                context.SelectedFocusedTests,
-                out var constituentReceipts))
+            ConductorTickStepLedger.MeasureWalkSubstep("candidate-prereview-receipt-reuse", () =>
+                PreReviewEvidenceReceipts.TryReuse(reviewerTask, goal.Id.Value,
+                context.CandidateSha, context.SelectedFocusedTests, out constituentReceipts)))
         {
             PreReviewEvidenceReceipts.RecordReuse(_recordPreReviewEvidence, goal, reviewerTask, context, round, constituentReceipts);
             return false;
@@ -183,10 +181,11 @@ internal sealed partial class ConductorDriver
                 $"Receipt round={receipt.ReviewerRound}.{insertionFailure}");
             return true;
         }
-        var (launchDecision, launchHold) = _focusedEvidenceAttemptCoordinator.EvaluatePreReviewLaunch(
-            goal, context, policy, fromState, _getFindingEvidenceEngineSettings, _runFocusedEvidence,
-            (condition, reason) => PreReviewEvidenceHold(fromState, goal.Id.Value, condition, "", "", reason,
-                owner: condition == "build-slots-busy" ? ConductorHoldOwner.BuildCapacity : ConductorHoldOwner.WorkerCapacity));
+        var (launchDecision, launchHold) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-prereview-launch-evaluate", () =>
+            _focusedEvidenceAttemptCoordinator.EvaluatePreReviewLaunch(
+                goal, context, policy, fromState, _getFindingEvidenceEngineSettings, _runFocusedEvidence,
+                (condition, reason) => PreReviewEvidenceHold(fromState, goal.Id.Value, condition, "", "", reason,
+                    owner: condition == "build-slots-busy" ? ConductorHoldOwner.BuildCapacity : ConductorHoldOwner.WorkerCapacity)));
         if (launchHold is not null)
         {
             result = MakeResult(goal.Id.Value, goalPrefix, policy, launchHold);
