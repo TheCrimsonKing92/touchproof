@@ -15,7 +15,8 @@ internal sealed class MainVerificationShardPlanner
         int laneCount,
         double targetSeconds,
         IReadOnlyDictionary<string, string>? projects = null,
-        int? executorSlots = null)
+        int? executorSlots = null,
+        IReadOnlySet<string>? hostOnly = null)
     {
         ArgumentNullException.ThrowIfNull(inventory);
         ArgumentNullException.ThrowIfNull(recentFailures);
@@ -72,8 +73,12 @@ internal sealed class MainVerificationShardPlanner
             return Pack(ordered, laneCount, targetSeconds);
 
         ArgumentOutOfRangeException.ThrowIfLessThan(executorSlots.Value, 1, nameof(executorSlots));
+        if (hostOnly is not null)
+            foreach (var name in hostOnly)
+                ValidateClassName(name, nameof(hostOnly));
+
         return MainVerificationProjectShardPacker.Pack(ordered.ToArray(), projects, laneCount,
-            executorSlots.Value, targetSeconds, MainVerificationShardDeadlineBound.PerGateFixedSeconds);
+            executorSlots.Value, targetSeconds, MainVerificationShardDeadlineBound.PerGateFixedSeconds, hostOnly);
     }
 
     private static void ValidateClassName(string name, string parameterName)

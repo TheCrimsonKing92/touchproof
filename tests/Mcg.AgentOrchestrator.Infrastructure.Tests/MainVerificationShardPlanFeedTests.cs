@@ -68,8 +68,10 @@ public sealed class MainVerificationShardPlanFeedTests
             Assert.Equal("passed", execution.Outcome);
             Assert.Equal(shard.Classes.Count, execution.ExecutedClassCount);
         }
-        Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=3 " +
-            "skipped-by-declaration=0 undiscoverable=0", Assert.Single(progress));
+        Assert.Collection(progress,
+            inventoryLine => Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=3 " +
+                "skipped-by-declaration=0 undiscoverable=0", inventoryLine),
+            plannedLine => Assert.StartsWith($"MAIN_VERIFICATION_SHARD_PLAN result=planned commit={commit} ", plannedLine));
     }
 
     [Fact]
@@ -86,8 +88,10 @@ public sealed class MainVerificationShardPlanFeedTests
         Assert.DoesNotContain(planned, name => name.StartsWith(Fixture.IncidentGuardClass + "+Controls+", StringComparison.Ordinal));
         string[] expected = [Green, Fixture.IncidentGuardClass, .. Fixture.IncidentHostOnlyClasses];
         Assert.Equal(expected.Order(StringComparer.Ordinal), planned.Order(StringComparer.Ordinal));
-        Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=5 " +
-            "skipped-by-declaration=0 undiscoverable=4", Assert.Single(progress));
+        Assert.Collection(progress,
+            inventoryLine => Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=5 " +
+                "skipped-by-declaration=0 undiscoverable=4", inventoryLine),
+            plannedLine => Assert.StartsWith($"MAIN_VERIFICATION_SHARD_PLAN result=planned commit={commit} ", plannedLine));
     }
 
     [Fact]
@@ -104,7 +108,7 @@ public sealed class MainVerificationShardPlanFeedTests
         var shard = Assert.Single(plan);
         Assert.Equal(inventory, shard.Classes);
         Assert.Equal(870d, shard.EstimatedSeconds);
-        Assert.Empty(progress);
+        Assert.StartsWith("MAIN_VERIFICATION_SHARD_PLAN result=planned commit=candidate ", Assert.Single(progress));
     }
 
     [Fact]
@@ -135,7 +139,7 @@ public sealed class MainVerificationShardPlanFeedTests
 
         Assert.NotNull(plan);
         Assert.Equal(32.5, Assert.Single(plan).EstimatedSeconds);
-        Assert.Empty(progress);
+        Assert.StartsWith("MAIN_VERIFICATION_SHARD_PLAN result=planned commit=candidate ", Assert.Single(progress));
     }
 
     [Fact]
@@ -163,7 +167,7 @@ public sealed class MainVerificationShardPlanFeedTests
         Assert.Equal(53400d, medians.Values.Sum());
         Assert.InRange(plan.Count, 1, 2);
         Assert.All(plan, shard => Assert.InRange(shard.EstimatedSeconds, 117d, 2400d));
-        Assert.Empty(progress);
+        Assert.StartsWith("MAIN_VERIFICATION_SHARD_PLAN result=planned commit=candidate ", Assert.Single(progress));
     }
 
     [Fact]
@@ -224,8 +228,10 @@ public sealed class MainVerificationShardPlanFeedTests
         var classes = plan.SelectMany(shard => shard.Classes).ToArray();
         Assert.Equal(Green, Assert.Single(classes));
         Assert.DoesNotContain(HostOnly, classes);
-        Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=1 " +
-            "skipped-by-declaration=0 undiscoverable=0", Assert.Single(progress));
+        Assert.Collection(progress,
+            inventoryLine => Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=1 " +
+                "skipped-by-declaration=0 undiscoverable=0", inventoryLine),
+            plannedLine => Assert.StartsWith($"MAIN_VERIFICATION_SHARD_PLAN result=planned commit={commit} ", plannedLine));
     }
 
     [Fact]
@@ -523,10 +529,13 @@ public sealed class MainVerificationShardPlanFeedTests
         {
             [Red] = "First", [Green] = "Second", [Skipped] = "Third", [HostOnly] = "Fourth"
         };
+        var progress = new List<string>();
         var feed = new MainVerificationShardPlanFeed(_ => (medians.Keys.ToArray(), 2),
-            () => medians, () => [], () => null, message => Assert.Fail(message), _ => projects, 1);
+            () => medians, () => [], () => null, progress.Add, _ => projects, 1);
 
         var plan = feed.Plan("commit");
+        Assert.Equal("MAIN_VERIFICATION_SHARD_PLAN result=planned commit=commit shardCount=3 projectSplit=true",
+            Assert.Single(progress));
 
         Assert.NotNull(plan);
         Assert.Collection(plan,
@@ -544,17 +553,99 @@ public sealed class MainVerificationShardPlanFeedTests
     {
         var inventory = new[] { Red, Green, Skipped };
         var medians = inventory.ToDictionary(name => name, _ => MainVerificationShardPlanFeed.TargetSeconds);
+        var progress = new List<string>();
         var feed = new MainVerificationShardPlanFeed(_ => (inventory, 2), () => medians, () => [], () => null,
-            message => Assert.Fail(message));
+            progress.Add);
         var expected = new MainVerificationShardPlanner().Plan(
             inventory.Select(name => new MainVerificationShardClass(name, medians[name])).ToArray(),
             [], [], 2, MainVerificationShardPlanFeed.TargetSeconds);
 
         var actual = feed.Plan("commit");
+        Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=planned commit=commit shardCount={expected.Count} " +
+            "projectSplit=false reason=no-executor-slots", Assert.Single(progress));
 
         Assert.NotNull(actual);
         Assert.Equal(expected.Select(s => s.EstimatedSeconds), actual.Select(s => s.EstimatedSeconds));
         Assert.All(expected.Zip(actual), pair => Assert.Equal<string>(pair.First.Classes, pair.Second.Classes));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(null)]
+    public void SharedSelectorUsesHostPoolAndReportsFirstPair(int? slots)
+    {
+        var map = new MainVerificationProjectMap();
+        map.Add(Red, "First");
+        map.Add(Green, "Second");
+        map.Add(Green, "Second");
+        map.Add(Skipped, "First");
+        map.Add(Skipped, "Second");
+        map.Add(Skipped, "Third");
+        Assert.False(map.Projects.ContainsKey(Skipped));
+
+        var cost = MainVerificationShardDeadlineBound.PerGateFixedSeconds;
+        var medians = new Dictionary<string, double> { [Red] = cost, [Green] = cost, [Skipped] = 10 };
+        var progress = new List<string>();
+        var feed = new MainVerificationShardPlanFeed(_ => (medians.Keys.ToArray(), 2, map),
+            () => medians, () => [], () => null, progress.Add, slots);
+
+        var plan = feed.Plan("commit");
+
+        Assert.NotNull(plan);
+        if (slots.HasValue)
+        {
+            Assert.Collection(plan,
+                first => Assert.Equal(Green, Assert.Single(first.Classes)),
+                host => Assert.Equal(Skipped, Assert.Single(host.Classes)),
+                last => Assert.Equal(Red, Assert.Single(last.Classes)));
+        }
+        else
+        {
+            Assert.Equal(new[] { Green, Skipped, Red }, Assert.Single(plan).Classes);
+        }
+        var split = slots.HasValue ? "shardCount=3 projectSplit=true" :
+            "shardCount=1 projectSplit=false reason=no-executor-slots";
+        Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=planned commit=commit {split} " +
+            $"sharedSelector={Skipped} sharedProject1=First sharedProject2=Second", Assert.Single(progress));
+    }
+
+    [Fact]
+    public void UniqueProjectsPreserveExecutorShardsAndSmallProjectPool()
+    {
+        var map = new MainVerificationProjectMap();
+        map.Add(Red, "First");
+        map.Add(Green, "Second");
+        map.Add(Skipped, "Third");
+        map.Add(HostOnly, "Fourth");
+        var cost = MainVerificationShardDeadlineBound.PerGateFixedSeconds;
+        var medians = new Dictionary<string, double>
+        {
+            [Red] = cost, [Green] = cost, [Skipped] = cost / 2d, [HostOnly] = cost / 2d
+        };
+        var progress = new List<string>();
+        var feed = new MainVerificationShardPlanFeed(_ => (medians.Keys.ToArray(), 2, map),
+            () => medians, () => [], () => null, progress.Add, 1);
+
+        var plan = feed.Plan("commit");
+
+        Assert.NotNull(plan);
+        Assert.Collection(plan,
+            first => Assert.Equal(Green, Assert.Single(first.Classes)),
+            host => Assert.Equal(new[] { HostOnly, Skipped }, host.Classes),
+            last => Assert.Equal(Red, Assert.Single(last.Classes)));
+        Assert.Equal("MAIN_VERIFICATION_SHARD_PLAN result=planned commit=commit shardCount=3 projectSplit=true",
+            Assert.Single(progress));
+    }
+
+    [Fact]
+    public void NoExecutorSlotsReportsReturnedShardCount()
+    {
+        var progress = new List<string>();
+        var feed = FromInventory([Red], new Dictionary<string, double> { [Red] = 10 }, progress);
+
+        Assert.NotNull(feed.Plan("candidate"));
+        Assert.Equal("MAIN_VERIFICATION_SHARD_PLAN result=planned commit=candidate shardCount=1 " +
+            "projectSplit=false reason=no-executor-slots", Assert.Single(progress));
     }
 
     private static string[] Inventory(int count) =>

@@ -5,23 +5,30 @@ internal static class MainVerificationProjectShardPacker
     internal static IReadOnlyList<MainVerificationShard> Pack(
         IReadOnlyList<MainVerificationShardClass> ordered,
         IReadOnlyDictionary<string, string> projects,
-        int hostLanes, int executorSlots, double targetSeconds, double fixedSeconds)
+        int hostLanes, int executorSlots, double targetSeconds, double fixedSeconds,
+        IReadOnlySet<string>? hostOnly = null)
     {
         var positions = new Dictionary<string, int>(StringComparer.Ordinal);
         var groups = new Dictionary<string, List<MainVerificationShardClass>>(StringComparer.OrdinalIgnoreCase);
+        var small = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in ordered)
         {
+            positions.Add(entry.FullName, positions.Count);
+            if (hostOnly?.Contains(entry.FullName) == true)
+            {
+                small.Add(entry.FullName);
+                continue;
+            }
+
             if (!projects.TryGetValue(entry.FullName, out var project) || string.IsNullOrWhiteSpace(project))
                 throw new ArgumentException($"Missing project for class '{entry.FullName}'.", nameof(projects));
 
-            positions.Add(entry.FullName, positions.Count);
             if (!groups.TryGetValue(project, out var classes))
                 groups.Add(project, classes = []);
             classes.Add(entry);
         }
 
         var shards = new List<MainVerificationShard>();
-        var small = new HashSet<string>(StringComparer.Ordinal);
         foreach (var classes in groups.Values)
         {
             if (MainVerificationShardPlanner.PredictWall(classes, executorSlots) < fixedSeconds)

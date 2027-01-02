@@ -8,8 +8,32 @@ using static Mcg.AgentOrchestrator.App.Orchestration.MainFullVerificationAttempt
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
+internal sealed class MainVerificationProjectMap
+{
+    private readonly Dictionary<string, string> projects = new(StringComparer.Ordinal);
+    private readonly HashSet<string> shared = new(StringComparer.Ordinal);
+
+    internal IReadOnlyDictionary<string, string> Projects => projects;
+    internal IReadOnlySet<string> Shared => shared;
+    internal (string Selector, string First, string Second)? FirstShared { get; private set; }
+
+    internal void Add(string name, string project)
+    {
+        if (shared.Contains(name) || projects.TryAdd(name, project))
+            return;
+
+        var first = projects[name];
+        if (StringComparer.OrdinalIgnoreCase.Equals(first, project))
+            return;
+
+        FirstShared ??= (name, first, project);
+        projects.Remove(name);
+        shared.Add(name);
+    }
+}
+
 internal sealed class MainVerificationShardPlanFeed(
-    Func<string, (IReadOnlyList<string> Classes, int LaneCount, IReadOnlyDictionary<string, string>? Projects)> readInventory,
+    Func<string, (IReadOnlyList<string> Classes, int LaneCount, MainVerificationProjectMap? Projects)> readInventory,
     Func<IReadOnlyDictionary<string, double>> readMedians,
     Func<IReadOnlyCollection<string>> readConfirmedFailures,
     Func<SelectedExecutionBackstopState?> readBackstop,
@@ -27,7 +51,14 @@ internal sealed class MainVerificationShardPlanFeed(
         : this(commit =>
         {
             var (classes, lanes) = readInventory(commit);
-            return (classes, lanes, executorSlots.HasValue ? readProjects?.Invoke(commit) : null);
+            MainVerificationProjectMap? map = null;
+            if (executorSlots.HasValue && readProjects?.Invoke(commit) is { } projects)
+            {
+                map = new();
+                foreach (var (name, project) in projects)
+                    map.Add(name, project);
+            }
+            return (classes, lanes, map);
         }, readMedians, readConfirmedFailures, readBackstop, progress, executorSlots)
     {
     }
@@ -114,7 +145,7 @@ internal sealed class MainVerificationShardPlanFeed(
             source = "plan-coverage";
             var failingClasses = failures.Select(test => ClassForFailure(test, names)).OfType<string>().ToArray();
             var plan = new MainVerificationShardPlanner().Plan(classes, failingClasses, landings, laneCount,
-                TargetSeconds, projects, executorSlots);
+                TargetSeconds, projects?.Projects, executorSlots, projects?.Shared);
             var planned = plan.SelectMany(shard => shard.Classes).ToArray();
             if (planned.Length != inventory.Count || !names.SetEquals(planned))
                 return Fallback(commit, source, "inventory and plan differ");
@@ -123,8 +154,19 @@ internal sealed class MainVerificationShardPlanFeed(
             // At the 2400-second predicted wall target, the 282-second fixed cost is about 10.5% of the combined budget.
             var bound = MainVerificationShardDeadlineBound.Apply(plan, AttemptTimeout, DeadlineReserve,
                 MainVerificationShardDeadlineBound.PerGateFixedSeconds);
-            return bound.Plan ?? Fallback(commit, source, FormattableString.Invariant(
-                $"shards={bound.ShardCount} largestShardSeconds={bound.LargestShardSeconds} budgetSeconds={bound.BudgetSeconds}"));
+            if (bound.Plan is not { } result)
+                return Fallback(commit, source, FormattableString.Invariant(
+                    $"shards={bound.ShardCount} largestShardSeconds={bound.LargestShardSeconds} budgetSeconds={bound.BudgetSeconds}"));
+
+            var split = projects is not null && executorSlots.HasValue;
+            var line = $"MAIN_VERIFICATION_SHARD_PLAN result=planned commit={commit} shardCount={result.Count} " +
+                (split ? "projectSplit=true" : executorSlots.HasValue
+                    ? "projectSplit=false reason=shared-selector"
+                    : "projectSplit=false reason=no-executor-slots");
+            if (projects?.FirstShared is { } shared)
+                line += $" sharedSelector={shared.Selector} sharedProject1={shared.First} sharedProject2={shared.Second}";
+            progress(ConductorDiagnosticText.BoundSingleLine(line));
+            return result;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
             JsonException or SqliteException or ArgumentException or InvalidOperationException or
@@ -224,7 +266,7 @@ internal sealed class MainVerificationShardPlanFeed(
         }).ToArray();
     }
 
-    private static (IReadOnlyList<string> Classes, int LaneCount, IReadOnlyDictionary<string, string>? Projects) ReadInventoryAtCommit(
+    private static (IReadOnlyList<string> Classes, int LaneCount, MainVerificationProjectMap? Projects) ReadInventoryAtCommit(
         OrchestratorWorkspace workspace, string commit, Action<string> progress)
     {
         if (!ConductorGitRevisionReader.IsValid(commit))
@@ -263,14 +305,14 @@ internal sealed class MainVerificationShardPlanFeed(
         }
     }
 
-    private static (HashSet<string> Classes, int LaneCount, IReadOnlyDictionary<string, string>? Projects)
+    private static (HashSet<string> Classes, int LaneCount, MainVerificationProjectMap? Projects)
         ReadUnattendedInventory(string checkout, string? projectHome,
         Dictionary<string, MainVerificationUnrunnableClassProof.Reason> dropped)
     {
         var settings = AcceptanceGateEngineSettings.Load(checkout, projectHome);
         var checks = settings.DeclaredDotnetTestChecks.GroupBy(check => check.Project!, StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(StringComparer.Ordinal);
-        Dictionary<string, string>? projects = new(StringComparer.Ordinal);
+        var projects = new MainVerificationProjectMap();
         foreach (var project in checks)
         {
             var check = DotnetStructuralCoverageDiscovery.BuildTrustedCheck(checkout, project.Key, project.ToArray());
@@ -287,11 +329,8 @@ internal sealed class MainVerificationShardPlanFeed(
                     throw new InvalidDataException($"Invalid discovery trait filter for '{project.Key}'.")).ToArray();
             foreach (var name in ReadUnattendedProjectInventory(checkout, project.Key, exclusions, dropped))
             {
-                // A selector shared across projects can only use the legacy inventory.
-                if (names.Add(name))
-                    projects?.Add(name, project.Key);
-                else if (projects is not null && projects[name] != project.Key)
-                    projects = null;
+                names.Add(name);
+                projects.Add(name, project.Key);
             }
         }
 
