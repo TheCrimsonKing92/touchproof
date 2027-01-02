@@ -118,7 +118,7 @@ internal sealed class ExecutorSlotController(string hostRoot, string executorsPa
             var eventWritten = appendEvent?.Invoke(eventRow) ?? events.AppendRequired("executor-slot-decision", null,
                 JsonSerializer.Serialize(new
                 {
-                    row.EvaluationId, row.ExecutorId, decision.Action, decision.CurrentSlots, decision.ProposedSlots,
+                    row.EvaluationId, row.ExecutorId, decision.Action, decision.Reason, decision.CurrentSlots, decision.ProposedSlots,
                     row.ApplicationStatus, eventRow.AuditStatus, decision.TotalSamples, decision.UnattributedSamples,
                     SamplesPerK = decision.Estimates.Select(e => e.Samples).ToArray()
                 }, ExecutorSlotDecisionLedger.JsonOptions), now);
@@ -141,10 +141,14 @@ internal sealed class ExecutorSlotController(string hostRoot, string executorsPa
     private static string RecordingSignature(ExecutorSlotDecisionRecord row)
     {
         var state = row.ControllerState;
-        // Compare substantive progress, never generated ids or clock-only state fields.
+        // An ordinary window hold can become a wait for jobs without any new evidence.
+        // A blocked bounded trial needs a record whenever its cause changes.
         return JsonSerializer.Serialize(new
         {
             row.Decision.Action, row.Decision.ProposedSlots, row.ApplicationStatus,
+            UnsafeReason = row.Decision.Reason.StartsWith("hold-bound-trial-unsafe:", StringComparison.Ordinal)
+                ? row.Decision.Reason : null,
+            state.HoldingSince,
             state.ObservedSlots, state.Settings, state.StableWindows, state.LastDirection,
             CompletedThrough = state.CompletedThrough?.AttemptId,
             PreviousWindow = WindowSignature(state.PreviousWindow),

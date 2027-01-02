@@ -28,8 +28,14 @@ internal static class ExecutorSlotDecision
                 .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal), estimates, window, baseline, candidate,
             progress, pinned ? initial : next);
 
-        if (currentSlots is < 1 or > 4) return Result("hold", currentSlots, "current-slots-outside-controller-bounds");
-        if (reset && state is not null) return Result("hold", currentSlots, "observed-setting-or-policy-changed");
+        ExecutorSlotDecisionResult Hold(string reason)
+        {
+            next = next with { HoldingSince = next.HoldingSince ?? now };
+            return Result("hold", currentSlots, reason);
+        }
+
+        if (currentSlots is < 1 or > 4) return Hold("current-slots-outside-controller-bounds");
+        if (reset && state is not null) return Hold("observed-setting-or-policy-changed");
         if (initial.Trial is { } trial)
         {
             if (trial.PriorSlots is < 1 or > 4 || trial.TargetSlots != currentSlots || Math.Abs(trial.TargetSlots - trial.PriorSlots) != 1)
@@ -45,15 +51,30 @@ internal static class ExecutorSlotDecision
                 return Result("hold", currentSlots, "trial-insufficient-comparable-evidence");
             var keep = candidate.Throughput > baseline.Throughput && candidate.Failures.NoWorseThan(baseline.Failures);
             var target = keep ? currentSlots : trial.PriorSlots;
-            next = initial with { ObservedSlots = target, Trial = null, StableWindows = 0,
+            next = initial with { ObservedSlots = target, Trial = null, StableWindows = 0, HoldingSince = null,
                 PreviousWindow = keep ? window : null,
                 CompletedThrough = watermark };
             return Result(keep ? "keep" : "revert", target,
                 keep ? "throughput-improved-without-failure-rate-rise" : "throughput-or-failure-rate-regressed");
         }
 
+        if (initial.HoldingSince is { } since && (now - since).TotalHours >= settings.MaximumHoldHours)
+        {
+            if (recent.Length == 0) return Hold("hold-bound-trial-unsafe:no-samples");
+            var pooled = estimates[currentSlots - 1];
+            if (pooled.Throughput is null)
+            {
+                var cause = pooled.Lanes.Single(l => l.Lane == Pool).Exclusion ?? "invalid-duration";
+                return Hold("hold-bound-trial-unsafe:" + cause);
+            }
+            // Keep the pooled estimate, but bound the attempt IDs persisted in each ledger window.
+            var basis = recent.Where(s => s.Concurrency == currentSlots).TakeLast(settings.JobsPerWindow).ToArray();
+            return StartTrial(MakeWindow(basis, pooled), "hold-bound-neighbour-trial",
+                "hold-bound-trial-unsafe:no-eligible-neighbour");
+        }
+
         var uncounted = recent.Where(s => initial.CompletedThrough?.Precedes(s) ?? true).ToArray();
-        if (uncounted.Length < settings.JobsPerWindow) return Result("hold", currentSlots, "insufficient-new-jobs");
+        if (uncounted.Length < settings.JobsPerWindow) return Hold("insufficient-new-jobs");
         var selectedWindow = uncounted.TakeLast(settings.JobsPerWindow).ToArray();
         var estimate = Estimate(selectedWindow, recent, currentSlots, settings);
         window = MakeWindow(selectedWindow, estimate);
@@ -71,23 +92,30 @@ internal static class ExecutorSlotDecision
         }
         next = initial with { StableWindows = stable, PreviousWindow = window,
             CompletedThrough = watermark };
-        if (estimate.Throughput is null) return Result("hold", currentSlots, "insufficient-duration-evidence");
-        if (stable < settings.StableWindows) return Result("hold", currentSlots, "accumulating-stable-windows");
+        if (estimate.Throughput is null) return Hold("insufficient-duration-evidence");
+        if (stable < settings.StableWindows) return Hold("accumulating-stable-windows");
+        return StartTrial(window, "stable-window-neighbour-trial", "no-improving-or-unmeasured-neighbour");
 
-        var neighbours = new[] { currentSlots - 1, currentSlots + 1 }.Where(k => k is >= 1 and <= 4).ToArray();
-        var better = neighbours.Select(k => (K: k, Pair: Compare(estimate, estimates[k - 1])))
-            .Where(item => item.Pair.Baseline.Throughput is { } b && item.Pair.Trial.Throughput > b &&
-                item.Pair.Trial.Failures.NoWorseThan(item.Pair.Baseline.Failures))
-            .OrderByDescending(item => item.Pair.Trial.Throughput).ThenBy(item => item.K).ToArray();
-        var unmeasured = neighbours.Where(k => Compare(estimate, estimates[k - 1]).Trial.Throughput is null)
-            .OrderBy(k => Math.Sign(k - currentSlots) == -initial.LastDirection ? 0 : 1).ToArray();
-        if (better.Length == 0 && unmeasured.Length == 0)
-            return Result("hold", currentSlots, "no-improving-or-unmeasured-neighbour");
-        var targetSlots = better.Length > 0 ? better[0].K : unmeasured[0];
-        var direction = Math.Sign(targetSlots - currentSlots);
-        next = next with { ObservedSlots = targetSlots, StableWindows = 0, LastDirection = direction,
-            Trial = new(window.Id, currentSlots, targetSlots, now, window) };
-        return Result(direction > 0 ? "trial-up" : "trial-down", targetSlots, "stable-window-neighbour-trial");
+        ExecutorSlotDecisionResult StartTrial(ExecutorSlotWindow basis, string reason, string unavailable)
+        {
+            var reference = basis.Estimate;
+            var neighbours = new[] { currentSlots - 1, currentSlots + 1 }.Where(k => k is >= 1 and <= 4).ToArray();
+            var better = neighbours.Select(k => (K: k, Pair: Compare(reference, estimates[k - 1])))
+                .Where(item => item.Pair.Baseline.Throughput is { } b && item.Pair.Trial.Throughput > b &&
+                    item.Pair.Trial.Failures.NoWorseThan(item.Pair.Baseline.Failures))
+                .OrderByDescending(item => item.Pair.Trial.Throughput).ThenBy(item => item.K).ToArray();
+            var unmeasured = neighbours.Where(k => Compare(reference, estimates[k - 1]).Trial.Throughput is null)
+                .OrderBy(k => Math.Sign(k - currentSlots) == -initial.LastDirection ? 0 : 1).ToArray();
+            if (better.Length == 0 && unmeasured.Length == 0)
+                return Hold(unavailable);
+            var targetSlots = better.Length > 0 ? better[0].K : unmeasured[0];
+            var direction = Math.Sign(targetSlots - currentSlots);
+            window = basis;
+            next = next with { ObservedSlots = targetSlots, StableWindows = 0, LastDirection = direction,
+                HoldingSince = null, CompletedThrough = watermark, PreviousWindow = basis,
+                Trial = new(basis.Id, currentSlots, targetSlots, now, basis) };
+            return Result(direction > 0 ? "trial-up" : "trial-down", targetSlots, reason);
+        }
     }
 
     private static ExecutorSlotWindow MakeWindow(ExecutorSlotSample[] samples, ExecutorSlotEstimate estimate) =>

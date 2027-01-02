@@ -4,4 +4,4 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed record ExecutorSlotControllerState(int ObservedSlots, ExecutorSlotControllerSettings Settings,
     int StableWindows = 0, ExecutorSlotWatermark? CompletedThrough = null,
     ExecutorSlotWindow? PreviousWindow = null, ExecutorSlotTrial? Trial = null,
-    int LastDirection = -1);
+    int LastDirection = -1, DateTimeOffset? HoldingSince = null);
