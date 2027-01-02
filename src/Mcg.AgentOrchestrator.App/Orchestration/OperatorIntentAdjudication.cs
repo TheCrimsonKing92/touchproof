@@ -274,36 +274,24 @@ internal sealed class OperatorIntentAdjudication(
     {
         var reason = Validate(goal, task, payload, shape, unresolvedReason, out retryCause,
             OperatorRouteNoteAdmission.Admits(task, intent), canRegatePassedHold, failedAttempt);
-        var caseE = (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal);
-        var driftRoute = retryCause == RetryCause.MainDriftConflict &&
-            task.RequiredRole == AgentRole.Developer &&
-            payload.Precedent?.StartsWith(
-                $"{ConductorStewardMainDriftDetector.CaseReference} trigger={goal.Id.Value}:{task.Id.Value}:",
-                StringComparison.Ordinal) == true &&
-            payload.Precedent.EndsWith($":{ConductorStewardTriggerKind.DeveloperMainDriftConflict}", StringComparison.Ordinal) &&
-            payload.EvidenceReferences?.Where(reference => reference?.StartsWith("steward-case=", StringComparison.Ordinal) == true)
-                .SequenceEqual([ConductorStewardMainDriftDetector.CaseReference]) == true;
-        stewardClose = intent.AuthenticationAssurance == StewardAssurance && shape == "close" &&
-            AdmitsStewardClose(goal, task, payload);
-        stewardRegate = intent.AuthenticationAssurance == StewardAssurance && shape == "reopen-regate" &&
-            (ConductorStewardCaseG.Admits(goal, task, payload, now) ||
-             ConductorStewardApparatusGateDetector.Admits(goal, payload));
-        var conductorRegate = stewardRegate && ConductorStewardCaseG.IsConductorRegate(intent) &&
+        var steward = intent.AuthenticationAssurance == StewardAssurance;
+        var action = steward
+            ? ConductorStewardActionPolicy.Classify(goal, task, payload, now)
+            : ConductorStewardActionPolicy.Unsupported;
+        stewardClose = shape == "close" && action.Allowed && AdmitsStewardClose(goal, task, payload, action);
+        stewardRegate = shape == "reopen-regate" && action.Allowed;
+        var conductorRegate = action == ConductorStewardActionPolicy.CaseG && ConductorStewardCaseG.IsConductorRegate(intent) &&
             ResolveHead(goal.Id) is { Length: > 0 } head &&
             string.Equals(payload.Precedent, $"{ConductorStewardCaseG.ConductorPrecedentPrefix}{head}",
                 StringComparison.OrdinalIgnoreCase) &&
             payload.EvidenceReferences.Contains($"branch-head={head}", StringComparer.OrdinalIgnoreCase);
-        var legacyRegate = stewardRegate &&
-            payload.Precedent?.StartsWith(ConductorStewardCaseG.StewardPrecedentPrefix, StringComparison.Ordinal) == true;
-        if (intent.AuthenticationAssurance == StewardAssurance &&
-            !conductorRegate &&
+        if (steward && !conductorRegate &&
             (intent.ActorKind != OperatorActorKind.Agent || intent.Actor != "steward" ||
              intent.Channel != "conductor-steward" ||
-             !(stewardClose || legacyRegate ||
-               stewardRegate && ConductorStewardApparatusGateDetector.Admits(goal, payload) ||
-               shape == "route" &&
-               (driftRoute || retryCause is (RetryCause.NewTestFinding or RetryCause.ContractClarification)) &&
-               (!caseE || ConductorStewardCaseEAdmission.AdmitsReviewerRetry(goal, task, payload, ResolveHead(goal.Id))))))
+             !(stewardClose || action == ConductorStewardActionPolicy.LegacyG || action == ConductorStewardActionPolicy.Apparatus ||
+               shape == "route" && retryCause is not null && action.Allowed &&
+               (action != ConductorStewardActionPolicy.ReviewerRetry ||
+                ConductorStewardCaseEAdmission.AdmitsReviewerRetry(goal, task, payload, ResolveHead(goal.Id))))))
             reason = "steward-capability-boundary";
         reversibility = ParseReversibility(payload.Reversibility, shape, out var invalidReversibility);
         if (reason is null && invalidReversibility)
@@ -313,8 +301,9 @@ internal sealed class OperatorIntentAdjudication(
         return reason;
     }
 
-    private bool AdmitsStewardClose(Goal goal, TaskSpec task, AdjudicateOperatorIntentPayload payload) =>
-        (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal)
+    private bool AdmitsStewardClose(Goal goal, TaskSpec task, AdjudicateOperatorIntentPayload payload,
+        ConductorStewardActionPolicy.Entry action) =>
+        action == ConductorStewardActionPolicy.CloseE
             ? ConductorStewardCaseEAdmission.Admits(goal, task, payload, ResolveHead(goal.Id))
             : regateIndex is not null && ConductorStewardCaseDAdmission.Admits(
                 goal, task, payload, ResolveHead(goal.Id), regateIndex.Read(), regateCap);

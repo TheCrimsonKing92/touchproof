@@ -5,7 +5,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal static class ExecutorSlotConcurrencyAttribution
 {
     internal static IReadOnlyList<ExecutorSlotSample> Build(IEnumerable<RemoteExecutorOutcomeRow> outcomes,
-        string executorId, DateTimeOffset since, DateTimeOffset now)
+        string executorId, DateTimeOffset since, DateTimeOffset now,
+        Func<RemoteExecutorOutcomeRow, double?>? plannedSeconds = null)
     {
         var rows = outcomes.Where(row => !string.IsNullOrWhiteSpace(row.ExecutorId) && row.ExecutorId == executorId &&
             row.Outcome is not ("not-eligible-exclusive-resource" or "late-after-fallback" or "executor-busy" or
@@ -28,7 +29,7 @@ internal static class ExecutorSlotConcurrencyAttribution
                         .Max(peak => peak.Count), 1, 4);
                 }
                 return new ExecutorSlotSample(row.GateAttemptId, row.Lane, row.ObservedAt, row.StartedAt, k,
-                    row.Outcome, row.RemoteSeconds);
+                    row.Outcome, row.RemoteSeconds, PlannedSeconds: plannedSeconds?.Invoke(row));
             }).ToArray();
     }
 }

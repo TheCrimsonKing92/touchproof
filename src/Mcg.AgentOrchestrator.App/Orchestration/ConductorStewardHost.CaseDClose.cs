@@ -26,8 +26,7 @@ internal sealed partial class ConductorStewardHost
         }
         if (version is null)
         {
-            _triggers.MarkServiced(stored.Key, "no-action", null);
-            Record(trigger, "no-action", "goal-version-unavailable", null, versionDetail);
+            SkipSubmission(stored, "goal-not-live", versionDetail);
             return;
         }
         var references = trigger.EvidenceReferences.Concat(adjudication.EvidenceReferences ?? [])
@@ -47,6 +46,7 @@ internal sealed partial class ConductorStewardHost
             Record(trigger, "no-action", "evidence-reference-unresolved", null, versionDetail);
             return;
         }
+        if (!AdmitSubmission(kernel, goal, task, stored, payload, versionDetail)) return;
         var intentId = Guid.NewGuid().ToString("N");
         var intent = _intents.EnqueueAsync(new OperatorIntentRecord(
             intentId, $"steward-{stored.Key}", OperatorIntentVerbs.Adjudicate,

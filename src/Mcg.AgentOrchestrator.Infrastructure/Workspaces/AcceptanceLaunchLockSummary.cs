@@ -15,7 +15,8 @@ internal static class AcceptanceLaunchLockSummary
         string output,
         string? stderr,
         string trxPath,
-        string? attemptPrefix)
+        string? attemptPrefix,
+        long? laneJobPeakBytes = null)
     {
         if (string.IsNullOrWhiteSpace(attemptPrefix))
         {
@@ -55,6 +56,9 @@ internal static class AcceptanceLaunchLockSummary
         var lines = new List<string> { summary };
         if (TryReadPid(summary, out var processId))
         {
+            if (laneJobPeakBytes is > 0 && processId > 0)
+                lines.Add(FormattableString.Invariant($"LAUNCH_LOCK_LANE_PEAK pid={processId} peak_job_bytes={laneJobPeakBytes}"));
+
             using var classReader = new StringReader(selectedOutput);
             while (classReader.ReadLine() is { } line)
                 if ((line.StartsWith(ByClassPrefix, StringComparison.Ordinal) ||

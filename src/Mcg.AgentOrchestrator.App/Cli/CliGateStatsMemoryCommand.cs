@@ -6,6 +6,9 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 internal static class CliGateStatsMemoryCommand
 {
     private const string MemoryKind = "LAUNCH_LOCK_MEMORY_BY_CLASS";
+    private const string PeakKind = "LAUNCH_LOCK_LANE_PEAK";
+    private readonly record struct Observation(long Heap, long Private, long PrivateEnd, long Peak);
+    private readonly record struct AttemptMemory(decimal Heap, decimal Private, long Peak, decimal Share);
     private static readonly Regex SummaryFile = new(
         @"^(?<attempt>.+-(?<time>\d{17})-[0-9a-f]{32})\.(?<lane>.+)\.launch-lock-summary\.txt$",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -27,7 +30,7 @@ internal static class CliGateStatsMemoryCommand
         var attempts = files.GroupBy(file => file.Attempt, StringComparer.Ordinal)
             .OrderByDescending(group => group.First().Time).ThenBy(group => group.Key, StringComparer.Ordinal)
             .Take(flags.GetValueOrDefault("--last", 10)).ToArray();
-        var totals = new Dictionary<string, List<(decimal Heap, decimal Private)>>(StringComparer.Ordinal);
+        var totals = new Dictionary<string, List<AttemptMemory>>(StringComparer.Ordinal);
         foreach (var attempt in attempts)
         {
             var paths = attempt.Select(file => file.Path).Order(StringComparer.Ordinal);
@@ -36,7 +39,13 @@ internal static class CliGateStatsMemoryCommand
             {
                 if (!totals.TryGetValue(group.Key, out var growth))
                     totals.Add(group.Key, growth = []);
-                growth.Add((group.Sum(pair => (decimal)pair.Value.Heap), group.Sum(pair => (decimal)pair.Value.Private)));
+                var representative = group.Select(pair => pair.Value)
+                    .Where(sample => sample.Peak > 0)
+                    .Select(sample => (sample.Peak, Share: (decimal)sample.PrivateEnd / sample.Peak))
+                    .DefaultIfEmpty()
+                    .MaxBy(sample => (sample.Share, sample.Peak));
+                growth.Add(new AttemptMemory(group.Sum(pair => (decimal)pair.Value.Heap),
+                    group.Sum(pair => (decimal)pair.Value.Private), representative.Peak, representative.Share));
             }
         }
 
@@ -46,8 +55,18 @@ internal static class CliGateStatsMemoryCommand
             .OrderByDescending(row => row.Heap).ThenBy(row => row.Class, StringComparer.Ordinal)
             .Take(flags.GetValueOrDefault("--top", 20));
         foreach (var row in ranking)
-            output.WriteLine(FormattableString.Invariant(
-                $"class={row.Class}\tgates={row.Gates}\tmedian_heap_growth_bytes={row.Heap:0.#}\tmedian_private_growth_bytes={row.Private:0.#}"));
+        {
+            var line = FormattableString.Invariant(
+                $"class={row.Class}\tgates={row.Gates}\tmedian_heap_growth_bytes={row.Heap:0.#}\tmedian_private_growth_bytes={row.Private:0.#}");
+            var qualifying = totals[row.Class].Where(attempt => attempt.Peak > 0).ToArray();
+            if (qualifying.Length > 0)
+            {
+                var peak = Median(qualifying.Select(attempt => (decimal)attempt.Peak));
+                var share = Math.Round(Median(qualifying.Select(attempt => attempt.Share)), 3, MidpointRounding.ToEven);
+                line += FormattableString.Invariant($"\tmedian_lane_peak_bytes={peak:0.#}\tmedian_private_end_share={share:0.000}");
+            }
+            output.WriteLine(line);
+        }
         output.WriteLine(FormattableString.Invariant($"attempts={attempts.Length}\tskipped={skipped}"));
     }
 
@@ -77,23 +96,39 @@ internal static class CliGateStatsMemoryCommand
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; return []; }
     }
 
-    private static Dictionary<(int Pid, string Class), (long Heap, long Private)> ReadObservations(
+    private static Dictionary<int, long> ReadPeaks(string[] lines)
+    {
+        var peaks = new Dictionary<int, long>();
+        foreach (var line in lines)
+        {
+            if (!line.StartsWith(PeakKind + " ", StringComparison.Ordinal)) continue;
+            var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 3 && tokens[1].StartsWith("pid=", StringComparison.Ordinal) &&
+                int.TryParse(tokens[1].AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && pid > 0 &&
+                ReadBytes(tokens[2], "peak_job_bytes=", out var peak) && peak > peaks.GetValueOrDefault(pid))
+                peaks[pid] = peak;
+        }
+        return peaks;
+    }
+
+    private static Dictionary<(int Pid, string Class), Observation> ReadObservations(
         IEnumerable<string> paths, ref int skipped)
     {
-        var observations = new Dictionary<(int Pid, string Class), (long Heap, long Private)>();
+        var observations = new Dictionary<(int Pid, string Class), Observation>();
         foreach (var path in paths)
         {
             string[] lines;
             try { lines = File.ReadAllLines(path); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; continue; }
 
+            var peaks = ReadPeaks(lines);
             var hasMemoryLine = false;
             foreach (var line in lines)
             {
                 if (line != MemoryKind && !line.StartsWith(MemoryKind + " ", StringComparison.Ordinal)) continue;
                 hasMemoryLine = true;
-                if (TryParse(line, out var key, out var growth))
-                    observations[key] = growth;
+                if (TryParse(line, out var key, out var observation))
+                    observations[key] = observation with { Peak = peaks.GetValueOrDefault(key.Pid) };
                 else
                     skipped++;
             }
@@ -102,10 +137,10 @@ internal static class CliGateStatsMemoryCommand
         return observations;
     }
 
-    private static bool TryParse(string line, out (int Pid, string Class) key, out (long Heap, long Private) growth)
+    private static bool TryParse(string line, out (int Pid, string Class) key, out Observation observation)
     {
         key = default;
-        growth = default;
+        observation = default;
         var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length != 7 || tokens[0] != MemoryKind ||
             !tokens[1].StartsWith("pid=", StringComparison.Ordinal) ||
@@ -118,7 +153,7 @@ internal static class CliGateStatsMemoryCommand
             !ReadBytes(tokens[6], "private_end_bytes=", out var privateEnd)) return false;
 
         key = (pid, tokens[2][6..]);
-        growth = (heapEnd - heapStart, privateEnd - privateStart);
+        observation = new Observation(heapEnd - heapStart, privateEnd - privateStart, privateEnd, 0);
         return true;
     }
 

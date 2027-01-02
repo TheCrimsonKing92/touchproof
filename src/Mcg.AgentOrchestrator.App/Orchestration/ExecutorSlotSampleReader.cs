@@ -11,6 +11,8 @@ internal sealed class ExecutorSlotSampleReader
 {
     private readonly List<RemoteExecutorOutcomeRow> _rows = [];
     private readonly HashSet<string> _inferred = new(StringComparer.Ordinal);
+    // Several lanes share a gate attempt, so retain the prediction by row identity.
+    private readonly Dictionary<RemoteExecutorOutcomeRow, double> _planned = new(ReferenceEqualityComparer.Instance);
     private long _offset;
     private byte[] _prefix = [];
     private string? _path;
@@ -61,10 +63,16 @@ internal sealed class ExecutorSlotSampleReader
             return ReadRecent(healthPath, executorId, since, now);
         }
         var cutoff = earliest < since ? earliest : since;
-        _rows.RemoveAll(row => row.ObservedAt < cutoff);
+        _rows.RemoveAll(row =>
+        {
+            if (row.ObservedAt >= cutoff) return false;
+            _planned.Remove(row);
+            return true;
+        });
         _retainedSince = cutoff;
         _inferred.IntersectWith(_rows.Select(row => row.GateAttemptId));
-        return ExecutorSlotConcurrencyAttribution.Build(_rows, executorId, since, now)
+        return ExecutorSlotConcurrencyAttribution.Build(_rows, executorId, since, now,
+            row => _planned.TryGetValue(row, out var seconds) ? seconds : null)
             .Select(sample => _inferred.Contains(sample.AttemptId) ? sample with { IntervalSource = "remote-duration" } : sample).ToArray();
     }
 
@@ -73,6 +81,7 @@ internal sealed class ExecutorSlotSampleReader
         _offset = 0;
         _prefix = [];
         _rows.Clear();
+        _planned.Clear();
         _inferred.Clear();
         _retainedSince = null;
     }
@@ -114,8 +123,12 @@ internal sealed class ExecutorSlotSampleReader
                 try { started = observed.AddSeconds(-remoteSeconds); _inferred.Add(id); }
                 catch (ArgumentOutOfRangeException) { started = null; }
             }
-            _rows.Add(new(observed, executor, id, focused ? "focused-evidence" : root.GetProperty("lane").GetString()!,
-                outcome, null, seconds, started));
+            var row = new RemoteExecutorOutcomeRow(observed, executor, id, focused ? "focused-evidence" : root.GetProperty("lane").GetString()!,
+                outcome, null, seconds, started);
+            _rows.Add(row);
+            if (!focused && root.TryGetProperty("planned_seconds", out var planned) &&
+                planned.ValueKind == JsonValueKind.Number && planned.TryGetDouble(out var prediction))
+                _planned.Add(row, prediction);
         }
         catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { }
     }

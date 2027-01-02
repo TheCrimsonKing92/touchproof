@@ -24,8 +24,7 @@ internal sealed partial class ConductorStewardHost
         }
         if (version is null)
         {
-            _triggers.MarkServiced(stored.Key, "no-action", null);
-            Record(trigger, "no-action", "goal-version-unavailable", null, versionDetail);
+            SkipSubmission(stored, "goal-not-live", versionDetail);
             return;
         }
         var references = trigger.EvidenceReferences.Concat(adjudication.EvidenceReferences ?? [])
@@ -55,6 +54,8 @@ internal sealed partial class ConductorStewardHost
             Refuse("evidence-reference-unresolved");
             return;
         }
+        if (!AdmitSubmission(kernel, goal, developer, stored, close, versionDetail) ||
+            !AdmitSubmission(kernel, goal, reviewer!, stored, retry, versionDetail)) return;
         var createdAt = _utcNow();
         var closeIntent = Enqueue(closeId, $"steward-{stored.Key}", developer, close, createdAt);
         // Idempotent recovery must bind the retry to the actual accepted close record.
