@@ -99,31 +99,49 @@ internal static class ExecutorSlotDecision
         ExecutorSlotEstimate? frozen = null)
     {
         var jobs = window.Where(s => s.Concurrency == k).ToArray();
-        var lanes = window.Select(s => s.Lane).Append("focused-evidence").Concat(frozen?.Lanes.Select(l => l.Lane) ?? [])
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(lane =>
-            {
-                var old = frozen?.Lanes.SingleOrDefault(l => l.Lane == lane);
-                var solo = Durations(soloPopulation.Where(s => s.Lane == lane && s.Concurrency == 1));
-                var durations = Durations(jobs.Where(s => s.Lane == lane));
-                var laneJobs = jobs.Count(s => s.Lane == lane);
-                var soloMedian = old?.SoloMedianSeconds ?? Median(solo);
-                var soloCount = old?.SoloSamples ?? solo.Length;
-                var median = Median(durations);
-                var exclusion = soloCount < settings.MinimumSoloSamples ? "insufficient-solo-samples" :
-                    durations.Length < settings.MinimumSamplesPerK ? "insufficient-k-samples" :
-                    soloMedian is not > 0 || median is not > 0 ? "invalid-duration" : null;
-                var slowdown = exclusion is null ? median / soloMedian : null;
-                if (slowdown is { } value && (!double.IsFinite(value) || value <= 0))
-                { slowdown = null; exclusion = "invalid-duration"; }
-                return new ExecutorSlotLaneEstimate(lane, soloCount, durations.Length, laneJobs, soloMedian, median,
-                    slowdown, exclusion is null ? laneJobs * soloMedian!.Value : 0, exclusion);
-            }).ToArray();
+        var soloJobs = soloPopulation.Where(s => s.Concurrency == 1).ToArray();
+        var baseline = frozen?.Lanes.SingleOrDefault(l => l.Lane == Pool);
+        // The existing ledger's seconds fields hold dimensionless observed/planned ratios for this pool.
+        var solo = NormalizedDurations(soloJobs);
+        var durations = NormalizedDurations(jobs);
+        var soloMedian = baseline?.SoloMedianSeconds ?? Median(solo);
+        var soloCount = baseline?.SoloSamples ?? solo.Length;
+        var median = Median(durations);
+        var exclusion = soloCount < settings.MinimumSoloSamples ? "insufficient-solo-samples" :
+            durations.Length < settings.MinimumSamplesPerK ? "insufficient-k-samples" :
+            soloMedian is not > 0 || median is not > 0 ? "invalid-duration" : null;
+        var slowdown = exclusion is null ? median / soloMedian : null;
+        if (slowdown is { } value && (!double.IsFinite(value) || value <= 0))
+        { slowdown = null; exclusion = "invalid-duration"; }
+
+        var lanes = new List<ExecutorSlotLaneEstimate>
+        {
+            new(Pool, soloCount, durations.Length, durations.Length, soloMedian, median,
+                slowdown, exclusion is null ? 1 : 0, exclusion)
+        };
+        foreach (var reason in new[] { "missing-planned-seconds", "invalid-planned-seconds" })
+        {
+            var rejected = jobs.Count(s => PredictionExclusion(s) == reason);
+            var rejectedSolo = soloJobs.Count(s => PredictionExclusion(s) == reason);
+            if (rejected + rejectedSolo > 0)
+                lanes.Add(new("excluded:" + reason, rejectedSolo, 0, rejected, null, null, null, 0, reason));
+        }
+        // Preserve lane counts for diagnostics only. Reserve synthetic row names for the estimator.
+        foreach (var group in jobs.GroupBy(s => s.Lane, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+        {
+            var name = group.Key;
+            if (name == Pool || name.StartsWith("excluded:", StringComparison.Ordinal) || name.StartsWith("lane:", StringComparison.Ordinal))
+                name = "lane:" + name;
+            lanes.Add(new(name, 0, 0, group.Count(), null, null, null, 0, "lane-report-only"));
+        }
         var failures = new ExecutorSlotFailureRates(jobs.Length, jobs.Count(s => s.Outcome == "lane-timeout"),
             jobs.Count(s => s.Outcome == "lease-expired"), jobs.Count(s => s.Outcome == "trx-incomplete"));
         return Aggregate(k, jobs.Length, failures, lanes);
     }
 
-    // Use identical lane membership AND work weights on both sides of every comparison.
+    private const string Pool = "pooled:planned-seconds-normalized";
+
+    // Only the normalized pool can participate, including when reading a legacy frozen window.
     internal static (ExecutorSlotEstimate Baseline, ExecutorSlotEstimate Trial) Compare(
         ExecutorSlotEstimate baseline, ExecutorSlotEstimate trial)
     {
@@ -134,9 +152,9 @@ internal static class ExecutorSlotDecision
         {
             var b = baseline.Lanes.SingleOrDefault(l => l.Lane == name);
             var t = trial.Lanes.SingleOrDefault(l => l.Lane == name);
-            var reason = b is null || t is null || b.Jobs == 0 || t.Jobs == 0
+            var reason = b is null || t is null || (name == Pool && (b.Jobs == 0 || t.Jobs == 0))
                 ? "lane-not-in-both-windows" : b.Exclusion ?? t.Exclusion;
-            var weight = reason is null ? (b!.Jobs + t!.Jobs) * b.SoloMedianSeconds!.Value : 0;
+            var weight = name == Pool && reason is null ? 1 : 0;
             left.Add((b ?? new(name, 0, 0, 0, null, null, null, 0, reason)) with { Weight = weight, Exclusion = reason });
             right.Add((t ?? new(name, 0, 0, 0, null, null, null, 0, reason)) with { Weight = weight, Exclusion = reason });
         }
@@ -155,9 +173,15 @@ internal static class ExecutorSlotDecision
         return new(k, count, slowdown, throughput, failures, lanes);
     }
 
-    private static double[] Durations(IEnumerable<ExecutorSlotSample> samples) => samples
-        .Where(s => s.Outcome == "accepted" && s.RemoteSeconds is > 0 && double.IsFinite(s.RemoteSeconds.Value))
-        .Select(s => s.RemoteSeconds!.Value).Order().ToArray();
+    private static string? PredictionExclusion(ExecutorSlotSample sample) =>
+        sample.PlannedSeconds is not { } planned ? "missing-planned-seconds" :
+        planned <= 0 || !double.IsFinite(planned) ? "invalid-planned-seconds" : null;
+
+    private static double[] NormalizedDurations(IEnumerable<ExecutorSlotSample> samples) => samples
+        .Where(s => s.Outcome == "accepted" && s.RemoteSeconds is > 0 && double.IsFinite(s.RemoteSeconds.Value) &&
+            PredictionExclusion(s) is null)
+        .Select(s => s.RemoteSeconds!.Value / s.PlannedSeconds!.Value)
+        .Where(value => value > 0 && double.IsFinite(value)).Order().ToArray();
 
     private static double? Median(double[] values) => values.Length == 0 ? null : values.Length % 2 == 1
         ? values[values.Length / 2] : values[values.Length / 2 - 1] / 2 + values[values.Length / 2] / 2;
