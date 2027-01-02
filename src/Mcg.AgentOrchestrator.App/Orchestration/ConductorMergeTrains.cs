@@ -27,6 +27,8 @@ internal sealed record ConductorMergeTrainRunResult(
     string Detail,
     GroupedLandingOutcome? LandingOutcome = null)
 {
+    internal bool GateStarted { get; init; }
+
     // The last recorded gate receipt is separate from the passed receipt eligible for landing.
     internal MergeTrainReceipt? RecordedReceipt { get; init; } = Receipt;
 }

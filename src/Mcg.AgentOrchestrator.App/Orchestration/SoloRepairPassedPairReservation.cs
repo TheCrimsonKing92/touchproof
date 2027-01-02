@@ -1,14 +1,24 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using static Mcg.AgentOrchestrator.App.Orchestration.ConductorBatchLoop;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class SoloRepairPassedPairReservation(
-    Func<ConductorDriver, Goal, GateReadyCandidateRevisionPair?>? readPassedPair = null)
+    Func<ConductorDriver, Goal, GateReadyCandidateRevisionPair?>? readPassedPair = null,
+    Func<ConductorDriver, MergeTrainAcceptanceStore?>? readStore = null)
 {
     internal const string HoldReason = "SoloRepairPassedPairReservation";
     internal const string CandidateUnavailableReason = "reserved solo acceptance candidate unavailable; retry on next conduct tick";
     internal const int TickBound = ConductorBatchLoop.ParallelAcceptanceOldestWaiterStallTickThreshold;
+
+    internal const int PassedPairReservationExpiryBound = 3;
+
+    private MergeTrainAcceptanceStore? Store(ConductorDriver driver) =>
+        readStore is null ? driver.MergeTrainReceiptStore : readStore(driver);
+
+    internal static PassedPairReservationStreak? DecideRelease(Func<GoalId, PassedPairReservationStreak> read, GoalId goal) =>
+        read(goal) is { Count: >= PassedPairReservationExpiryBound } streak ? streak : null;
 
     private readonly Dictionary<GoalId, GateReadyCandidateRevisionPair> _expiredPairs = new();
     private GateReadyCandidateRevisionPair? _pair;
@@ -16,13 +26,13 @@ internal sealed class SoloRepairPassedPairReservation(
     private readonly Queue<(GoalId Goal, GateReadyCandidateRevisionPair Pair)> _expiredSeats = new();
     internal SeatAttempt? CurrentSeat { get; private set; }
 
-    internal SeatAttempt? BeginGroupedPass(bool enabled, int tick, List<string> progress)
+    internal SeatAttempt? BeginGroupedPass(ConductorDriver driver, bool enabled, int tick, List<string> progress)
     {
         return CurrentSeat = enabled && _expiredSeats.TryPeek(out var seat)
-            ? new SeatAttempt(this, seat.Goal, seat.Pair, tick, progress) : null;
+            ? new SeatAttempt(this, Store(driver)?.ReservationStreakWriter, seat.Goal, seat.Pair, tick, progress) : null;
     }
 
-    internal sealed class SeatAttempt(SoloRepairPassedPairReservation owner, GoalId reserved,
+    internal sealed class SeatAttempt(SoloRepairPassedPairReservation owner, PassedPairReservationStreakTable? writer, GoalId reserved,
         GateReadyCandidateRevisionPair pair, int tick, List<string> progress)
     {
         private string? _filter;
@@ -71,7 +81,10 @@ internal sealed class SoloRepairPassedPairReservation(
         {
             if (owner.CurrentSeat != this) return;
             if (filter is not null)
+            {
+                writer?.Increment(reserved, filter);
                 RecordProgress(tick, progress, $"result=not-seated reserved={reserved.Value[..8]} filter={filter}");
+            }
             owner._expiredSeats.Dequeue();
             owner.CurrentSeat = null;
         }
@@ -138,7 +151,15 @@ internal sealed class SoloRepairPassedPairReservation(
         Func<Goal, SoloAcceptanceAdmission?>? evaluate, int tick, List<string> progress)
     {
         void Record(string text) => RecordProgress(tick, progress, text);
-        Observe(driver, heldGoal, orderedEligible, evaluate is null ? null : CanAcquire, Record);
+        var store = Store(driver);
+        List<(GoalId Goal, string Filter)> releases = [];
+        ObserveAcquisition(driver, heldGoal, orderedEligible, evaluate is null ? null : CanAcquire, Record,
+            store is null ? null : store.ReadReservationStreak, releases);
+        foreach (var (goal, filter) in releases)
+        {
+            Record($"result=released reason=repeated-unseated reserved={goal.Value[..8]} filter={filter}");
+            store!.ReservationStreakWriter!.MarkReported(goal);
+        }
         if (evaluate is null) EndTick(Record);
 
         bool CanAcquire(Goal goal, GateReadyCandidateRevisionPair pair)
@@ -156,8 +177,9 @@ internal sealed class SoloRepairPassedPairReservation(
         }
     }
 
-    private void Observe(ConductorDriver driver, Goal? heldGoal, IReadOnlyList<Goal> orderedEligible,
-        Func<Goal, GateReadyCandidateRevisionPair, bool>? canAcquire, Action<string> record)
+    internal void ObserveAcquisition(ConductorDriver driver, Goal? heldGoal, IReadOnlyList<Goal> orderedEligible,
+        Func<Goal, GateReadyCandidateRevisionPair, bool>? canAcquire, Action<string> record,
+        Func<GoalId, PassedPairReservationStreak>? read, List<(GoalId Goal, string Filter)> releases)
     {
         if (_resumeOrdinaryAdmission)
         {
@@ -175,8 +197,15 @@ internal sealed class SoloRepairPassedPairReservation(
         foreach (var goal in orderedEligible)
         {
             if (goal.Status != GoalStatus.Verified ||
-                ReadPassedPair(driver, goal, record) is not { } pair ||
-                _expiredPairs.GetValueOrDefault(goal.Id) == pair || !canAcquire(goal, pair))
+                ReadPassedPair(driver, goal, record) is not { } pair)
+                continue;
+            if (read is not null && DecideRelease(read, goal.Id) is { } streak)
+            {
+                if (!streak.Reported)
+                    releases.Add((goal.Id, streak.Filter ?? throw new InvalidDataException("Missing reservation exclusion filter.")));
+                continue;
+            }
+            if (_expiredPairs.GetValueOrDefault(goal.Id) == pair || !canAcquire(goal, pair))
                 continue;
 
             GoalId = goal.Id;
@@ -257,6 +286,23 @@ internal sealed class SoloRepairPassedPairReservation(
         return new(this, driver, GoalId, Age, width, tick, progress);
     }
 
+    internal void RecordTrainResult(ConductorDriver driver, ConductorMergeTrainSelection selection, ConductorMergeTrainRunResult run)
+    {
+        if (!run.GateStarted)
+        {
+            // Keep the queue head for the next tick. The second admission pass
+            // sees the held members filtered out and cannot judge this attempt.
+            CurrentSeat = null;
+            return;
+        }
+
+        CurrentSeat?.Resolve(run.MemberResults.Count > 0 ? null : "train-run-no-members");
+        if (Store(driver)?.ReservationStreakWriter is not { } writer) return;
+        foreach (var member in selection.Members)
+            if (run.MemberResults.ContainsKey(member.GoalId.Value))
+                writer.Reset(member.GoalId);
+    }
+
     internal void FinishTick(int tick, List<string> progress) => EndTick(text => RecordProgress(tick, progress, text));
 
     internal sealed class SoloAdmissionPass(SoloRepairPassedPairReservation reservation, ConductorDriver driver,
@@ -298,11 +344,13 @@ internal sealed class SoloRepairPassedPairReservation(
 
         internal void ConsumeIfAdmitted(Goal goal, ConductorParallelAcceptanceAttemptDecision decision)
         {
-            if (IsReserved(goal) && decision is
+            if (decision is
                 { Kind: ConductorParallelAcceptanceAttemptDecisionKind.Running } or
                 { Kind: ConductorParallelAcceptanceAttemptDecisionKind.Started, Attempt.Outcome: ConductorParallelAcceptanceAttemptOutcome.Running } or
                 { Kind: ConductorParallelAcceptanceAttemptDecisionKind.Completed, Run.Acceptance: not null })
             {
+                reservation.Store(driver)?.ReservationStreakWriter?.Reset(goal.Id);
+                if (!IsReserved(goal)) return;
                 _turnUsed = true;
                 reservation.Consume(goal.Id, Record);
             }

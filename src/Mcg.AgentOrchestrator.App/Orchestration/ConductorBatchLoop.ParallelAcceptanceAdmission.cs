@@ -240,7 +240,7 @@ internal sealed partial class ConductorBatchLoop
         HashSet<GoalId> changedGoalIds, Func<bool> suppressNewAcceptanceAdmission, bool drainAdmissionOnly)
     {
         var heldGoal = PassedPairReservation.FindHeldGoal(state.OrderedEligible);
-        var seat = PassedPairReservation.BeginGroupedPass(driver.MergeTrainsEnabled, tick, changedGoalLines);
+        var seat = PassedPairReservation.BeginGroupedPass(driver, driver.MergeTrainsEnabled, tick, changedGoalLines);
         seat?.Check(state.OrderedEligible, "not-grouped-eligible");
         if (!drainAdmissionOnly)
         {
@@ -354,7 +354,7 @@ internal sealed partial class ConductorBatchLoop
             MergeTrainFormationLeftOut.Record(trainSelection, bound.FormationGoals(state.CohortEligible), bound.LastLeftOut, tick, Progress);
             var trainRun = driver.RunMergeTrain(trainSelection, eligible, policy, runGateInBackground: true, gateOnly: drainAdmissionOnly);
             state.GroupedAdmissionOpen = trainRun.MemberResults.Count > 0;
-            PassedPairReservation.CurrentSeat?.Resolve(state.GroupedAdmissionOpen ? null : "train-run-no-members");
+            PassedPairReservation.RecordTrainResult(driver, trainSelection, trainRun);
             PassedMergeTrainReceiptAdmission.RecordMergeTrainResult(
                 trainSelection, eligible, policy, trainRun,
                 (goal, autonomy) => driver.TryHoldRepeatSoloAcceptance(goal, autonomy, bindingOnly: true),

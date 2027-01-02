@@ -57,7 +57,7 @@ public static class StoreSchemaRegistry
         new("solo-inherited-receipts", Persistence + "SoloInheritedReceiptStore.cs", SoloInheritedReceiptStore.FileName, "landing", 1);
 
     public static StoreSchemaEntry MergeTrainAcceptance { get; } =
-        new("merge-train-acceptance", Persistence + "MergeTrainAcceptanceStore.cs", "merge-train-acceptance.db", "cohort", 2);
+        new("merge-train-acceptance", Persistence + "MergeTrainAcceptanceStore.cs", "merge-train-acceptance.db", "cohort", 3);
 
     public static StoreSchemaEntry MultiRepositoryLandings { get; } =
         new("multi-repository-landings", "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/MultiRepositoryLandingRecordStore.cs", "multi-repository-landings.db", "landing", null);

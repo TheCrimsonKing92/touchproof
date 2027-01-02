@@ -142,6 +142,7 @@ public sealed class MergeTrainAcceptanceStore
                 """;
             command.ExecuteNonQuery();
             EnsureMemberIndex(connection, transaction);
+            PassedPairReservationStreakTable.EnsureSchema(connection, transaction);
             MergeTrainMemberRecheckStoreSetup.EnsureSchema(connection, transaction);
             if (state != StoreSchemaState.Current)
                 StoreSchemaVersions.UpgradeToCurrent(connection, StoreSchemaRegistry.MergeTrainAcceptance);
@@ -1071,6 +1072,14 @@ public sealed class MergeTrainAcceptanceStore
         return ReadBisectionOutcome(receiptId, trainId)
             ?? throw new InvalidOperationException("Stored bisection outcome belongs to a different train.");
     }
+
+    public PassedPairReservationStreak ReadReservationStreak(GoalId goal)
+    {
+        using var connection = Open();
+        return PassedPairReservationStreakTable.Read(connection, goal);
+    }
+
+    public PassedPairReservationStreakTable? ReservationStreakWriter => _readOnly ? null : new(Open, _clock);
 
     private SqliteConnection Open() => OpenConnection(_databasePath, _readOnly);
 

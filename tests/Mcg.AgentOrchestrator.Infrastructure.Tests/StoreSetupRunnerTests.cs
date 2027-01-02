@@ -287,7 +287,7 @@ public sealed class StoreSetupRunnerTests
         Assert.Equal(StoreSchemaRegistry.Backlog.CurrentVersion!.Value, backlog.Version);
         var mergeTrain = Assert.Single(results, result => result.StoreName == "merge-train-acceptance");
         Assert.Equal(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"), mergeTrain.DatabasePath);
-        Assert.Equal(2, mergeTrain.Version);
+        Assert.Equal(3, mergeTrain.Version);
         var soloReceipts = Assert.Single(results, result => result.StoreName == "solo-inherited-receipts");
         Assert.Equal(Path.Combine(workspace.OrchestratorDirectory, "solo-inherited-receipts.db"), soloReceipts.DatabasePath);
         Assert.Equal(1, soloReceipts.Version);

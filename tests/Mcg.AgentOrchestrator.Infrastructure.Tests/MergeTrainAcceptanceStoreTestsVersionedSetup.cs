@@ -33,13 +33,13 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
             using var connection = Open(path, SqliteOpenMode.ReadWrite);
             RunNonQuery(connection, scenario == "missing-record"
                 ? "DELETE FROM store_schema_versions WHERE store_name = 'merge-train-acceptance'"
-                : $"UPDATE store_schema_versions SET version = {(scenario == "older" ? 1 : 3)} WHERE store_name = 'merge-train-acceptance'");
+                : $"UPDATE store_schema_versions SET version = {(scenario == "older" ? 1 : 4)} WHERE store_name = 'merge-train-acceptance'");
         }
         var bytes = File.Exists(path) ? File.ReadAllBytes(path) : null;
 
         var error = Assert.Throws<InvalidOperationException>(() => MergeTrainAcceptanceStore.OpenReadOnly(path));
 
-        Assert.Equal($"Merge train acceptance store '{path}' schema is {state} (expected version 2); run setup.", error.Message);
+        Assert.Equal($"Merge train acceptance store '{path}' schema is {state} (expected version 3); run setup.", error.Message);
         if (scenario == "missing-file")
         {
             Assert.False(File.Exists(path));
@@ -59,9 +59,9 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
         using (var connection = Open(Db()))
         {
             Assert.Equal(OriginalTables.Concat(["merge_train_bisection_outcomes", "merge_train_guard_renewals",
-                    "merge_train_member_rechecks", "merge_train_receipt_members", "store_schema_versions"])
+                    "merge_train_member_rechecks", "merge_train_passed_pair_reservation_streaks", "merge_train_receipt_members", "store_schema_versions"])
                 .Order(StringComparer.Ordinal), Tables(connection));
-            Assert.Equal(2, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
+            Assert.Equal(3, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
         }
         Assert.Empty(MergeTrainAcceptanceStore.OpenReadOnly(Db()).ReadPassedReceiptsForGoal(Binding('a').GoalId));
         AssertSecondSetupUnchanged(Db());
@@ -111,7 +111,7 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
 
         using (var connection = Open(Db()))
         {
-            Assert.Equal(2, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
+            Assert.Equal(3, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
             Assert.Equal(rows, OriginalRows(connection));
             Assert.Contains("merge_train_member_rechecks", Tables(connection));
             Assert.Equal(hasRechecks ? "[[\"receipt\",\"train\",\"legacy-outcome\"]]" : "[]",
@@ -139,7 +139,7 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
             Assert.Equal(rows, OriginalRows(connection));
             Assert.Contains("merge_train_bisection_outcomes", Tables(connection));
             Assert.Contains("merge_train_guard_renewals", Tables(connection));
-            Assert.Equal(2, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
+            Assert.Equal(3, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
             AssertMembers(connection, receipts);
         }
         var bytes = File.ReadAllBytes(Db());
@@ -167,7 +167,7 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
                 DROP TABLE merge_train_receipt_members;
                 """);
             Assert.DoesNotContain("merge_train_receipt_members", Tables(connection));
-            Assert.Equal(2, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
+            Assert.Equal(3, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
             versions = RawRows(connection, "SELECT * FROM store_schema_versions ORDER BY store_name");
         }
 
@@ -175,7 +175,7 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
 
         using var current = Open(Db());
         AssertMembers(current, receipts);
-        Assert.Equal(2, StoreSchemaVersions.Read(current, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
+        Assert.Equal(3, StoreSchemaVersions.Read(current, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
         Assert.Equal(versions, RawRows(current, "SELECT * FROM store_schema_versions ORDER BY store_name"));
     }
 
@@ -212,7 +212,7 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(3)]
+    [InlineData(4)]
     public void Setup_RecordedVersion_UpgradesOlderAndLeavesNewerUntouched(int version)
     {
         MergeTrainAcceptanceStore.Setup(Db());
@@ -226,8 +226,8 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
         MergeTrainAcceptanceStore.Setup(Db());
 
         using var current = Open(Db());
-        Assert.Equal(version < 2 ? 2 : version, StoreSchemaVersions.Read(current, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
-        if (version > 2)
+        Assert.Equal(version < 3 ? 3 : version, StoreSchemaVersions.Read(current, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
+        if (version > 3)
         {
             Assert.DoesNotContain("merge_train_receipt_members", Tables(current));
             Assert.Equal(bytes, File.ReadAllBytes(Db()));
@@ -266,6 +266,7 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
             DROP TABLE merge_train_bisection_outcomes;
             DROP TABLE merge_train_guard_renewals;
             DROP TABLE merge_train_member_rechecks;
+            DROP TABLE merge_train_passed_pair_reservation_streaks;
             DROP TABLE merge_train_receipt_members;
             DROP TABLE store_schema_versions;
             DROP INDEX ix_merge_train_pass_reconciliation;

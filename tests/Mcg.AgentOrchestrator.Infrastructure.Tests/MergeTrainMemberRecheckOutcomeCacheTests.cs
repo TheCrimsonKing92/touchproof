@@ -17,7 +17,7 @@ public sealed class MergeTrainMemberRecheckOutcomeCacheTests : IDisposable
         Assert.Null(cache.Read(fixture.Receipt));
 
         using var connection = Open();
-        Assert.Equal(2, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
+        Assert.Equal(3, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
         Assert.Equal(StoreSchemaState.Current, StoreSchemaVersions.Verify(connection, StoreSchemaRegistry.MergeTrainAcceptance));
         Assert.Empty(MergeTrainAcceptanceStore.OpenReadOnly(Database).ReadReceiptsSince(DateTimeOffset.MinValue));
     }
@@ -57,7 +57,7 @@ public sealed class MergeTrainMemberRecheckOutcomeCacheTests : IDisposable
         using (var connection = Open())
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "UPDATE store_schema_versions SET version = 3 WHERE store_name = 'merge-train-acceptance'";
+            command.CommandText = "UPDATE store_schema_versions SET version = 4 WHERE store_name = 'merge-train-acceptance'";
             Assert.Equal(1, command.ExecuteNonQuery());
         }
         var bytes = File.ReadAllBytes(Database);

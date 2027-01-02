@@ -84,7 +84,7 @@ public sealed class StoreSchemaRegistryTests
         Assert.Equal("progressive-review-glance-circuit.db", StoreSchemaRegistry.ProgressiveReviewGlanceCircuit.Database);
         Assert.Equal(1, StoreSchemaRegistry.CollaborationItems.CurrentVersion);
         Assert.Equal("collaboration-items.db", StoreSchemaRegistry.CollaborationItems.Database);
-        Assert.Equal(2, StoreSchemaRegistry.MergeTrainAcceptance.CurrentVersion);
+        Assert.Equal(3, StoreSchemaRegistry.MergeTrainAcceptance.CurrentVersion);
         Assert.Equal("merge-train-acceptance.db", StoreSchemaRegistry.MergeTrainAcceptance.Database);
         Assert.Equal(1, StoreSchemaRegistry.DogfoodLog.CurrentVersion);
         Assert.Equal("dogfood-log.db", StoreSchemaRegistry.DogfoodLog.Database);
@@ -116,7 +116,7 @@ public sealed class StoreSchemaRegistryTests
             .Where(attribute => attribute.SourceFile == source));
         var owner = Assert.Single(StoreSchemaRegistry.Inventory.Where(entry => entry.StoreName == fragment.StoreName));
         Assert.Equal(StoreSchemaRegistry.MergeTrainAcceptance, owner);
-        Assert.Equal(2, owner.CurrentVersion);
+        Assert.Equal(3, owner.CurrentVersion);
     }
 
     [Fact]

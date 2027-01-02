@@ -359,6 +359,241 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
         Assert.DoesNotContain(fixture.Lines, entry => entry.Contains("result=not-seated"));
     }
 
+    private const string ReleaseLine = "result=released reason=repeated-unseated";
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void RepeatedUnseatedExpiries_ReleaseReservationOnce()
+    {
+        using var fixture = new Fixture(protectedHead: false, extraProtectedGoal: true);
+        RepeatExclusions(fixture, SoloRepairPassedPairReservation.PassedPairReservationExpiryBound);
+        AssertReleasedAtCapacity(fixture);
+        AssertReleasedAtCapacity(fixture);
+        var line = Assert.Single(fixture.Lines, entry => entry.Contains(ReleaseLine));
+        Assert.Contains($"reserved={fixture.Goals[3].Id.Value[..8]} filter=OwnerProtectedPath", line);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void RelaunchedReservation_KeepsReleaseWithoutSecondLine()
+    {
+        using var fixture = new Fixture(protectedHead: false, extraProtectedGoal: true);
+        RepeatExclusions(fixture, SoloRepairPassedPairReservation.PassedPairReservationExpiryBound);
+        AssertReleasedAtCapacity(fixture);
+        Assert.Single(fixture.Lines, entry => entry.Contains(ReleaseLine));
+        fixture.Lines.Clear();
+        fixture.Relaunch();
+        AssertReleasedAtCapacity(fixture);
+        AssertReleasedAtCapacity(fixture);
+        Assert.DoesNotContain(fixture.Lines, line => line.Contains(ReleaseLine));
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void Acquisition_QueuesReleaseWithoutMarkingItReported()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.Goals[0];
+        fixture.RecordPassedFinding(goal);
+        SeedRelease(fixture, goal);
+        var reservation = fixture.Loop.PassedPairReservation;
+        var reader = MergeTrainAcceptanceStore.OpenReadOnly(fixture.StorePath);
+        var before = File.ReadAllBytes(fixture.StorePath);
+        var releases = new List<(GoalId Goal, string Filter)>();
+
+        reservation.ObserveAcquisition(fixture.Driver, null, [goal], (_, _) => true,
+            fixture.Lines.Add, reader.ReadReservationStreak, releases);
+
+        Assert.Null(reservation.GoalId);
+        Assert.Equal((goal.Id, "OwnerProtectedPath"), Assert.Single(releases));
+        Assert.Equal(before, File.ReadAllBytes(fixture.StorePath));
+        Assert.False(fixture.Store.ReadReservationStreak(goal.Id).Reported);
+    }
+
+    private static void RepeatExclusions(Fixture fixture, int count)
+    {
+        // Keep the oldest waiter on the train so its solo priority cannot veto the train.
+        var goal = fixture.Goals[3];
+        for (var cycle = 1; cycle <= count; cycle++)
+        {
+            fixture.Trains.Clear();
+            fixture.Main = new string((char)('a' + cycle), 40);
+            ExpireReservation(fixture, goal);
+            // The train takes the only slot before the loop refreshes capacity for solo admission.
+            fixture.OccupySlotOnTrain = true;
+            fixture.Tick();
+            fixture.Occupied = false;
+            Assert.DoesNotContain(goal.Id, fixture.Solos);
+            Assert.DoesNotContain(goal.Id, Assert.Single(fixture.Trains));
+            Assert.Single(fixture.Lines, line => line.Contains("result=not-seated") && line.Contains("filter=OwnerProtectedPath"));
+            Assert.Equal(cycle, fixture.Store.ReadReservationStreak(goal.Id).Count);
+        }
+    }
+
+    private static void AssertReleasedAtCapacity(Fixture fixture)
+    {
+        fixture.Main = new string((char)(fixture.Main[0] + 1), 40);
+        var goal = fixture.Goals[3];
+        fixture.RecordPassedFinding(goal);
+        // Keep the episode alive across observations. A successful solo admission resets it.
+        fixture.Occupied = true;
+        var start = fixture.Lines.Count;
+        fixture.Tick();
+        var progress = fixture.Lines.Skip(start).ToArray();
+        Assert.Null(fixture.Loop.PassedPairReservation.GoalId);
+        Assert.DoesNotContain(progress, line => line.Contains("reason=solo-repair-passed-pair-reservation"));
+        Assert.Contains(progress, line => line.Contains("acceptance_width_1_reached"));
+        Assert.Equal(SoloRepairPassedPairReservation.PassedPairReservationExpiryBound,
+            fixture.Store.ReadReservationStreak(goal.Id).Count);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void StreakBelowBound_LeavesReservationUnchanged()
+    {
+        using var fixture = new Fixture(protectedHead: false, extraProtectedGoal: true);
+        RepeatExclusions(fixture, SoloRepairPassedPairReservation.PassedPairReservationExpiryBound - 1);
+        AssertCanReserve(fixture, fixture.Goals[3]);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void TrainSeat_ResetsStreakAndAllowsReservation()
+    {
+        using var fixture = new Fixture(protectedHead: false, goalCount: 4);
+        var goal = fixture.Goals[0];
+        fixture.RecordPassedFinding(goal);
+        SeedRelease(fixture, goal);
+        fixture.Tick();
+        Assert.Contains(goal.Id, Assert.Single(fixture.Trains));
+        Assert.Equal(0, fixture.Store.ReadReservationStreak(goal.Id).Count);
+        AssertCanReserve(fixture, goal);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void SoloAdmission_ResetsStreakAndAllowsReservation()
+    {
+        using var fixture = new Fixture(trainsEnabled: false, goalCount: 2);
+        var goal = fixture.Goals[0];
+        fixture.RecordPassedFinding(goal);
+        SeedRelease(fixture, goal);
+        fixture.Tick();
+        Assert.Contains(goal.Id, fixture.Solos);
+        Assert.Equal(0, fixture.Store.ReadReservationStreak(goal.Id).Count);
+        AssertCanReserve(fixture, goal);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void EnvironmentHoldBeforeTrainStart_PreservesReleasedStreak()
+    {
+        using var fixture = new Fixture(protectedHead: false, goalCount: 4) { EnvironmentHoldOnTrain = true };
+        var goal = fixture.Goals[0];
+        fixture.RecordPassedFinding(goal);
+        SeedRelease(fixture, goal);
+        fixture.Tick();
+
+        Assert.Contains(goal.Id, Assert.Single(fixture.Trains));
+        Assert.DoesNotContain(goal.Id, fixture.Solos);
+        Assert.Equal(SoloRepairPassedPairReservation.PassedPairReservationExpiryBound,
+            fixture.Store.ReadReservationStreak(goal.Id).Count);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void PreStartHold_KeepsExpiredSeatPendingAndPreservesStreak()
+    {
+        using var fixture = new Fixture(protectedHead: false, goalCount: 4) { EnvironmentHoldOnTrain = true };
+        var goal = ExpireWithStreak(fixture);
+        fixture.Tick();
+        Assert.Contains(goal.Id, Assert.Single(fixture.Trains));
+        Assert.DoesNotContain(fixture.Lines, line => line.Contains("result=not-seated"));
+        Assert.Equal(1, fixture.Store.ReadReservationStreak(goal.Id).Count);
+
+        var reservation = fixture.Loop.PassedPairReservation;
+        Assert.NotNull(reservation.BeginGroupedPass(fixture.Driver, true, 5, fixture.Lines));
+        fixture.EnvironmentHoldOnTrain = false;
+        fixture.Trains.Clear();
+        fixture.Tick();
+        AssertSeated(fixture, goal);
+        Assert.Null(reservation.BeginGroupedPass(fixture.Driver, true, 6, fixture.Lines));
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void InFlightGate_ResolvesExpiredSeatAndResetsStreak()
+    {
+        using var fixture = new Fixture(protectedHead: false, goalCount: 4) { InFlightOnTrain = true };
+        var goal = ExpireWithStreak(fixture);
+        fixture.Tick();
+        AssertSeated(fixture, goal);
+        fixture.BlockedCandidate = goal.Id;
+        fixture.Tick();
+        Assert.DoesNotContain(fixture.Lines, line => line.Contains("result=not-seated"));
+        Assert.Equal(0, fixture.Store.ReadReservationStreak(goal.Id).Count);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void FinishedGateWithReceipt_ResolvesExpiredSeatAndResetsStreak()
+    {
+        using var fixture = new Fixture(protectedHead: false, goalCount: 4) { RecordTrainReceipt = true };
+        var goal = ExpireWithStreak(fixture);
+        fixture.Tick();
+        AssertSeated(fixture, goal);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void StartedGateWithoutMembers_ResolvesExpiredSeatWithExclusion()
+    {
+        using var fixture = new Fixture(protectedHead: false, goalCount: 4);
+        var goal = ExpireWithStreak(fixture);
+        var reservation = fixture.Loop.PassedPairReservation;
+        Assert.NotNull(reservation.BeginGroupedPass(fixture.Driver, true, 4, fixture.Lines));
+        var run = new ConductorMergeTrainRunResult(null, new Dictionary<string, ConductorAdvanceResult>(), [], "empty");
+        reservation.RecordTrainResult(fixture.Driver, new([]), run);
+        Assert.NotNull(reservation.BeginGroupedPass(fixture.Driver, true, 5, fixture.Lines));
+        reservation.RecordTrainResult(fixture.Driver, new([]), run with { GateStarted = true });
+        Assert.Null(reservation.CurrentSeat);
+        Assert.Contains(fixture.Lines, line => line.Contains("filter=train-run-no-members"));
+        Assert.Equal(2, fixture.Store.ReadReservationStreak(goal.Id).Count);
+    }
+
+    private static Goal ExpireWithStreak(Fixture fixture)
+    {
+        var goal = fixture.Goals[3];
+        ExpireReservation(fixture, goal);
+        fixture.Store.ReservationStreakWriter!.Increment(goal.Id, "OwnerProtectedPath");
+        return goal;
+    }
+
+    private static void AssertSeated(Fixture fixture, Goal goal)
+    {
+        Assert.Contains(goal.Id, Assert.Single(fixture.Trains));
+        Assert.Null(fixture.Loop.PassedPairReservation.CurrentSeat);
+        Assert.Equal(0, fixture.Store.ReadReservationStreak(goal.Id).Count);
+        Assert.DoesNotContain(fixture.Lines, line => line.Contains("result=not-seated"));
+    }
+
+    private static void SeedRelease(Fixture fixture, Goal goal)
+    {
+        for (var i = 0; i < SoloRepairPassedPairReservation.PassedPairReservationExpiryBound; i++)
+            fixture.Store.ReservationStreakWriter!.Increment(goal.Id, "OwnerProtectedPath");
+    }
+
+    private static void AssertCanReserve(Fixture fixture, Goal goal)
+    {
+        fixture.Main = new string('f', 40);
+        fixture.RecordPassedFinding(goal);
+        fixture.Lines.Clear();
+        fixture.Occupied = true;
+        fixture.Tick();
+        Assert.Equal(goal.Id, fixture.Loop.PassedPairReservation.GoalId);
+        Assert.Contains(fixture.Lines, line => IsReservationHold(line, fixture.Goals[1], goal, 1));
+    }
+
     private static void ExpireReservation(Fixture fixture, Goal reserved)
     {
         fixture.RecordPassedFinding(reserved);
@@ -427,6 +662,10 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
         internal readonly ConductorDriver Driver;
         internal ConductorBatchLoop Loop = new();
         internal bool Occupied;
+        internal bool OccupySlotOnTrain;
+        internal bool EnvironmentHoldOnTrain;
+        internal bool InFlightOnTrain;
+        internal bool RecordTrainReceipt;
         internal GoalId? BlockedCandidate;
         internal string Main = new('a', 40);
         internal int SlotReads;
@@ -468,25 +707,64 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
                 runMergeTrain: (selection, _, policy) =>
                 {
                     Trains.Add(selection.Members.Select(member => member.GoalId).ToArray());
-                    return new(null, selection.Members.ToDictionary(member => member.GoalId.Value, member =>
+                    if (OccupySlotOnTrain) Occupied = true;
+                    if (EnvironmentHoldOnTrain)
+                    {
+                        const string reason = "Environment hold prevents grouped gate start.";
+                        return new(null, selection.Members.ToDictionary(member => member.GoalId.Value, member =>
+                            new ConductorAdvanceResult(member.GoalId.Value, member.GoalId.Value[..8], policy.Name,
+                                new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verifying, reason)
+                                { Owner = ConductorHoldOwner.Environment })), [], reason);
+                    }
+                    if (InFlightOnTrain)
+                    {
+                        const string detail = "train gate in flight";
+                        var decision = MergeTrainHoldPolicy.Evaluate(new(
+                            MergeTrainHoldPolicy.CohortGateInFlight, "train-id", detail)).ToRecord();
+                        var goals = selection.Members.Select(member => Kernel.GetGoal(member.GoalId)).ToArray();
+                        return new(null, MergeTrainLandingCompletion.Hold(goals, policy, detail, decision), [], detail)
+                            { GateStarted = true };
+                    }
+                    MergeTrainReceipt? receipt = null;
+                    if (RecordTrainReceipt)
+                    {
+                        var members = selection.BindMembers().Select(member => member.WithRebasedHead(member.BranchRevision)).ToArray();
+                        var identity = MergeTrainIdentity.Create(members, Main, new string('c', 40), "manifest");
+                        receipt = new("passed", identity, MergeTrainGateOutcome.Passed, DateTimeOffset.UtcNow, 1, [], 0, []);
+                    }
+                    return new(receipt, selection.Members.ToDictionary(member => member.GoalId.Value, member =>
                         new ConductorAdvanceResult(member.GoalId.Value, member.GoalId.Value[..8], policy.Name,
-                            new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, "admitted by train"))), [], "outcome=passed");
+                            new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, "admitted by train"))), [], "outcome=passed") { GateStarted = true };
                 });
         }
 
         private static string Branch(GoalId id) => id.Value.PadRight(40, 'b');
+
+        internal MergeTrainAcceptanceStore Store { get; private set; } = null!;
+
+        internal string StorePath => Path.Combine(_root, "merge-train-acceptance.db");
+
+        internal void Relaunch()
+        {
+            Store = new MergeTrainAcceptanceStore(StorePath);
+            Loop = new() { PassedPairReservation = new((_, subject) => ReadPassedPair(subject), _ => Store) };
+        }
 
         internal void RecordPassedFinding(Goal goal)
         {
             if (_repairStore is null)
             {
                 _repairStore = new SoloBaselineRepairStore(Path.Combine(_root, SoloBaselineRepairStore.FileName));
-                Loop = new() { PassedPairReservation = new((_, subject) => ReadPassedPair(subject)) };
+                Relaunch();
             }
             var finding = SoloRepairReplaySupport.Finding() with { Candidate = Branch(goal.Id), Main = Main, Baseline = Main };
             _repairStore.Retain(goal.Id.Value, [finding]);
-            _repairStore.ReserveGroup(finding.GroupKey, "{}");
-            _repairStore.AcknowledgeRepair(finding.GroupKey, GoalId.New().Value);
+            // The same test keeps its repair binding across main revisions.
+            if (_repairStore.ReadGroup(finding.GroupKey) is null)
+            {
+                _repairStore.ReserveGroup(finding.GroupKey, "{}");
+                _repairStore.AcknowledgeRepair(finding.GroupKey, GoalId.New().Value);
+            }
             SoloRepairWorkflowTests.RecordPassedValidation(_repairStore, finding, Main);
             Assert.Equal(new GateReadyCandidateRevisionPair(Branch(goal.Id), Main), ReadPassedPair(goal));
         }
