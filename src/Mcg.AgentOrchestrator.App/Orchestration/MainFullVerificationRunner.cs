@@ -13,8 +13,9 @@ internal sealed class MainFullVerificationRunner(
     Func<string, IEnumerable<MainFullVerificationReuseSource>>? readTrainSources = null,
     Func<MainVerificationRemoteShardRunner?>? remoteShards = null,
     DotnetBuildStorageRoot? confirmationStorageRoot = null, Action<TimeSpan>? confirmationSleep = null,
-    Action<CancellationToken>? waitForFallbackSlotRetry = null)
+    Action<CancellationToken>? waitForFallbackSlotRetry = null, ConductEventLogWriter? conductEvents = null)
 {
+    internal const string RemoteClaimEvent = "MAIN_VERIFICATION_REMOTE_CLAIM";
     internal const string EscapedFailureRecordingFailedEvent = "MainFullVerificationEscapedFailureRecordingFailed";
     private static readonly JsonSerializerOptions AttemptJson = new(JsonSerializerDefaults.Web);
 
@@ -36,21 +37,21 @@ internal sealed class MainFullVerificationRunner(
         IReadOnlyList<MainVerificationShard>? plan = null)
     {
         var shards = plan?.Select(shard => shard with { Classes = shard.Classes.ToArray() }).ToArray();
-        if (shards is { Length: > 0 } && ResolveRemoteShards() is { } remote)
+        var remote = shards is { Length: > 0 } ? ResolveRemoteShards() : null;
+        string? pinned = null;
+        if (shards is { Length: > 0 } && remote is not null)
         {
-            if (remote.TryClaim(commit, cancellationToken, out var reason) is { } claim)
+            if (ClaimForShard(cancellationToken) is { } claim)
                 return new((_, _) => throw new InvalidOperationException("A remote shard reservation requires a shard execution."),
                     claim, shards.Select((shard, index) => ReserveShardExecution(shard, index == 0 ? claim : null)).ToArray());
 
-            ReportRemoteNotRun(commit, reason);
+            RecordDecision(commit, "decision=host-fallback");
 
             Func<string?, CancellationToken, MainFullVerificationResult> ReserveShardExecution(
                 MainVerificationShard shard, MainVerificationRemoteShardRunner.Claim? reserved) =>
                 (previous, token) =>
                 {
-                    var laterClaimReason = "";
-                    using var claimed = reserved ?? remote.TryClaim(commit, token, out laterClaimReason);
-                    if (claimed is null) ReportRemoteNotRun(commit, laterClaimReason);
+                    using var claimed = reserved ?? ClaimForShard(token);
                     return Execute(commit, previous, null, token, shard, remote, claimed);
                 };
         }
@@ -63,9 +64,45 @@ internal sealed class MainFullVerificationRunner(
 
             return new((previous, token) => Execute(commit, previous, lease, token), lease,
                 shards.Select<MainVerificationShard, Func<string?, CancellationToken, MainFullVerificationResult>>(
-                    shard => (previous, token) => Execute(commit, previous, lease, token, shard)).ToArray());
+                    (shard, index) => (previous, token) =>
+                    {
+                        if (index == 0 || remote is null)
+                            return Execute(commit, previous, lease, token, shard);
+
+                        using var acquired = ClaimForShard(token);
+                        if (acquired is null)
+                        {
+                            RecordDecision(commit, "decision=host-fallback");
+                            return Execute(commit, previous, lease, token, shard);
+                        }
+                        return Execute(commit, previous, null, token, shard, remote, acquired);
+                    }).ToArray());
         }
         catch (DotnetBuildSlotsBusyException) { return null; }
+
+        MainVerificationRemoteShardRunner.Claim? ClaimForShard(CancellationToken token)
+        {
+            var preferred = Attempt(token, pinned is null ? "initial" : "pinned", pinned, null);
+            if (preferred is not null || pinned is null) return preferred;
+            return Attempt(token, "alternate", null, pinned);
+        }
+
+        MainVerificationRemoteShardRunner.Claim? Attempt(CancellationToken token, string tier,
+            string? preferred, string? excluded)
+        {
+            var acquired = remote!.TryClaim(commit, token, out var reason, preferred, excluded);
+            if (acquired is null)
+            {
+                ReportRemoteNotRun(commit, reason);
+                RecordDecision(commit, $"decision=refused tier={tier} reason={reason}");
+                return null;
+            }
+
+            pinned ??= acquired.Entry.Id;
+            var matchesPin = acquired.Entry.Id == pinned;
+            RecordDecision(commit, $"decision=claimed executor={acquired.Entry.Id} pinned={(matchesPin ? "true" : "false")}");
+            return acquired;
+        }
     }
 
     private DotnetBuildEnvironmentLease AcquireLocalLease(string commit, CancellationToken token, TimeSpan? timeout)
@@ -91,6 +128,15 @@ internal sealed class MainFullVerificationRunner(
         }
 
         return null;
+    }
+
+    private void RecordDecision(string commit, string detail)
+    {
+        try { conductEvents?.Append(RemoteClaimEvent, null, $"commit={commit} {detail}"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        {
+            (error ?? Console.Error.WriteLine)($"MAIN_VERIFICATION_REMOTE_CLAIM_LOG_FAILED commit={commit} error={ex.Message}");
+        }
     }
 
     private void ReportRemoteNotRun(string commit, string reason) =>
@@ -403,6 +449,7 @@ internal sealed class MainFullVerificationRunner(
                     }
                 }
 
+                RecordDecision(commit, "decision=host-fallback");
                 using var fallback = TryAcquireFallbackLease(commit, cancellationToken);
                 return fallback is null
                     ? new("incomplete", MainFullVerificationAttemptCoordinator.SlotUnavailable, FromRunException: true)

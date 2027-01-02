@@ -331,8 +331,114 @@ public sealed class MainVerificationRemoteShardTests
         return path;
     }
 
+    [Fact]
+    public void LaterShardStaysOnPinnedExecutorWhenOtherHoldsFewerSlots()
+    {
+        using var fixture = new Fixture();
+        RemoteLaneExecutorConfiguration configuration = new([new("exec-b", 60), new("exec-a", 60, Slots: 2)], ["tests"], null);
+        using var gate = fixture.GateFor(new("exec-b", 60));
+        Assert.Equal("exec-b", gate.TryClaimIdleExecutor()?.Id);
+        using var extra = fixture.GateFor(new("exec-a", 60, Slots: 2));
+        fixture.RunShards(configuration, [Green, Other], name =>
+        {
+            if (name != Other) return;
+            gate.Release("exec-b");
+            Assert.Equal("exec-a", extra.TryClaimIdleExecutor()?.Id);
+        });
+
+        Assert.Equal(new[] { ("exec-a", Green), ("exec-a", Other) }, fixture.RemoteAssignments());
+        Assert.Empty(fixture.Verifier.PrimaryCalls);
+    }
+
+    [Fact]
+    public void RefusedPinnedExecutorFallsToOtherExecutorThenHost()
+    {
+        using var fixture = new Fixture();
+        fixture.RunFallbackSequence();
+
+        Assert.Equal(new[] { ("exec-a", Green), ("exec-b", Other) }, fixture.RemoteAssignments());
+        Assert.Equal(new[] { Red }, fixture.Verifier.PrimaryCalls.SelectMany(classes => classes));
+        Assert.Contains($"MAIN_VERIFICATION_REMOTE_SHARD_NOT_RUN commit={fixture.Commit} reason=no-idle-executor",
+            fixture.Diagnostics);
+    }
+
+    [Fact]
+    public void EveryClaimDecisionIsRecordedAsConductEvent()
+    {
+        using var fixture = new Fixture();
+        fixture.RunFallbackSequence();
+
+        var prefix = $"MAIN_VERIFICATION_REMOTE_SHARD_NOT_RUN commit={fixture.Commit} reason=";
+        var reasons = fixture.Diagnostics.Where(line => line.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(line => line[prefix.Length..]).ToArray();
+        Assert.All(reasons, reason => Assert.Equal("no-idle-executor", reason));
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var decisions = File.ReadLines(fixture.EventPath)
+            .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, options)!)
+            .Where(record => record.EventKind == "MAIN_VERIFICATION_REMOTE_CLAIM")
+            .Select(record => record.Detail).ToArray();
+        var commit = $"commit={fixture.Commit}";
+        Assert.Equal(new[]
+        {
+            $"{commit} decision=claimed executor=exec-a pinned=true",
+            $"{commit} decision=refused tier=pinned reason=no-idle-executor",
+            $"{commit} decision=claimed executor=exec-b pinned=false",
+            $"{commit} decision=refused tier=pinned reason=no-idle-executor",
+            $"{commit} decision=refused tier=alternate reason=no-idle-executor",
+            $"{commit} decision=host-fallback"
+        }, decisions);
+        Assert.Equal(reasons, decisions.Where(detail => detail.Contains("decision=refused", StringComparison.Ordinal))
+            .Select(detail => detail.Split("reason=")[1]));
+    }
+
     private sealed class Fixture : IDisposable
     {
+        internal string EventPath => _workspace.Workspace.ConductEventsLogPath;
+
+        internal RemoteLaneCoordinator GateFor(RemoteLaneExecutorEntry entry) =>
+            new(new RemoteLaneExecutorConfiguration([entry], ["tests"], null),
+                new RemoteLaneCandidateIdentity(Guid.NewGuid().ToString("N"), Goal, Commit, "", Commit, ""),
+                Root, attemptPrefix: null, Fake, Clock, TimeSpan.FromSeconds(1), onOutcome: null);
+
+        internal IEnumerable<(string ExecutorId, string Class)> RemoteAssignments() =>
+            Fake.Requests.Select(request => (request.ExecutorId, new[] { Green, Other, Red }
+                .Single(name => request.Filter.Contains(name, StringComparison.Ordinal))));
+
+        internal void RunFallbackSequence()
+        {
+            RemoteLaneExecutorConfiguration configuration = new([new("exec-a", 60), new("exec-b", 60)], ["tests"], null);
+            using var gate = GateFor(new("exec-a", 60));
+            using var alternate = GateFor(new("exec-b", 60));
+            Verifier.Verify = owner => Verification(owner, (Red, true));
+            RunShards(configuration, [Green, Other, Red], name =>
+            {
+                if (name == Other) Assert.Equal("exec-a", gate.TryClaimIdleExecutor()?.Id);
+                if (name == Red) Assert.Equal("exec-b", alternate.TryClaimIdleExecutor()?.Id);
+            });
+        }
+
+        internal void RunShards(RemoteLaneExecutorConfiguration configuration, string[] classes, Action<string> beforeShard)
+        {
+            var workspace = _workspace.Workspace;
+            var remote = new MainVerificationRemoteShardRunner(workspace, configuration, _ => Fake, Clock, TimeSpan.FromMilliseconds(1));
+            Fake.Submit = (request, _) => SubmitResult(request,
+                (classes.Single(name => request.Filter.Contains(name, StringComparison.Ordinal)), true));
+            var acceptance = new ConductorParallelAcceptanceAttemptCoordinator(workspace.OrchestratorDirectory,
+                "main", executionDirectory: Root, buildStorageRoot: _storage);
+            var runner = new MainFullVerificationRunner(workspace, Verifier, acceptance, _landings, Ledger, Diagnostics.Enqueue,
+                remoteShards: () => remote, conductEvents: new ConductEventLogWriter(EventPath));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var plan = classes.Select(name => new MainVerificationShard([name], 1)).ToArray();
+            var run = Assert.IsType<MainFullVerificationRun>(runner.TryReserve(Commit, timeout.Token, plan));
+            using var lease = run.Lease;
+            foreach (var (name, execute) in classes.Zip(run.ShardExecutions!))
+            {
+                beforeShard(name);
+                var result = execute(_base, timeout.Token);
+                Assert.Equal("passed", result.Outcome);
+            }
+        }
+
         private readonly ConductorStartSupport.Fixture _workspace = new();
         private readonly IsolatedBuildSlotGridScope _grid;
         private readonly DotnetBuildStorageRoot _storage;
