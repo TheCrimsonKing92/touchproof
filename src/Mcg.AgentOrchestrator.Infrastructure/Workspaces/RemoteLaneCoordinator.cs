@@ -496,7 +496,18 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         var binding = HostTestSettings.ForExecutor(check.Name, executorId);
         return new(executorId, _cache.AttemptId, _cache.GoalId, check.Name, check.Project!, filter,
             GoalAcceptanceVerifier.ShortHash(filter), _cache.VerifyingCommitSha, _cache.CandidateTreeSha,
-            _cache.MainSha, _cache.ManifestIdentity, TestSettings: binding.Settings, TestSettingsHost: binding.Host);
+            _cache.MainSha, _cache.ManifestIdentity, TestSettings: binding.Settings, TestSettingsHost: binding.Host,
+            PlannedSeconds: PlanTimeSeconds(check));
+    }
+
+    private static double? PlanTimeSeconds(Check check)
+    {
+        // A narrowed selection can retain the original lane's packer estimates.
+        if (check.SelectedCosts is { } costs)
+            return costs.FallbackClasses is not { Count: > 0 } && costs.Seconds > 0 && double.IsFinite(costs.Seconds)
+                ? costs.Seconds : null;
+        return check.PackerWallSeconds.HasValue && check.EstimatedSerialSeconds > 0 && double.IsFinite(check.EstimatedSerialSeconds)
+            ? check.EstimatedSerialSeconds : null;
     }
 
     internal RemoteLaneRequest CreateRequest(string lane, string project, string filter,
@@ -904,7 +915,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             RemoteTestHostCpuSeconds: usage?.TestHostCpuSeconds, RemoteTestHostPeakWorkingSetBytes: usage?.TestHostPeakWorkingSetBytes,
             RemoteAvailableMemoryMbMin: usage?.AvailableMemoryMbMin, RemoteResourceSamples: usage?.ResourceSamples,
             Phases: phases,
-            TestHostBudget: request.TestHostBudget, Admission: admission,
+            TestHostBudget: request.TestHostBudget, Admission: admission, PlannedSeconds: request.PlannedSeconds,
             RemoteExecutedCount: code == RemoteLaneOutcomeCode.RemoteRed ? verdict?.ExecutedTestCount : null,
             RemoteFailingTests: code != RemoteLaneOutcomeCode.RemoteRed ? null :
                 failing is { Count: > 0 } ? failing : verdict?.FailingTestIdentities)

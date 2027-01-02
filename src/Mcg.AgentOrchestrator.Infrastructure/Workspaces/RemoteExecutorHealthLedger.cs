@@ -40,7 +40,8 @@ internal sealed record RemoteExecutorHealthRecord(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? LocalFailingTests = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Agreement = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgreementReason = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RemoteLaneAdmissionRecord? Admission = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RemoteLaneAdmissionRecord? Admission = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? PlannedSeconds = null)
 {
     [JsonPropertyName("ignored_trx")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
