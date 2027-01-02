@@ -206,7 +206,15 @@ internal static class GitCli
     internal static GitResult RunWithUtf8Output(string workingDirectory, params string[] args) =>
         RunExecutableCore("git", workingDirectory, null, null, args,
             Volatile.Read(ref CompletionObserver), TimeProvider.System,
-            configureStart: start => start.StandardOutputEncoding = Encoding.UTF8);
+            configureStart: start => start.StandardOutputEncoding = Utf8WithoutBom);
+
+    private static readonly Encoding Utf8WithoutBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+    internal static void DefaultOutputEncodingsToUtf8(ProcessStartInfo startInfo)
+    {
+        startInfo.StandardOutputEncoding ??= Utf8WithoutBom;
+        startInfo.StandardErrorEncoding ??= Utf8WithoutBom;
+    }
 
     internal static string[] GetRelativeWorktreeGitArguments(string workingDirectory)
     {
@@ -349,6 +357,7 @@ internal static class GitCli
             }
 
             configureStart?.Invoke(startInfo);
+            DefaultOutputEncodingsToUtf8(startInfo);
             // Read-only commands (status/diff/log) skip the index.lock, so recovery inspection can
             // never take or block on it; write commands take their required locks regardless.
             var useConsolePolicy = ApplyLaunchSettings(startInfo, readCommand: true);

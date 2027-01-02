@@ -6,6 +6,47 @@ using Xunit;
 public sealed class GateStatsMemoryTests : CliTaskQueryTestSupport
 {
     [Fact]
+    public void Memory_ReportsIndependentPeakAndShareMediansWithinEachLane()
+    {
+        using var fixture = new Fixture();
+        fixture.Write(1, "alpha", Line(42, "A", 100, 1000), Line(42, "B", 50, 0),
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=4000");
+        fixture.Write(2, "alpha", "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=8001",
+            Line(42, "A", 300, 5000), Line(42, "B", 10, 1400));
+        fixture.Write(3, "alpha", "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=5000",
+            "LAUNCH_LOCK_LANE_PEAK pid=51 peak_job_bytes=999999", Line(42, "A", 200, 0));
+        fixture.Write(3, "gamma", Line(42, "C", 1, 0));
+
+        Assert.Equal(new[]
+        {
+            "class=A\tgates=3\tmedian_heap_growth_bytes=200\tmedian_private_growth_bytes=1000\tmedian_lane_peak_bytes=5000\tmedian_private_end_share=0.500",
+            "class=B\tgates=2\tmedian_heap_growth_bytes=30\tmedian_private_growth_bytes=700\tmedian_lane_peak_bytes=6000.5\tmedian_private_end_share=0.275",
+            "class=C\tgates=1\tmedian_heap_growth_bytes=1\tmedian_private_growth_bytes=0",
+            "attempts=3\tskipped=0"
+        }, fixture.Report());
+    }
+
+    [Fact]
+    public void Memory_SelectsHighestShareThenLargerPeakPerAttempt()
+    {
+        using var fixture = new Fixture();
+        fixture.Write(1, "alpha", "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=4000",
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=1000",
+            "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=9000 extra",
+            Line(42, "A", 10, 1000), Line(42, "B", 20, 0));
+        fixture.Write(1, "beta", "LAUNCH_LOCK_LANE_PEAK pid=51 peak_job_bytes=2000",
+            Line(51, "A", 100, 0), Line(51, "B", 10, 2000));
+        fixture.Write(2, "legacy", "LAUNCH_LOCK_LANE_PEAK pid=42 peak_job_bytes=0", Line(42, "A", 10, 0));
+
+        Assert.Equal(new[]
+        {
+            "class=A\tgates=2\tmedian_heap_growth_bytes=60\tmedian_private_growth_bytes=500\tmedian_lane_peak_bytes=4000\tmedian_private_end_share=0.500",
+            "class=B\tgates=1\tmedian_heap_growth_bytes=30\tmedian_private_growth_bytes=2000\tmedian_lane_peak_bytes=2000\tmedian_private_end_share=1.500",
+            "attempts=2\tskipped=0"
+        }, fixture.Report());
+    }
+
+    [Fact]
     public void Memory_RanksAttemptMediansAndSkipsMalformedRows()
     {
         using var fixture = new Fixture();
