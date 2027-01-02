@@ -159,9 +159,17 @@ internal sealed partial class ConductorBoardFillHost
             if (epicMembers is null) admission = (false, null);
         }
         var stopped = BoardFillConsecutiveNonDraftRounds.StoppedItems(rounds, now);
+        var unfileable = BoardFillUnfileableDraftRounds.StoppedItems(items, history);
+        var allStops = stopped;
+        if (unfileable.Count > 0)
+        {
+            var merged = new Dictionary<string, int>(stopped, StringComparer.Ordinal);
+            foreach (var (id, stop) in unfileable) merged.TryAdd(id, stop.Count);
+            allStops = merged;
+        }
         var excluded = ConductorBoardFillDraftStore.AlreadyDrafted(items, observedMain, history);
-        var bypassed = BoardFillSelectionReport.PinnedExclusions(items, excluded, stopped, history, observedMain);
-        excluded.UnionWith(stopped.Keys);
+        var bypassed = BoardFillSelectionReport.PinnedExclusions(items, excluded, allStops, history, observedMain);
+        excluded.UnionWith(allStops.Keys);
         Func<BacklogItem, BacklogReadiness>? readiness = null;
         var evaluate = ConductorTickStepLedger.CountReadinessEvaluations(item => ConductorTickStepLedger.MeasureBoardFill(
             ConductorTickStepLedger.BoardFillReadiness, () => (readiness ??= _readiness(kernel, items))(item)));
@@ -171,7 +179,7 @@ internal sealed partial class ConductorBoardFillHost
         if (!admission.Allowed) return admission.Reason;
 
         var preferredOrder = ReadPreferredOrder(items, now);
-        ReportStoppedItems(items, stopped, now);
+        ReportStoppedItems(items, stopped, unfileable, now);
         if (BoardFillFailureBreaker.Evaluate(rounds, now) is { } backoff)
         {
             var detail = $"BOARD_FILL_BACKOFF consecutive={backoff.ConsecutiveCount} " +
@@ -206,8 +214,8 @@ internal sealed partial class ConductorBoardFillHost
         _running = _store.Begin(item, now, choice.EpicId, choice.Why);
         var report = BoardFillSelectionReport.Build(items, bypassed, candidates, ordered, preferredOrder, item);
         _events.AppendRequired("BOARD_FILL_SELECTION", null, report, now);
-        // Only immutable identity crosses the thread boundary; the model never reads the live kernel.
-        _round = Task.Run(() => RunRoundAsync(item.Id));
+        var feedback = BoardFillUnfileableDraftRounds.RedraftFeedback(history.ForItem(item.Id));
+        _round = Task.Run(() => RunRoundAsync(item.Id, feedback));
         return null;
     }
 
@@ -267,7 +275,8 @@ internal sealed partial class ConductorBoardFillHost
     }
 
     private void ReportStoppedItems(IReadOnlyList<BacklogItem> items,
-        IReadOnlyDictionary<string, int> stopped, DateTimeOffset now)
+        IReadOnlyDictionary<string, int> stopped,
+        IReadOnlyDictionary<string, BoardFillUnfileableDraftRounds.Stop> unfileable, DateTimeOffset now)
     {
         var day = now.UtcDateTime.Date;
         if (_stoppedReportDay != day)
@@ -277,9 +286,20 @@ internal sealed partial class ConductorBoardFillHost
         }
         foreach (var item in items.Where(item => item.Status == BacklogItemStatus.Open))
         {
-            if (!stopped.TryGetValue(item.Id, out var count) || _reportedStoppedItems.Contains(item.Id)) continue;
+            if (_reportedStoppedItems.Contains(item.Id)) continue;
+            var nonDraft = stopped.TryGetValue(item.Id, out var count);
+            if (!nonDraft && !unfileable.ContainsKey(item.Id)) continue;
             var detail = $"BOARD_FILL_ITEM_STOPPED backlog={item.Id[..Math.Min(8, item.Id.Length)]} " +
-                $"item={item.Id} consecutive={count} reason=consecutive-non-draft-rounds";
+                $"item={item.Id} ";
+            if (nonDraft)
+                detail += $"consecutive={count} reason=consecutive-non-draft-rounds";
+            else
+            {
+                var stop = unfileable[item.Id];
+                detail += OneLineText.Flatten(
+                    $"consecutive={stop.Count} reason=repeated-unfileable-draft check={stop.Check} draft={stop.DraftPath ?? "none"} detail={stop.Reason}",
+                    new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false));
+            }
             if (_events.AppendRequired("board-fill-draft", null, detail, now))
                 _reportedStoppedItems.Add(item.Id);
         }

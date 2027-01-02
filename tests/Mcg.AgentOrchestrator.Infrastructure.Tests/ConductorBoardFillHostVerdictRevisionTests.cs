@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -9,6 +10,38 @@ public sealed class ConductorBoardFillHostVerdictRevisionTests
     private const string PreflightReason = "preflight:missing-test-removal-bullet";
     private static string Revised => BoardFillAssessmentTestFixture.Brief.Replace(
         "`src/Feature/File.cs:1` declares the feature.", "`src/Feature/File.cs:17` declares the corrected feature.");
+
+    [Fact]
+    public async Task RedraftPromptCarriesStoredFailures()
+    {
+        using var h = new BoardFillAssessmentTestFixture();
+        var prior = h.Store.Begin(h.Item, h.Clock.UtcNow.AddDays(-1));
+        h.Store.Finish(prior, h.Draft() with { DraftPath = "previous.md",
+            Checks = [new("cost-goal-outcome-metric", false, "stored measurement defect")] }, h.Clock.UtcNow.AddDays(-1));
+        h.Store.Assess(prior.Id, new(BoardFillAssessmentTestFixture.Verified, [], BoardFillAssessmentTestFixture.NoDepends,
+            false, ["structural:cost-goal-outcome-metric", "verification:failed stored evidence"]));
+        string? prompt = null;
+        var host = new ConductorBoardFillHost(h.Store, (_, _) => h.Draft() with
+            { Checks = [new("cost-goal-outcome-metric", false, "new defect")] },
+            () => [h.Item], (_, _) => BoardFillAssessmentTestFixture.Ready,
+            () => ConductorAutonomyPolicy.Permissive with { BoardFillMaxDraftsPerDay = 1 },
+            new(h.EventPath, utcNow: () => h.Clock.UtcNow), items => items.Select(item => item.Id).ToHashSet(StringComparer.Ordinal),
+            () => h.Clock.UtcNow, new BoardFillAssessmentTestFixture.Verifier((_, _, _) =>
+                Task.FromResult(BoardFillAssessmentTestFixture.Verified)), revise: (request, _) =>
+            {
+                prompt = request.Prompt;
+                return Task.FromResult(Revision(h));
+            });
+        try
+        {
+            await Harvest(h, host);
+            Assert.NotNull(prompt);
+            Assert.Contains("previous.md", prompt);
+            Assert.Contains("structural:cost-goal-outcome-metric stored measurement defect", prompt);
+            Assert.Contains("verification:failed stored evidence", prompt);
+        }
+        finally { host.Stop(); }
+    }
 
     [Fact]
     public async Task Contradicted_then_verified_ReplacesDraftAndPersistsBothPasses()

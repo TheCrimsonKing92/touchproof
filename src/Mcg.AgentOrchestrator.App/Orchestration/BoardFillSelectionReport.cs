@@ -17,11 +17,10 @@ internal static class BoardFillSelectionReport
             {
                 // AlreadyDrafted combines two filters. A qualifying draft wins even over a newer stale round.
                 var rounds = history.ForItem(item.Id)!;
-                var stale = BoardFillStaleItemRule.Excludes(rounds.Peek(), item, observedMain) &&
-                    !rounds.Any(round => round.Outcome == "draft" && round.ChangeStamp >= ChangeStamp(item) &&
-                        round.Filings?.FirstOrDefault(attempt => attempt.Terminal) is not
-                            { Result: "refused", Reason: "not-fileable:dependency-changed" });
-                reasons[item.Id] = stale ? "stale" : "already-drafted";
+                if (rounds.Any(round => ConductorBoardFillDraftStore.QualifiesAsDrafted(round, item)))
+                    reasons[item.Id] = "already-drafted";
+                else if (BoardFillStaleItemRule.Excludes(rounds.Peek(), item, observedMain))
+                    reasons[item.Id] = "stale";
             }
             else if (stopped.ContainsKey(item.Id))
                 reasons[item.Id] = "stopped";

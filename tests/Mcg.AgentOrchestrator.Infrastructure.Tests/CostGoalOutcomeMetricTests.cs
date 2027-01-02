@@ -25,7 +25,17 @@ public sealed class CostGoalOutcomeMetricTests
         Assert.Contains("When no listed metric measures what the goal changes, use `metric: none; reason: <text>` as the only metric line.", check.Detail);
     }
 
+    [Fact]
+    public void NoneReasonPreservesSemicolonProse()
+    {
+        const string reason = "measurement slice;  the cut is filed from its ranking; note: target: later";
+        const string line = "metric: none; reason: " + reason;
+        Assert.Empty(CostGoalOutcomeMetric.Parse("## Outcome metric\n" + line).Defects);
+        Assert.Equal(reason, CostGoalOutcomeMetric.NoneDeclaration(line).Reason);
+    }
+
     [Theory]
+    [InlineData(NoneLine + "; trailing text")]
     [InlineData(NoneLine)]
     [InlineData("\r\nNo listed measure applies.\r\n- `REASON : tick cost: no gate measure ; METRIC : none`")]
     public void Parse_SoleReasonedNoneDeclaration_HasNoMetricsOrDefects(string section)
@@ -37,12 +47,12 @@ public sealed class CostGoalOutcomeMetricTests
     }
 
     [Theory]
+    [InlineData(NoneLine + "; RoLe : Developer", "has unexpected fields")]
     [InlineData("metric: none", "has no reason")]
     [InlineData("metric: none; reason: \t", "has a blank reason")]
     [InlineData(NoneLine + "; target: 1", "has unexpected fields")]
     [InlineData(NoneLine + "; reason: duplicate", "has unexpected fields")]
     [InlineData(NoneLine + "; metric: none", "has unexpected fields")]
-    [InlineData(NoneLine + "; trailing text", "has unexpected fields")]
     [InlineData(NoneLine + "\n" + ValidLine, "must be the only metric line")]
     [InlineData(ValidLine + "\n" + NoneLine, "must be the only metric line")]
     [InlineData(NoneLine + "\n" + NoneLine, "must be the only metric line")]

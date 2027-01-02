@@ -6,6 +6,54 @@ public sealed class BoardFillConsecutiveNonDraftRoundsTests
     private static readonly DateTimeOffset Now = BoardFillReadyItems.Now;
 
     [Fact]
+    public void SameCheckStopsAtLimitAndResets()
+    {
+        var item = BoardFillReadyItems.Item();
+        var failure = Round("draft", itemId: item.Id) with
+        {
+            Assessment = new(BoardFillAssessmentTestFixture.Verified, [], BoardFillAssessmentTestFixture.NoDepends,
+                false, ["verification:failed initial"])
+        };
+        var rounds = Enumerable.Repeat(failure, BoardFillUnfileableDraftRounds.Limit - 1).ToList();
+        bool Stopped() => BoardFillUnfileableDraftRounds.StoppedItems([item],
+            new BoardFillItemRoundHistory().Build(rounds.ToArray())).ContainsKey(item.Id);
+
+        Assert.False(Stopped());
+        rounds.Add(failure with { Assessment = failure.Assessment! with { FailingReasons = ["verification:failed latest"] } });
+        Assert.True(Stopped());
+        rounds.Add(failure with { Assessment = failure.Assessment! with { Fileable = true, FailingReasons = [] } });
+        rounds.AddRange(Enumerable.Repeat(failure, BoardFillUnfileableDraftRounds.Limit - 1));
+        Assert.False(Stopped());
+        rounds.Add(failure);
+        Assert.True(Stopped());
+        rounds.Add(failure with { Assessment = failure.Assessment! with { FailingReasons = ["structural:sections"] } });
+        Assert.False(Stopped());
+    }
+
+    [Fact]
+    public void RepeatedDraftStopReportsLatestEvidenceOnce()
+    {
+        using var h = new BoardFillTestHarness();
+        h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 10 };
+        for (var i = 1; i <= BoardFillUnfileableDraftRounds.Limit; i++)
+        {
+            var round = h.Store.Begin(h.Items[0], Now.AddDays(-1));
+            h.Store.Finish(round, h.Draft() with { DraftPath = $"draft-{i}.md",
+                Checks = [new("sections", false, $"missing\nsection {i}")] }, Now.AddDays(-1));
+            h.Store.Assess(round.Id, new(BoardFillAssessmentTestFixture.Verified, [],
+                BoardFillAssessmentTestFixture.NoDepends, false, ["structural:sections"]));
+        }
+        h.Host.ServiceTick(h.Kernel);
+        h.Host.ServiceTick(h.Kernel);
+        var line = Assert.Single(StopLines(h));
+        Assert.Contains("reason=repeated-unfileable-draft", line);
+        Assert.Contains("check=structural:sections", line);
+        Assert.Contains($"draft=draft-{BoardFillUnfileableDraftRounds.Limit}.md", line);
+        Assert.Contains($"missing section {BoardFillUnfileableDraftRounds.Limit}", line);
+        Assert.Null(h.Host.CurrentRound);
+    }
+
+    [Fact]
     public void Mixed_runs_ignore_held_and_unfinished_rounds_and_keep_items_separate()
     {
         var rounds = new[]

@@ -9,6 +9,23 @@ public sealed class BoardFillReadyItemSelectorTests
     private static readonly IReadOnlySet<string> None = new HashSet<string>();
 
     [Fact]
+    public void UnfileablePinRemainsEligible()
+    {
+        using var h = new BoardFillAssessmentTestFixture();
+        var pin = Item() with { PinnedAt = Now };
+        var other = Item('b');
+        h.Store.Assess(h.Finished(item: pin).Id, new(BoardFillAssessmentTestFixture.Verified, [],
+            BoardFillAssessmentTestFixture.NoDepends, false, ["structural:cost-goal-outcome-metric"]));
+        h.Store.Assess(h.Finished(item: other).Id, new(BoardFillAssessmentTestFixture.Verified, [],
+            BoardFillAssessmentTestFixture.NoDepends, true, []));
+
+        var excluded = h.Store.AlreadyDrafted([pin, other]);
+        Assert.DoesNotContain(pin.Id, excluded);
+        Assert.Contains(other.Id, excluded);
+        Assert.Same(pin, BoardFillReadyItemSelector.Select([other, pin], [], excluded, Ready, h.Store.ReadAll()));
+    }
+
+    [Fact]
     public void Pinned_normal_beats_plan_first_critical()
     {
         var pinned = Item('b') with { Priority = "normal", PinnedAt = Now };

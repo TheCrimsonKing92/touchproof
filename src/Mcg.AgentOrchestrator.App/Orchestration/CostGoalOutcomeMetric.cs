@@ -130,6 +130,41 @@ internal static class CostGoalOutcomeMetric
         }
     }
 
+    internal static (string? Reason, IReadOnlyList<string> Defects) NoneDeclaration(string line)
+    {
+        var defects = new List<string>();
+        string? reason = null;
+        var metricSeen = false;
+        var unexpected = false;
+        var inReason = false;
+        foreach (var part in line.Split(';'))
+        {
+            var colon = part.IndexOf(':');
+            var key = colon < 0 ? "" : part[..colon].Trim().ToLowerInvariant();
+            if (key == "metric" && !metricSeen)
+            {
+                metricSeen = true;
+                inReason = false;
+            }
+            else if (key == "reason" && reason is null)
+            {
+                reason = part[(colon + 1)..];
+                inReason = true;
+            }
+            else if (!inReason || key is "metric" or "reason" or "direction" or "target" or "window" or "guard" or "role" or "class")
+            {
+                unexpected = true;
+                inReason = false;
+            }
+            else reason += ";" + part;
+        }
+        reason = reason?.Trim();
+        if (reason is null) defects.Add("metric 'none' has no reason");
+        else if (reason.Length == 0) defects.Add("metric 'none' has a blank reason");
+        if (unexpected) defects.Add("metric 'none' has unexpected fields. Only metric and reason are allowed");
+        return (reason, defects);
+    }
+
     internal static (IReadOnlyList<OutcomeMetricLine> Metrics, IReadOnlyList<string> Defects) Parse(string markdown)
     {
         var metrics = new List<OutcomeMetricLine>();
@@ -163,11 +198,7 @@ internal static class CostGoalOutcomeMetric
             if (name == "none")
             {
                 hasNoneDeclaration = true;
-                var hasReason = fields.TryGetValue("reason", out var reason);
-                if (!hasReason) defects.Add("metric 'none' has no reason");
-                else if (string.IsNullOrWhiteSpace(reason)) defects.Add("metric 'none' has a blank reason");
-                if (parts.Length > (hasReason ? 2 : 1))
-                    defects.Add("metric 'none' has unexpected fields. Only metric and reason are allowed");
+                defects.AddRange(NoneDeclaration(line).Defects);
                 continue;
             }
 

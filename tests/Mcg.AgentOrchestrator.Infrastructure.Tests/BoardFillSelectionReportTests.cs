@@ -8,6 +8,28 @@ public sealed class BoardFillSelectionReportTests
     private static readonly BacklogItem Pin = BoardFillReadyItems.Item() with { PinnedAt = BoardFillReadyItems.Now };
     private static readonly BacklogItem Other = BoardFillReadyItems.Item('b');
 
+    [Fact]
+    public void UnfileablePinIsNotReportedAsAlreadyDrafted()
+    {
+        using var h = new BoardFillTestHarness { Items = [Pin, Other] };
+        h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 10 };
+        for (var i = 0; i < BoardFillUnfileableDraftRounds.Limit; i++)
+        {
+            var round = h.Store.Begin(Pin, h.Clock.UtcNow);
+            h.Store.Finish(round, h.Draft(), h.Clock.UtcNow);
+            h.Store.Assess(round.Id, new(BoardFillAssessmentTestFixture.Verified, [],
+                BoardFillAssessmentTestFixture.NoDepends, false, ["structural:cost-goal-outcome-metric"]));
+            if (i == 0)
+            {
+                var history = new BoardFillItemRoundHistory().Build(h.Store.ReadAll().ToArray());
+                var reasons = BoardFillSelectionReport.PinnedExclusions(h.Items,
+                    new HashSet<string> { Pin.Id }, new Dictionary<string, int>(), history, h.MainHead);
+                Assert.DoesNotContain(Pin.Id, reasons.Keys);
+            }
+        }
+        AssertBypass(h, "stopped");
+    }
+
     [Theory]
     [InlineData("draft", "already-drafted")]
     [InlineData("stale", "stale")]

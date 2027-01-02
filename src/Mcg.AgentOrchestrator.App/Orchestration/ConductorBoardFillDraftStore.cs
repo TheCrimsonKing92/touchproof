@@ -113,13 +113,17 @@ internal sealed partial class ConductorBoardFillDraftStore(string path)
         BoardFillItemRoundHistory.Snapshot history)
     {
         return items.Where(item => history.ForItem(item.Id) is { } rounds &&
-            (rounds.Any(round => round.Outcome == "draft" &&
-                round.ChangeStamp >= BoardFillReadyItemSelector.ChangeStamp(item) &&
-                round.Filings?.FirstOrDefault(attempt => attempt.Terminal) is not
-                    { Result: "refused", Reason: "not-fileable:dependency-changed" }) ||
+            (rounds.Any(round => QualifiesAsDrafted(round, item)) ||
              BoardFillStaleItemRule.Excludes(rounds.Peek(), item, currentMainHead)))
             .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
     }
+
+    internal static bool QualifiesAsDrafted(BoardFillDraftRound round, BacklogItem item) =>
+        round.Outcome == "draft" &&
+        round.ChangeStamp >= BoardFillReadyItemSelector.ChangeStamp(item) &&
+        round.Filings?.FirstOrDefault(attempt => attempt.Terminal) is not
+            { Result: "refused", Reason: "not-fileable:dependency-changed" } &&
+        !BoardFillUnfileableDraftRounds.Releases(round);
 
     private void Update(string id, Func<BoardFillDraftRound, BoardFillDraftRound> change)
     {

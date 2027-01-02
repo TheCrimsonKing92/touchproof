@@ -12,7 +12,7 @@ internal sealed record BoardFillRoundFirstPass(string Markdown, BoardFillPremise
 
 internal sealed partial class ConductorBoardFillHost
 {
-    private async Task<BoardFillRoundResult> RunRoundAsync(string id)
+    private async Task<BoardFillRoundResult> RunRoundAsync(string id, string? feedback)
     {
         // The draft seam's exceptions remain faulted tasks for the existing harvest contract.
         var outcome = _draft(id, _shutdown.Token);
@@ -28,12 +28,14 @@ internal sealed partial class ConductorBoardFillHost
         var preflight = BoardFillPreflightChecks.Run(markdown ?? "");
         if (_revise is null || outcome.Kind != "draft" || markdown is null ||
             string.IsNullOrWhiteSpace(outcome.MainHead) || outcome.DraftPath is null ||
-            _shutdown.IsCancellationRequested || !BoardFillVerdictRevision.ShouldRevise(verification, preflight))
+            _shutdown.IsCancellationRequested || (!BoardFillVerdictRevision.ShouldRevise(verification, preflight) &&
+                (feedback is null || outcome.Checks.All(check => check.Passed))))
             return new(outcome, markdown, verification);
 
         var firstPass = new BoardFillRoundFirstPass(markdown, verification, outcome.Checks, preflight);
         var request = new BoardFillVerdictRevisionRequest(id, outcome.MainHead,
-            AuthorBriefDraftPrompt.RenderVerdictRevision(markdown, verification, preflight));
+            AuthorBriefDraftPrompt.RenderVerdictRevision(markdown, verification, preflight) +
+            (feedback is null ? "" : "\n" + feedback));
         BoardFillVerdictRevisionResult revision;
         try { revision = await _revise(request, _shutdown.Token).ConfigureAwait(false); }
         catch (Exception) { return new(outcome, markdown, verification, RevisionAttempted: true); }
