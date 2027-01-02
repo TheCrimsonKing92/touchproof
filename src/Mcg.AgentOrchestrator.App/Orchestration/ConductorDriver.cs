@@ -310,17 +310,20 @@ internal sealed partial class ConductorDriver
             });
 
         _createWorkspace = workspacePreparation.Create;
-
         DispatchStartOutcome DispatchAndStart(Goal goal, ConductorAutonomyPolicy policy, GoalEvidenceOperationScope? workspaceOwnership)
         {
-            using var evidenceMutationLease = workspaceOwnership is null ? _tryAcquireEvidenceMutationLease(goal, "conductor:dispatch") : null;
+            using var evidenceMutationLease = workspaceOwnership is null
+                ? ConductorTickStepLedger.MeasureWalkSubstep("dispatch-start-evidence-lease", () => _tryAcquireEvidenceMutationLease(goal, "conductor:dispatch")) : null;
             if (evidenceMutationLease is null && workspaceOwnership is null)
             {
                 return DispatchStartOutcome.Deferred(
                     $"Goal evidence mutation is blocked by concurrent acceptance or replacement for {goal.Id.Value}.");
             }
-            GoalOperationJournal.Begin(dir, goal, "conductor:dispatch", "Starting subscription dispatch.");
-            using var dispatchStart = kernel.BeginDispatchStart(goal.Id);
+            using var dispatchStart = ConductorTickStepLedger.MeasureWalkSubstep("dispatch-start-journal-begin", () =>
+            {
+                GoalOperationJournal.Begin(dir, goal, "conductor:dispatch", "Starting subscription dispatch.");
+                return kernel.BeginDispatchStart(goal.Id);
+            });
             var goalSnapshotBeforeDispatch = kernel.GetSnapshotBeforeDispatchStart(goal.Id)!;
             SubscriptionStartResult result;
             using var dispatchCheckpoint = CriticalDispatchLifecycleCheckpoint.Begin(
@@ -328,16 +331,13 @@ internal sealed partial class ConductorDriver
                 goalId => DispatchRecordWriteSucceededSink?.Invoke(goalId));
             try
             {
+                using var readyTiming = ConductorTickStepLedger.OpenWalkSubstep("dispatch-start-subscription-ready");
                 result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
-                    kernel, workspace, goal,
-                    agents,
-                    profiles,
-                    providers ?? new InMemoryModelProviderRegistry([]),
+                    kernel, workspace, goal, agents, profiles, providers ?? new InMemoryModelProviderRegistry([]),
                     approveHighRiskOwnership: policy.AllowsAutonomousHighRiskOwnership,
                     checkpointBeforeWorkerStart: FindingEvidenceContinuationCoordinator.FindingEvidenceDispatchCheckpoint(this, dispatchCheckpoint),
                     readCurrentInterruptedDispatchState: readCurrentInterruptedDispatchState,
-                    conductorPolicy: policy,
-                    recordDurableGoalBaseline: RecordDurableGoalBaseline,
+                    conductorPolicy: policy, recordDurableGoalBaseline: RecordDurableGoalBaseline,
                     excludedTaskIds: GetUnchangedCandidateExclusions(goal), admitProviderBudgetProbe: true, utcNow: _utcNow,
                     providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow, providerStatusAdapters));
             }

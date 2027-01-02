@@ -156,6 +156,61 @@ public sealed class ConductorBatchLoopTestsWalkSubstepTiming(ITestOutputHelper o
     }
 
     [Fact]
+    public void WalkReportsProductionDispatchStartSubsteps()
+    {
+        var root = ConductorDriverFixture.CreateTempDirectory();
+        try
+        {
+            var workspace = ConductorDriverTestHelpers.CreateDispatchCheckpointWorkspace(root);
+            var (kernel, goal) = SimpleGoal();
+            ConductorDriverTestHelpers.PrepareDispatchCheckpointGoal(root, kernel, goal.Id,
+                "Time production dispatch", "Reach the checkpoint before worker launch.");
+            var driver = new ConductorDriver(kernel, workspace, new ConductorDriverFixture.FakeAcceptanceVerifier(),
+                DefaultAgents(), ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
+                persistCriticalDispatchStart: (_, _) => throw new Microsoft.Data.Sqlite.SqliteException("busy checkpoint", 5),
+                providerStatusAdapters: ConductorDriverTestHelpers.SignedInProviderStatus(root));
+
+            var phase = WalkPhase(() => Assert.Throws<DispatchRecordWriteException>(() =>
+                driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative)));
+            AssertCalls(phase, "dispatch-start-evidence-lease", "dispatch-start-journal-begin", "dispatch-start-subscription-ready");
+        }
+        finally
+        {
+            LandingExecutorGitFixture.TryDeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void WalkReportsFailedGateLaneCostGuardSubsteps()
+    {
+        var root = CreateSeededGitRepository();
+        try
+        {
+            var goal = GoalId.New();
+            var worktree = GoalWorktrees.WorktreePath(root, goal);
+            var checkout = InfrastructureTestSupport.RunGitProbe(root, ["worktree", "add", "--detach", worktree, "HEAD"]);
+            Assert.True(checkout.Succeeded, checkout.StandardError);
+            var config = Directory.CreateDirectory(Path.Combine(worktree, "config"));
+            File.WriteAllText(Path.Combine(config.FullName, "acceptance-manifest.json"), """
+                {
+                  "version": 1,
+                  "engine": { "balancedLanePool": { "laneCount": 2, "historyWindow": 2 } },
+                  "checks": []
+                }
+                """);
+
+            var phase = WalkPhase(() => FailedGateLaneSerialCostGuard.Read(root, goal, "HEAD", null,
+                [("Infrastructure.Tests", "LaneSiblingTests")]));
+            AssertCalls(phase, "failed-gate-lane-cost-engine-settings", "failed-gate-lane-cost-duration-history",
+                "failed-gate-lane-cost-changed-files", "failed-gate-lane-cost-gate-classes");
+        }
+        finally
+        {
+            LandingExecutorGitFixture.TryDeleteDirectory(root);
+        }
+    }
+
+    [Fact]
     public void WalkReportsDispatchStartAndBothRecordedRetries()
     {
         var (kernel, goal) = SimpleGoal();

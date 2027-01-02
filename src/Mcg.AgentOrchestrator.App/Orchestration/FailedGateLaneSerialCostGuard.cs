@@ -18,15 +18,25 @@ internal static class FailedGateLaneSerialCostGuard
             if (executionDirectory is null || GoalWorktrees.TryResolve(executionDirectory, goalId) is not { } worktree)
                 return Evaluate(ReverseDependencyEvidenceCostInputs.Unavailable("goal worktree unavailable"), laneCount);
 
-            var pool = AcceptanceGateEngineSettings.Load(worktree, projectHomeDirectory).BalancedLanePool;
+            var pool = ConductorTickStepLedger.MeasureWalkSubstep("failed-gate-lane-cost-engine-settings",
+                () => AcceptanceGateEngineSettings.Load(worktree, projectHomeDirectory).BalancedLanePool);
             laneCount = pool?.LaneCount ?? 0;
             var durationSettings = pool ?? new AcceptanceBalancedLanePoolSettings();
-            var medians = AcceptanceClassDurationHistoryStore.ReadMedians(worktree, durationSettings.HistoryWindow, out var failure);
+            IReadOnlyDictionary<string, double> medians;
+            string? failure;
+            using (ConductorTickStepLedger.OpenWalkSubstep("failed-gate-lane-cost-duration-history"))
+                medians = AcceptanceClassDurationHistoryStore.ReadMedians(worktree, durationSettings.HistoryWindow, out failure);
             if (failure is not null)
                 return Evaluate(ReverseDependencyEvidenceCostInputs.Unavailable(failure), laneCount);
 
-            IReadOnlyList<string> gateClasses = pool is null ? [] : ReverseDependencyEvidenceGateClasses.Read(
-                worktree, GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktree, integrationBranch), projectHomeDirectory);
+            IReadOnlyList<string> gateClasses = [];
+            if (pool is not null)
+            {
+                var changedFiles = ConductorTickStepLedger.MeasureWalkSubstep("failed-gate-lane-cost-changed-files",
+                    () => GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktree, integrationBranch));
+                gateClasses = ConductorTickStepLedger.MeasureWalkSubstep("failed-gate-lane-cost-gate-classes",
+                    () => ReverseDependencyEvidenceGateClasses.Read(worktree, changedFiles, projectHomeDirectory));
+            }
             var inputs = ReverseDependencyEvidenceCostInputs.Compute(laneClasses.Select(item => item.ClassName).ToArray(),
                 gateClasses, medians, durationSettings.DefaultClassSecondsWhenNoHistory, [], DateTimeOffset.UnixEpoch);
             return Evaluate(inputs, laneCount);
