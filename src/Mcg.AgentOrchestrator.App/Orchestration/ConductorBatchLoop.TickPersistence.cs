@@ -410,7 +410,7 @@ internal sealed partial class ConductorBatchLoop
         throw new UnreachableException("The bounded persistence loop must return on success or final contention.");
     }
 
-    private static bool IsTransientSqliteLock(Exception ex, bool allowLegacyMessageClassification = true)
+    internal static bool IsTransientSqliteLock(Exception ex, bool allowLegacyMessageClassification = true)
     {
         if (DispatchRecordWriteException.IsSqliteBusyOrLocked(ex))
         {
