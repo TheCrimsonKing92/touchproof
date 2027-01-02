@@ -16,9 +16,12 @@ internal static class PortfolioTextView
             return;
         }
 
+        var now = DateTimeOffset.UtcNow;
         foreach (var row in rollups)
         {
             Console.WriteLine(FormatEpicRollupLine(row));
+            if (row.ProgramCoverageLine(now) is { } coverage)
+                Console.WriteLine("  " + coverage);
             if (since is not null && row.UnknownLandingDateCount > 0)
                 Console.WriteLine($"  Unknown landing dates: {row.UnknownLandingDateCount} (excluded from dated windows)");
             if (summaries?.TryGetValue(row.Epic.Id, out var summary) == true)
