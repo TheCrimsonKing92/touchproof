@@ -1,4 +1,4 @@
-using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.App.Cli;
 
 public sealed class ShadowStartPathTriggerTests
 {
