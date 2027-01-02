@@ -40,6 +40,150 @@ public sealed class WhyCommandTests : CliTaskQueryTestSupport, IDisposable
         new Evidence.Upstream(GateReadyCandidateExclusionReason.EvidenceTranscriptionPending, "face1234bbbbbbbbbbbbbbbbbbbbbbbb"));
 
     [Fact]
+    public void EveryPlanReceiptReasonResolvesToDescriptorWithOwnerAndRelease()
+    {
+        static void Check(string reason)
+        {
+            var row = Assert.IsType<ConductorHoldKindDescriptor>(ConductorHoldKindDescriptor.Find(reason));
+            Assert.Equal(reason, row.Kind);
+            Assert.False(string.IsNullOrWhiteSpace(row.Owner), reason);
+            Assert.False(string.IsNullOrWhiteSpace(row.Release), reason);
+        }
+
+        Assert.Equal(ConductorHoldKindDescriptor.All.Count,
+            ConductorHoldKindDescriptor.All.Select(row => row.Kind).Distinct().Count());
+        var peer = new GoalId(new string('d', 32));
+        Outcome[] outcomes =
+        [
+            .. Enum.GetValues<GateReadyCandidateExclusionReason>().Select(reason =>
+                new Outcome.Excluded(Target, new Evidence.Upstream(reason))),
+            new Outcome.Excluded(Target, new Evidence.MainRevisionMismatch(peer, "abc", "def")),
+            new Outcome.Excluded(Target, new Evidence.LandingPathOverlap(peer, "a", "a")),
+            new Outcome.Excluded(Target, new Evidence.SerializedResourceOverlap(peer, "resource")),
+            .. Enum.GetValues<ConductorSpeculativeAcceptanceDeferralReason>().Select(reason =>
+                new Outcome.Deferred(Target, reason))
+        ];
+        foreach (var outcome in outcomes)
+        {
+            var plan = new Plan(0, [], [outcome]);
+            foreach (var line in new[] { plan.FormatReceipt(1), plan.FormatReceipt(1, new([], 1, ["busy"])) })
+            {
+                var receipt = Assert.IsType<Plan.ParsedReceipt>(Plan.ParseReceipt(line));
+                Check(Assert.IsType<string>(receipt.Locate(Target.Value)?.Reason));
+            }
+        }
+        foreach (var reason in Enum.GetValues<ConductorSpeculativeUpstreamExclusionReason>())
+        {
+            var line = new Plan(0, [], []).FormatReceipt(1, new([new(Target, reason)], 1, ["busy"]));
+            var receipt = Assert.IsType<Plan.ParsedReceipt>(Plan.ParseReceipt(line));
+            Assert.Equal(reason.ToString(), receipt.Locate(Target.Value)?.Reason);
+            Check(reason.ToString());
+            Check(Assert.IsType<string>(receipt.Capacity).Split('(')[0]);
+        }
+    }
+
+    private static AgentOrchestratorKernel RunningGate()
+    {
+        var kernel = Seed();
+        ConductorLandingBlockerRecorder.Observe(kernel, kernel.GetGoal(Target),
+            new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified,
+                "acceptance verification running in background; attempt=attempt-123")
+            { Owner = ConductorHoldOwner.BackgroundAttempt }, Now.AddMinutes(-5), []);
+        return kernel;
+    }
+
+    [Fact]
+    public void StartedGateHoldRendersAcceptanceOwnerAndGateVerdictRelease()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        var text = ExecuteReadOnly(new ProbeStateRepository(RunningGate()), workspace, "why", "abc1");
+        var line = Assert.Single(text.Split(Environment.NewLine), value => value.StartsWith("blocker ", StringComparison.Ordinal));
+        Assert.Contains("owner=Acceptance", line);
+        Assert.Contains("release=gate verdict recorded", line);
+        Assert.DoesNotContain("unmapped", line);
+        Assert.DoesNotContain("owner unknown", line);
+        Assert.DoesNotContain("undeclared", line);
+    }
+
+    [Fact]
+    public void UnknownHoldKeepsItsMechanismAndReplacesPlaceholderActions()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        var kernel = Seed(new("untyped/None", "held", "original", Now, "unmapped", "unknown"));
+        var text = ExecuteReadOnly(new ProbeStateRepository(kernel), workspace, "why", "abc1");
+        Assert.Contains("blocker untyped/None id=original", text);
+        Assert.Contains("owner=conductor next=inspect blocker release=the recorded blocking condition is resolved", text);
+    }
+
+    [Fact]
+    public void ObservedVerifyingShapeCollapsesFullGateLinesAndTimesDeferral()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        Directory.CreateDirectory(workspace.LogDirectory);
+        var plan = new Plan(0, [], [new Outcome.Deferred(Target,
+            ConductorSpeculativeAcceptanceDeferralReason.InsufficientCompatiblePeers)]);
+        new ConductEventLogWriter(Path.Combine(workspace.LogDirectory, ConductEventLogWriter.CurrentFileName))
+            .Append("speculative-cohort-plan", null, plan.FormatReceipt(3), Now.AddMinutes(-30));
+        var snapshot = RunningGate().ExportSnapshot();
+        var criteria = Enumerable.Range(0, 7).Select(index => $"check {index}").ToArray();
+        var spec = new RefinedSpecSnapshot("Explain the gate", criteria, nameof(VerificationClass.TestVerifiable), [], []);
+        var duties = criteria.Select((criterion, index) => new CriterionEvidenceObligation(
+            CriterionEvidenceObligation.BuildId(1, index), index, 1, criterion, CriterionEvidenceOwner.Acceptance,
+            CriterionEvidenceState.Pending, index < 6 ? CriterionEvidenceScopes.FullAcceptanceGate : "focused",
+            "spec", Now.AddHours(-1))).ToArray();
+        var kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = [snapshot.Goals.Single() with
+            {
+                Status = GoalStatus.Verifying,
+                RefinedSpecVersions = [new(1, spec, Now.AddDays(-1), 1)],
+                CriterionEvidenceObligations = duties
+            }]
+        });
+        var text = CaptureConsole(() => WhyCommand.Execute(["why", "abc1"], new ProbeStateRepository(kernel), workspace, Now));
+        Assert.Contains("status=Verifying", text);
+        var lines = text.Split(Environment.NewLine);
+        var aggregate = Assert.Single(lines, line => line.Contains("acceptance:full-gate", StringComparison.Ordinal));
+        Assert.Contains("6 acceptance:full-gate", aggregate);
+        Assert.Contains("attempt-123", aggregate);
+        Assert.Contains($"criterion-evidence id={duties[6].Id}", text);
+        var wait = Assert.Single(lines, line => line.StartsWith("blocker InsufficientCompatiblePeers", StringComparison.Ordinal));
+        Assert.Contains("owner=conductor", wait);
+        Assert.Contains("release=a compatible Verified peer or the solo admission path", wait);
+        Assert.Contains("wait=00:30:00", wait);
+        Assert.DoesNotContain("unmapped", text);
+        Assert.DoesNotContain("owner unknown", text);
+        Assert.DoesNotContain("undeclared", text);
+        Assert.DoesNotContain("wait unavailable", text);
+    }
+
+    private sealed class TransitionClock(DateTimeOffset at) : IClock
+    {
+        public DateTimeOffset UtcNow { get; set; } = at;
+    }
+
+    [Fact]
+    public void HeaderUsesLatestStatusTransitionAndFallsBack()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        var clock = new TransitionClock(Now.AddHours(-3));
+        Directory.CreateDirectory(workspace.GoalLifecycleEventsDirectory);
+        var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, clock);
+        var probe = new ProbeStateRepository(Seed());
+        writer.AppendGoalStatusTransition(Target, GoalStatus.Draft, GoalStatus.Active, "test");
+        clock.UtcNow = Now.AddHours(-1);
+        writer.AppendGoalStatusTransition(Target, GoalStatus.Active, GoalStatus.Verified, "test");
+        Assert.Contains($"status=Verified since={clock.UtcNow:O} age=01:00:00",
+            CaptureConsole(() => WhyCommand.Execute(["why", "abc1"], probe, workspace, Now)));
+        clock.UtcNow = Now.AddHours(-2);
+        writer.AppendGoalStatusTransition(Target, GoalStatus.Verified, GoalStatus.Verifying, "test");
+        var header = CaptureConsole(() => WhyCommand.Execute(["why", "abc1"], probe, workspace, Now))
+            .Split(Environment.NewLine)[0];
+        Assert.Contains($"status=Verified since={clock.UtcNow:O} age=02:00:00", header);
+        Assert.DoesNotContain("unavailable", header);
+    }
+
+    [Fact]
     public void TranscriptionUsesAnswerTimeAndLatestExplicitReceiptInTextAndJson()
     {
         var workspace = OrchestratorWorkspace.ForDirectory(root);

@@ -5,6 +5,13 @@ internal sealed record ConductorHoldKindDescriptor(
     string Kind, (string Actor, string Verb)? NextAction, string? Phrase,
     string? Release = null, string? Exit = null, TimeSpan? Budget = null, string? Owner = null)
 {
+    internal static readonly ConductorHoldKindDescriptor Unknown =
+        Reason("unknown-mechanism", "the recorded blocking condition is resolved", "conductor", "inspect blocker");
+
+    private static ConductorHoldKindDescriptor Reason(string kind, string release,
+        string owner = "conductor", string verb = "next-tick") =>
+        new(kind, (owner, verb), null, release, Owner: owner);
+
     internal static readonly IReadOnlyList<ConductorHoldKindDescriptor> All =
     [
         new(RecurringUnrelatedTestDisposition.HoldKey, ("operator", "land-fix-item"), null),
@@ -31,7 +38,70 @@ internal sealed record ConductorHoldKindDescriptor(
             $"AgedOut at {DependencyWaitTransitions.AgeBudget.TotalHours:0} hours", DependencyWaitTransitions.AgeBudget),
         new("landing-held-after-pass", null, "landing held"),
         new(nameof(GateReadyCandidateExclusionReason.EvidenceTranscriptionPending),
-            null, null, OperatorAnswerTranscriptionHold.Release, Owner: "conductor")
+            null, null, OperatorAnswerTranscriptionHold.Release, Owner: "conductor"),
+        new(nameof(ConductorHoldOwner.BackgroundAttempt), ("conductor", "gate-reconciliation"), null,
+            "gate verdict recorded", Owner: "Acceptance"),
+        Reason(nameof(GateReadyCandidateExclusionReason.LifecycleNotReady),
+            "the goal reaches Verified"),
+        Reason(nameof(GateReadyCandidateExclusionReason.GateNotReady),
+            "the verification gate is satisfied"),
+        Reason(nameof(GateReadyCandidateExclusionReason.RevisionUnknown),
+            "main and branch revisions are available"),
+        Reason(nameof(GateReadyCandidateExclusionReason.RevisionStale),
+            "the observed revisions match the current heads"),
+        Reason(nameof(GateReadyCandidateExclusionReason.RiskUnknown),
+            "risk and promotion policy are known"),
+        Reason(nameof(GateReadyCandidateExclusionReason.RiskNotAutoPromotable),
+            "the operator approves promotion or risk becomes auto-promotable", "operator", "review promotion"),
+        Reason(nameof(GateReadyCandidateExclusionReason.ScopeResolutionFailed),
+            "landing scope resolves successfully"),
+        Reason(nameof(GateReadyCandidateExclusionReason.ScopeEmpty),
+            "the landing scope includes a changed path"),
+        Reason(nameof(GateReadyCandidateExclusionReason.ResourcesEmpty),
+            "the landing scope identifies serialized resources"),
+        Reason(nameof(GateReadyCandidateExclusionReason.MergeConflict),
+            "the repair owner resolves the merge conflict", "conductor", "route merge repair"),
+        Reason(nameof(GateReadyCandidateExclusionReason.MergeIndeterminate),
+            "the merge check returns a clean result"),
+        Reason(nameof(GateReadyCandidateExclusionReason.ApparatusHold),
+            "the operator clears the apparatus hold", "operator", "acceptance-retry"),
+        Reason(nameof(GateReadyCandidateExclusionReason.OwnerReviewHold),
+            "the owner completes review", "operator", "review changes"),
+        Reason(nameof(GateReadyCandidateExclusionReason.PassedTrainReceiptHeld),
+            "the passed train receipt clears its hold"),
+        Reason(nameof(GateReadyCandidateExclusionReason.LandingHeld),
+            "the landing hold clears", "operator", "resolve landing hold"),
+        Reason(nameof(GateReadyCandidateExclusionReason.AdmissionFactsPending),
+            "admission facts are available"),
+        Reason(nameof(ConductorSpeculativeAcceptanceExclusionEvidence.MainRevisionMismatch),
+            "both candidates share the same main revision"),
+        Reason(nameof(ConductorSpeculativeAcceptanceExclusionEvidence.LandingPathOverlap),
+            "the conflicting path leaves the cohort"),
+        Reason(nameof(ConductorSpeculativeAcceptanceExclusionEvidence.SerializedResourceOverlap),
+            "the conflicting resource leaves the cohort"),
+        Reason(nameof(ConductorSpeculativeAcceptanceDeferralReason.CohortCapacity),
+            "a cohort slot becomes available"),
+        Reason(nameof(ConductorSpeculativeAcceptanceDeferralReason.InsufficientCompatiblePeers),
+            "a compatible Verified peer or the solo admission path"),
+        Reason(nameof(ConductorSpeculativeUpstreamExclusionReason.LiveAcceptanceAttempt),
+            "the live attempt finishes reconciliation", "Acceptance", "gate-reconciliation"),
+        Reason(nameof(ConductorSpeculativeUpstreamExclusionReason.CohortGateMember),
+            "the cohort gate completes for this goal", "Acceptance", "gate-reconciliation"),
+        Reason(nameof(ConductorSpeculativeUpstreamExclusionReason.DependencyHold),
+            "the blocking dependency clears"),
+        Reason(nameof(ConductorSpeculativeUpstreamExclusionReason.PersistedAcceptanceEscalation),
+            "the operator resolves the acceptance escalation", "operator", "resolve escalation"),
+        Reason(nameof(ConductorSpeculativeUpstreamExclusionReason.VerificationIncomplete),
+            "all tasks pass verification"),
+        Reason(nameof(ConductorSpeculativeUpstreamExclusionReason.LifecycleRetired),
+            "the goal returns to an eligible acceptance state"),
+        Reason(nameof(ConductorSpeculativeUpstreamExclusionReason.OtherUpstreamFilter),
+            "the goal passes the upstream admission filters"),
+        Reason("AcceptanceWidthOccupied",
+            "live acceptance occupancy falls below the configured width"),
+        Reason("criterion-evidence",
+            "the required evidence is recorded", "evidence-owner", "criterion-evidence-record"),
+        Unknown
     ];
 
     internal static ConductorHoldKindDescriptor? Find(string kind) =>

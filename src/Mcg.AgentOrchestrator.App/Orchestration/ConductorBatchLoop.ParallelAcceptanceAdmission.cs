@@ -577,9 +577,9 @@ internal sealed partial class ConductorBatchLoop
                 oldestServedThisTick |= goal.Id == oldestWaiter?.Id;
                 RecordParallelAcceptanceFairnessGrant(goal.Id.Value, oldestWaiter?.Id.Value);
                 RecordParallelAcceptanceFairnessAdmission(goal, oldestWaiter, stalledOldestBypass, tick, changedGoalLines, admitted: started || BypassSeniority.IsSenior(goal));
-                var hold = started
-                    ? ParallelAcceptanceHeld(candidate, policy, "acceptance verification running in background")
-                    : ParallelAcceptanceHeld(candidate, policy, "acceptance verification still running in background", ConductorHoldOwner.BackgroundAttempt);
+                var reason = started ? "acceptance verification running in background" : "acceptance verification still running in background";
+                var hold = ParallelAcceptanceHeld(candidate, policy, $"{reason}; attempt={decision.Attempt.AttemptId}",
+                    ConductorHoldOwner.BackgroundAttempt);
                 state.Results[candidate.Goal.Id.Value] = new(hold, candidate.SlotIndex);
                 RecordParallelAcceptanceProgress(AcceptanceLifecycleEventFormatter.Format(candidate.GoalPrefix,
                     candidate.SlotIndex, started ? "started" : "running", decision.Attempt.AttemptId, tick), changedGoalLines);
