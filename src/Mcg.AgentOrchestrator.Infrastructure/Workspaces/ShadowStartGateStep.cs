@@ -62,7 +62,6 @@ internal sealed class ShadowStartGateStep
             {
                 arguments.AddRange(["--startup-ceiling-seconds", Seconds(limits.StartupMs),
                     "--budget-seconds", Seconds(limits.TotalMs)]);
-                timeout = TimeSpan.FromTicks(limits.TotalMs * TimeSpan.TicksPerMillisecond);
             }
             var request = new WorkerProcessDirectRunRequest(host, arguments, Path.GetFullPath(worktree), timeout,
                 RequireOwnedProcessGroup: true);

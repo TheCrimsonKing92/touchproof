@@ -42,7 +42,7 @@ public sealed class ShadowStartBaselineTests : IDisposable
         Assert.Contains("--budget-seconds", args);
         Assert.Equal(startup, args[args.IndexOf("--startup-ceiling-seconds") + 1]);
         Assert.Equal(total, args[args.IndexOf("--budget-seconds") + 1]);
-        Assert.True(request.Timeout > TimeSpan.FromSeconds(double.Parse(startup, System.Globalization.CultureInfo.InvariantCulture)));
+        Assert.Equal(TimeSpan.FromMinutes(5), request.Timeout);
     }
 
     [Fact]
