@@ -1,4 +1,4 @@
-namespace Mcg.AgentOrchestrator.App.Cli;
+namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class ShadowStartPathTrigger
 {

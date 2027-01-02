@@ -346,6 +346,10 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
         var calls = new List<string[]>();
         try
         {
+            using var candidate = new ShadowStartGateStepTests();
+            var baseline = new ShadowStartBaseline(candidate.Root, "cli");
+            await baseline.RecordAsync(new(1000, 9000, 700, 2345), default);
+            var launches = 0;
             var verifier = new GoalAcceptanceVerifier((args, _, _) =>
             {
                 calls.Add(args);
@@ -358,11 +362,29 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
                 }
 
                 return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, "Build succeeded."));
-            });
+            })
+            {
+                ShadowStart = new ShadowStartGateStep
+                {
+                    CandidateArtifactsPath = candidate.Root,
+                    Baseline = baseline,
+                    ReadBusyMillicores = () => 2345,
+                    Launch = (_, _) =>
+                    {
+                        launches++;
+                        return Task.FromResult(new WorkerProcessRunResult(0, ShadowStartGateStepTests.Report("1000"), ""));
+                    }
+                }
+            };
 
             var result = await verifier.RunAsync(root, changedFiles: [changedFile]);
 
             Assert.True(result.Passed);
+            var expected = changedFile.StartsWith("src/", StringComparison.Ordinal) ? 1 : 0;
+            Assert.Equal(expected, launches);
+            var shadowChecks = result.Checks!.Where(check => check.Name == "live-state shadow start").ToArray();
+            Assert.Equal(expected, shadowChecks.Length);
+            Assert.All(shadowChecks, check => Assert.True(check.Passed));
             Assert.Single(
                 calls,
                 call => IsMtpExecutableCall(call, "Mcg.AgentOrchestrator.Infrastructure.Cli.Tests"));
