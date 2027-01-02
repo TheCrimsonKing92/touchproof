@@ -71,7 +71,7 @@ internal sealed class ConductorStewardApparatusGateDetector(string directory)
             return Decision("failed-checks-mismatch");
 
         details.Clear();
-        var hasCandidate = false;
+        var candidateLanes = new List<string[]>();
         var hasApparatus = false;
         var unmatched = false;
         foreach (var lane in lanes)
@@ -91,15 +91,32 @@ internal sealed class ConductorStewardApparatusGateDetector(string directory)
 
             var introduced = summary.Any(a => a.CheckName == lane && a.Origin == AcceptanceFailureOrigin.Introduced) ||
                 attempt.Attributions.Any(a => a.CheckName == lane && a.Origin == (int)AcceptanceFailureOrigin.Introduced);
-            hasCandidate |= introduced || row.Cause == "candidate";
             var qualifies = row.Cause is "apparatus-or-environment" or "flake-denied";
             hasApparatus |= qualifies;
+            if (introduced || row.Cause == "candidate")
+            {
+                candidateLanes.Add(row.Tests.Where(test => test.Lane == slug).Select(test => test.Test).ToArray());
+                continue;
+            }
             unmatched |= !qualifies ||
                 signature == "not-recorded" || row.DecisiveEvidence.Count == 0 ||
                 (failure.IsEnvironmentalApparatus || attribution?.Cause == AcceptanceFailureCause.EnvironmentalApparatus)
                     && row.Cause != "apparatus-or-environment";
         }
-        if (hasCandidate) return Decision(hasApparatus ? "mixed-candidate-apparatus" : "candidate-attributed");
+        if (candidateLanes.Count > 0)
+        {
+            if (candidateLanes.Count == 1 && !unmatched && FocusedEvidence(goal, head) is (string focused, null))
+            {
+                var census = ConductorStewardCrossGoalFailureCensus.Evaluate(directory, attempt.GoalPrefix, candidateLanes[0]);
+                if (census.Positive)
+                {
+                    references.AddRange(census.Tests.Select(test => test.Reference));
+                    references.Add($"focused-evidence:{focused}");
+                    return Decision(null);
+                }
+            }
+            return Decision(hasApparatus ? "mixed-candidate-apparatus" : "candidate-attributed");
+        }
         if (unmatched) return Decision("unmatched-signature");
 
         var (pointer, reason) = FocusedEvidence(goal, head);

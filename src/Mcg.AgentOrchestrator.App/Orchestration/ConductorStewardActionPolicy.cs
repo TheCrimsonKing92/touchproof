@@ -11,7 +11,7 @@ internal static class ConductorStewardActionPolicy
     internal static readonly Entry CloseE = new("close E", true, "steward-case=E, steward-trigger=<key>, steward-case=E trigger=<identity>, precondition");
     internal static readonly Entry CaseG = new("reopen-regate G", true, "steward-case=G, branch-head=<sha>, steward-case=G conductor head=<sha>");
     internal static readonly Entry LegacyG = new("reopen-regate G legacy", true, "steward-case=G, steward-case=G trigger=<identity>");
-    internal static readonly Entry Apparatus = new("reopen-regate I", true, "steward-case=I, branch-head=<sha>, apparatus-gate=regate, steward-case=I trigger=<identity>");
+    internal static readonly Entry Apparatus = new("reopen-regate I", true, "steward-case=I, branch-head=<sha>, apparatus-gate=regate, steward-case=I trigger=<identity>; census path adds cross-goal-census=<test>|failed-goals=<n>|passed-goals=<n> per failing test and focused-evidence:<pointer>");
     internal static readonly Entry Finding = new("route NewTestFinding", true, RouteEvidence);
     internal static readonly Entry Clarification = new("route ContractClarification", true, RouteEvidence);
     internal static readonly Entry ReviewerRetry = new("route E ContractClarification", true,
