@@ -451,7 +451,9 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
         Assert.DoesNotContain("walk-candidate-context", steps);
         Assert.DoesNotContain("walk-recovery-observe-finding", steps);
         Assert.DoesNotContain("candidate-identity:", phase, StringComparison.Ordinal);
-        Assert.DoesNotContain("candidate-finding-continuation:", phase, StringComparison.Ordinal);
+        Assert.DoesNotContain("candidate-finding-hold-before:", phase, StringComparison.Ordinal);
+        Assert.DoesNotContain("candidate-finding-prepare-ready:", phase, StringComparison.Ordinal);
+        Assert.DoesNotContain("candidate-finding-hold-invalid:", phase, StringComparison.Ordinal);
     }
 
     private sealed class PendingLaunchFixture : IDisposable

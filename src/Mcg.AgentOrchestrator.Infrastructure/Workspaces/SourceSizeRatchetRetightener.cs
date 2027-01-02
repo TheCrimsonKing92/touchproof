@@ -124,16 +124,8 @@ internal static class SourceSizeRatchetRetightener
         try
         {
             original = File.ReadAllBytes(path);
-            var authority = Utf8.GetString(original);
-            var partialFiles = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            var measurements = SourceSizeRatchet.MeasureClasses(worktreeRoot,
-                ReadClassRows(authority).Select(match => match.Groups["name"].Value), out var unreadable,
-                partialFiles: partialFiles);
-            rewritten = Rewrite(authority, main.Output,
-                relative => CountLines(worktreeRoot, relative),
-                relative => AddedLines(worktreeRoot, mainRevision, relative), out rows,
-                unreadable.Count == 0 ? measurements : null,
-                unreadable.Count == 0 ? CreateClassRaises(worktreeRoot, mainRevision, authority, measurements, partialFiles) : null);
+            rewritten = RewriteContents(worktreeRoot, mainRevision, main.Output, Utf8.GetString(original),
+                relative => CountLines(worktreeRoot, relative), out rows);
             if (rows.Count == 0) return [];
             writeAttempted = true;
             File.WriteAllBytes(path, Utf8.GetBytes(rewritten));
@@ -169,6 +161,26 @@ internal static class SourceSizeRatchetRetightener
         return rows;
     }
 
+    internal sealed record CompositionHead(string Revision, string? Original, GitObjectBatchSession Objects);
+
+    internal static string RewriteContents(string root, string main, string mainAuthority, string authority,
+        Func<string, int?> countLines, out IReadOnlyList<SourceSizeRetightenedRow> rows,
+        CompositionHead? composition = null)
+    {
+        var partialFiles = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var names = ReadClassRows(authority).Select(match => match.Groups["name"].Value).Distinct(StringComparer.Ordinal).ToArray();
+        List<SourceSizeViolation> unreadable = [];
+        var measurements = composition is null
+            ? SourceSizeRatchet.MeasureClasses(root, names, out unreadable, partialFiles: partialFiles)
+            : MeasureRevision(root, composition.Revision, names, partialFiles, composition.Objects)
+                ?? throw new InvalidOperationException("Cannot measure composed train classes.");
+        if (composition is null && unreadable.Count != 0) measurements = null;
+        var head = composition?.Revision ?? "HEAD";
+        return Rewrite(authority, mainAuthority, countLines, relative => AddedLines(root, main, relative, head),
+            out rows, measurements, measurements is null ? null :
+                CreateClassRaises(root, main, authority, measurements, partialFiles, composition));
+    }
+
     private static Match[] ReadRows(string text) => RowPattern.Matches(text)
         .Where(match => match.Groups["path"].Success).ToArray();
 
@@ -197,14 +209,16 @@ internal static class SourceSizeRatchetRetightener
 
     private static ClassRaiseInputs? CreateClassRaises(string root, string main, string authority,
         IReadOnlyDictionary<string, (int TotalLines, int PartialFiles)> measurements,
-        Dictionary<string, List<string>> partialFiles)
+        Dictionary<string, List<string>> partialFiles, CompositionHead? composition)
     {
         var names = UniqueClassRows(authority).Where(pair => measurements.TryGetValue(pair.Key, out var value) &&
             TryNumber(pair.Value.Groups["total"], out var total) && TryNumber(pair.Value.Groups["count"], out var count) &&
             (value.TotalLines > total || value.PartialFiles > count)).Select(pair => pair.Key).ToArray();
         if (names.Length == 0) return null;
         // Revision evidence cannot authorise uncommitted or untracked source growth.
-        var status = GitText(root, "status", "--porcelain", "--untracked-files=all", "--", "src");
+        var status = composition is null
+            ? GitText(root, "status", "--porcelain", "--untracked-files=all", "--", "src")
+            : "";
         var mainSha = GitRevisionReader.Shared.TryResolve(root, $"{main}^{{commit}}", out var resolvedMain) &&
             GoalWorktrees.IsFullObjectId(resolvedMain)
             ? resolvedMain
@@ -218,7 +232,7 @@ internal static class SourceSizeRatchetRetightener
             return values is not null && values.TryGetValue(name, out var value) ? value : null;
         }
         var branches = new List<ClassBranch>();
-        foreach (var head in ResolveBranchHeads(root, mainSha))
+        foreach (var head in ResolveBranchHeads(root, mainSha, composition))
         {
             var basis = GitText(root, "merge-base", head, mainSha)?.Trim();
             var headAuthority = GitText(root, "show", $"{head}:{SourceSizeRatchet.SourcePath}");
@@ -235,7 +249,7 @@ internal static class SourceSizeRatchetRetightener
             var total = 0;
             foreach (var path in paths)
             {
-                var added = AddedLines(root, mainSha, path, allowUnchanged: true);
+                var added = AddedLines(root, mainSha, path, composition?.Revision ?? "HEAD", allowUnchanged: true);
                 if (added is null) return null;
                 total += added.Value;
             }
@@ -244,8 +258,10 @@ internal static class SourceSizeRatchetRetightener
     }
 
     private static IReadOnlyDictionary<string, (int TotalLines, int PartialFiles)>? MeasureRevision(
-        string root, string revision, string[] names)
+        string root, string revision, string[] names, Dictionary<string, List<string>>? partialFiles = null,
+        GitObjectBatchSession? objects = null)
     {
+        if (names.Length == 0) return new Dictionary<string, (int, int)>();
         // Grep is only a candidate prefilter; the shared helper still owns matching and counting.
         var args = new List<string> { "grep", "--full-name", "-l", "-z", "-F" };
         foreach (var name in names) args.AddRange(["-e", name]);
@@ -257,28 +273,36 @@ internal static class SourceSizeRatchetRetightener
         var paths = candidates.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
         if (paths.Any(path => !path.StartsWith(prefix, StringComparison.Ordinal))) return null;
         var measured = SourceSizeRatchet.MeasureClasses(root, names, out var unreadable,
-            path => ReadRevisionLines(root, revision, path),
-            _ => paths.Select(path => path[prefix.Length..]));
+            path => ReadRevisionLines(root, revision, path, objects),
+            _ => paths.Select(path => path[prefix.Length..]), partialFiles);
         return unreadable.Count == 0 ? measured : null;
     }
 
-    private static IEnumerable<string> ReadRevisionLines(string root, string revision, string path)
+    private static IEnumerable<string> ReadRevisionLines(string root, string revision, string path,
+        GitObjectBatchSession? objects)
     {
+        if (objects is not null)
+        {
+            using var source = new StreamReader(new MemoryStream(objects.ReadBlob($"{revision}:{path}")));
+            while (source.ReadLine() is { } sourceLine) yield return sourceLine;
+            yield break;
+        }
         var content = GitText(root, "show", $"{revision}:{path}") ?? throw new IOException("Cannot read class revision evidence.");
         using var reader = new StringReader(content);
         while (reader.ReadLine() is { } line) yield return line;
     }
 
-    private static string[] ResolveBranchHeads(string root, string main)
+    private static string[] ResolveBranchHeads(string root, string main, CompositionHead? composition)
     {
         static string[][] Commits(string text) => text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
             .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToArray();
-        var headText = GitText(root, "rev-list", "--parents", "-n", "1", "HEAD");
+        var revision = composition?.Revision ?? "HEAD";
+        var headText = GitText(root, "rev-list", "--parents", "-n", "1", revision);
         if (headText is null) return [];
         var head = Commits(headText).SingleOrDefault();
         // A branch-first merge of main retains the pre-integration branch as its first parent.
         if (head is { Length: 3 } && head[2] == main) return [head[1]];
-        var chainText = GitText(root, "rev-list", "--parents", "--first-parent", $"{main}..HEAD");
+        var chainText = GitText(root, "rev-list", "--parents", "--first-parent", $"{main}..{revision}");
         if (chainText is null) return [];
         var chain = Commits(chainText);
         if (chain.Length == 0) return [];
@@ -289,14 +313,16 @@ internal static class SourceSizeRatchetRetightener
         // A single rebase preserves the original head in ORIG_HEAD. Reject ambiguous histories,
         // squashes and multi-member compositions rather than guessing an authorisation source.
         if (chain.Any(commit => commit.Length != 2)) return [];
-        var original = GitText(root, "rev-parse", "--verify", "ORIG_HEAD^{commit}")?.Trim();
+        var original = composition is null
+            ? GitText(root, "rev-parse", "--verify", "ORIG_HEAD^{commit}")?.Trim()
+            : composition.Original;
         if (string.IsNullOrEmpty(original)) return [];
         var basis = GitText(root, "merge-base", original, main)?.Trim();
         if (string.IsNullOrEmpty(basis) || basis == original) return [];
         var originalCommits = GitText(root, "rev-list", "--parents", $"{basis}..{original}");
         if (originalCommits is null || Commits(originalCommits).Any(commit => commit.Length != 2)) return [];
         var before = GitText(root, "log", "--reverse", "--format=%s", $"{basis}..{original}");
-        var after = GitText(root, "log", "--reverse", "--format=%s", $"{main}..HEAD");
+        var after = GitText(root, "log", "--reverse", "--format=%s", $"{main}..{revision}");
         return !string.IsNullOrWhiteSpace(before) && before == after ? [original] : [];
     }
 
@@ -318,9 +344,9 @@ internal static class SourceSizeRatchetRetightener
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    private static int? AddedLines(string root, string main, string relative, bool allowUnchanged = false)
+    private static int? AddedLines(string root, string main, string relative, string head, bool allowUnchanged = false)
     {
-        var result = GitCli.Run(root, "diff", "--numstat", "--no-renames", main, "HEAD", "--", relative);
+        var result = GitCli.Run(root, "diff", "--numstat", "--no-renames", main, head, "--", relative);
         if (!result.Succeeded || result.DrainTimedOut) return null;
         var lines = result.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         if (allowUnchanged && lines.Length == 0) return 0;

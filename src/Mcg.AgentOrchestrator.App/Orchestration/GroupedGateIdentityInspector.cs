@@ -87,14 +87,17 @@ internal static class GroupedGateIdentityInspector
             if (attempt.Kind == "cohort") return (true, ConductorDriver.CohortGateRetiredReason);
             if (attempt.Kind == "train")
             {
-                using var integration = GoalWorktrees.CreateMergeTrainWorkspace(
-                    executionDirectory, mainRevision,
-                    new ConductorMergeTrainSelection(projections).BindMembers(), integrationBranch,
-                    cleanupHooks);
-                if (!integration.Members.Select(member => member.GoalId.Value).ToHashSet(StringComparer.Ordinal)
+                var bindings = new ConductorMergeTrainSelection(projections).BindMembers();
+                var composition = MergeTrainTreeComposer.TryCompose(executionDirectory, mainRevision, bindings, integrationBranch);
+                using var integration = composition is null
+                    ? GoalWorktrees.CreateMergeTrainWorkspace(executionDirectory, mainRevision, bindings, integrationBranch, cleanupHooks)
+                    : null;
+                var members = composition?.Members ?? integration!.Members;
+                var tree = composition?.TreeRevision ?? integration!.TreeRevision;
+                if (!members.Select(member => member.GoalId.Value).ToHashSet(StringComparer.Ordinal)
                     .SetEquals(attempt.Members.Select(member => member.GoalId)))
                     return (true, "members");
-                return (true, integration.TreeRevision == attempt.CombinedTreeRevision ? null : "tree");
+                return (true, tree == attempt.CombinedTreeRevision ? null : "tree");
             }
             throw new InvalidDataException($"Unknown grouped gate kind '{attempt.Kind}'.");
         }

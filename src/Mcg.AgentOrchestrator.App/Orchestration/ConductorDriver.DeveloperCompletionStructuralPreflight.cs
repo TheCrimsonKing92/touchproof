@@ -72,20 +72,20 @@ internal sealed partial class ConductorDriver
 
         if (TesterStageApplicability.FindPreflightTasks(goal) is not { } preflightTasks) return false;
         var (testerTask, developerTask) = preflightTasks;
-        if (_conflictIntegration?.Validate(goal) is { } conflictReason)
+        if (ConductorTickStepLedger.MeasureWalkSubstep("candidate-conflict-validate", () => _conflictIntegration?.Validate(goal)) is { } conflictReason)
         { result = Escalate(goal, goalPrefix, policy, fromState, conflictReason); return true; }
 
         var worktreePath = GoalWorktrees.WorktreePath(_executionDirectory, goal.Id);
         if (!Directory.Exists(worktreePath)) return false;
 
         var candidateSha = ConductorTickStepLedger.ObserveWalkSubstepCandidate(_getPreReviewCandidateSha(goal)?.Trim());
-        if (PreTesterEvidenceIndexLines.Latest(goal, testerTask.Id, candidateSha)?.Outcome == "started")
+        if (ConductorTickStepLedger.MeasureWalkSubstep("candidate-pretester-evidence-index", () => PreTesterEvidenceIndexLines.Latest(goal, testerTask.Id, candidateSha))?.Outcome == "started")
         {
             return TryRunPreTesterDeferredEvidence(
                 goal, developerTask, testerTask, worktreePath, candidateSha!, goalPrefix, policy, fromState, out result);
         }
 
-        var (requiresMainRetry, mainDiagnostic) = MainDriftDeveloperRoute.CheckDispatchedMain(goal, developerTask.Id, worktreePath, candidateSha);
+        var (requiresMainRetry, mainDiagnostic) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-main-drift-check", () => MainDriftDeveloperRoute.CheckDispatchedMain(goal, developerTask.Id, worktreePath, candidateSha));
         if (requiresMainRetry)
         {
             _recordTaskNote(goal.Id, developerTask.Id, mainDiagnostic);
@@ -112,9 +112,9 @@ internal sealed partial class ConductorDriver
         _recordTaskNote(goal.Id, developerTask.Id, note + "\n" + mainDiagnostic);
         if (!findings.HasViolation)
         {
-            if (TesterStageApplicability.TryCompleteNotApplicable(
-                _testerCompletionKernel ?? _cohortKernel ?? _conductorTickKernel, goal, testerTask, worktreePath,
-                _integrationBranch, candidateSha, _utcNow))
+            if (ConductorTickStepLedger.MeasureWalkSubstep("candidate-tester-not-applicable-complete", () => TesterStageApplicability.TryCompleteNotApplicable(
+                    _testerCompletionKernel ?? _cohortKernel ?? _conductorTickKernel, goal, testerTask, worktreePath,
+                    _integrationBranch, candidateSha, _utcNow)))
             {
                 var refreshedGoal = GetCurrentGoal(goal);
                 var nextState = GoalLifecycle.ResolveState(refreshedGoal, GetFacts(refreshedGoal));

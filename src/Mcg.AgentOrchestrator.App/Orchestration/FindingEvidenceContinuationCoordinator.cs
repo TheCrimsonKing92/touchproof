@@ -28,7 +28,8 @@ internal static class FindingEvidenceContinuationCoordinator
         var prepared = goal.Tasks.Where(task => task.LastDispatch?.FindingEvidenceReviewContinuation is not null &&
             task.LastProcess is null && task.Status == WorkTaskStatus.Running);
         if (state == GoalLifecycleState.WorkspaceReady && attempts is not null && memo is not null &&
-            attempts.ObservePlanning(driver, goal, memo, prepared) is { } hold)
+            ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-observe-planning", () =>
+                attempts.ObservePlanning(driver, goal, memo, prepared)) is { } hold)
         {
             var decision = hold.ToDecisionRecord(goal.Id);
             return new ConductorAdvanceOutcome.Held(state, decision.Reason) { Decision = decision };
@@ -48,17 +49,22 @@ internal static class FindingEvidenceContinuationCoordinator
         var sha = driver.GetPreReviewCandidateSha(goal)?.Trim();
         ConductorTickStepLedger.ObserveWalkSubstepCandidate(sha);
         if (identity is null || !ConductorGitRevisionReader.IsValid(sha)) return false;
-        var settings = driver._getFindingEvidenceEngineSettings(goal);
-        var selected = FindingEvidenceReceiptSelector.TrySelectReviewContinuation(goal, reviewer, sha!, identity,
-            request => TryNormalizeFindingEvidenceRequest(request, settings,
-                (project, testClass) => driver._resolveFindingEvidenceSiblingClasses(goal, project, testClass),
-                out var normalized, out _, out _, out _) ? normalized : null,
-            BuildFindingEvidenceExecutionBasisIdentity(settings), out continuation, out reason);
+        var settings = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-engine-settings", () =>
+            driver._getFindingEvidenceEngineSettings(goal));
+        var (selected, selection, selectionReason) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-select-continuation", () =>
+            (FindingEvidenceReceiptSelector.TrySelectReviewContinuation(goal, reviewer, sha!, identity,
+                request => TryNormalizeFindingEvidenceRequest(request, settings,
+                    (project, testClass) => driver._resolveFindingEvidenceSiblingClasses(goal, project, testClass),
+                    out var normalized, out _, out _, out _) ? normalized : null,
+                BuildFindingEvidenceExecutionBasisIdentity(settings), out var value, out var failure), value, failure));
+        continuation = selection;
+        reason = selectionReason;
         // Equivalent copies retain the exact batch already claimed for delivery.
         if (selected && reviewer.FindingEvidenceReviewContinuation is { } claimed && claimed.Key == continuation!.Key)
         {
-            if (!FindingEvidenceReceiptSelector.ClaimedSelectionsRemainValid(goal, claimed, continuation!,
-                    BuildFindingEvidenceExecutionBasisIdentity(settings)))
+            if (!ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-claimed-valid", () =>
+                FindingEvidenceReceiptSelector.ClaimedSelectionsRemainValid(goal, claimed, selection!,
+                    BuildFindingEvidenceExecutionBasisIdentity(settings))))
             {
                 continuation = null;
                 reason = "claimed-review-evidence-unavailable";
@@ -154,16 +160,20 @@ internal static class FindingEvidenceContinuationCoordinator
                 task.FindingEvidenceReviewContinuation?.DecisionKey == continuation!.DecisionKey &&
                     task.PendingRetryCause == RetryCause.NewTestFinding ||
                 task.DispatchHistory.Any(dispatch => dispatch.FindingEvidenceReviewContinuation?.DecisionKey == continuation.DecisionKey)) continue;
-            var cap = ReviewRetryCapReceipt.Create(goal, policy.ReviewAutoRetryStopRound, policy.ReviewAutoRetryLifetimeMultiplier);
-            if (cap.IsAtCap || !FindingRoundBatchCoordinator.TryAccountCoveredContinuation(driver, goal, task, continuation,
-                    useRetainedVerification: true, out var closure)) continue;
-            FindingRoundBatchCoordinator.TryApply(driver, goal, closure!, () => task.Status is WorkTaskStatus.Assigned or WorkTaskStatus.Pending,
-                () =>
-                {
-                    kernel.RecordFindingEvidenceReviewContinuation(goal.Id, task.Id, continuation);
-                    return driver._retryTask(goal.Id, task.Id, continuation.Render(), null, RetryCause.NewTestFinding)
-                        .PendingRetryCause == RetryCause.NewTestFinding;
-                }, useRetainedVerification: true);
+            var cap = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-cap-receipt", () =>
+                ReviewRetryCapReceipt.Create(goal, policy.ReviewAutoRetryStopRound, policy.ReviewAutoRetryLifetimeMultiplier));
+            FindingEvidenceBatchClosure? closure = null;
+            if (cap.IsAtCap || !ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-account-covered", () =>
+                FindingRoundBatchCoordinator.TryAccountCoveredContinuation(driver, goal, task, continuation,
+                    useRetainedVerification: true, out closure))) continue;
+            ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-apply", () =>
+                FindingRoundBatchCoordinator.TryApply(driver, goal, closure!, () => task.Status is WorkTaskStatus.Assigned or WorkTaskStatus.Pending,
+                    () =>
+                    {
+                        kernel.RecordFindingEvidenceReviewContinuation(goal.Id, task.Id, continuation);
+                        return driver._retryTask(goal.Id, task.Id, continuation.Render(), null, RetryCause.NewTestFinding)
+                            .PendingRetryCause == RetryCause.NewTestFinding;
+                    }, useRetainedVerification: true));
         }
     }
 
