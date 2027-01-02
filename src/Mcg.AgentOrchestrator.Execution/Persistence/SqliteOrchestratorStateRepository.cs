@@ -2493,6 +2493,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         var recoveryIds = await candidates.FindRecoveryCandidatesAsync(connection, selection, cancellationToken);
         RecordElapsed("historyRecoverySelectMs");
         recoveryIds.ExceptWith(candidates.FailureGoals);
+        await candidates.ProjectSelectedArchivesAsync(connection, recoveryIds.Select(id => id.Value)
+            .Concat(selection.Sources).Concat(selection.Dependencies), SerializerOptions, cancellationToken, _readObserver);
         var (recoveryEvidence, recoveryGoals) = await ReadAttemptsAsync(recoveryIds);
         RecordElapsed("historyRecoveryReadMs");
         // An orphan refusal may have selected a goal that supplies an unindexed recovery.
