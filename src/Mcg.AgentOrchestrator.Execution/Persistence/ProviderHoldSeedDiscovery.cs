@@ -11,7 +11,6 @@ internal sealed class ProviderHoldSeedDiscovery(bool hasHistory)
 {
     private readonly Dictionary<(string Goal, string Task), DateTimeOffset> _successes = [];
     private readonly Dictionary<(string Goal, string Task), string[]> _inlineProviders = [];
-    private readonly HashSet<string> _deferredArchives = new(StringComparer.Ordinal);
 
     internal HashSet<GoalId> FailureGoals { get; } = [];
     internal HashSet<GoalId> MarkerGoals { get; } = [];
@@ -146,22 +145,10 @@ internal sealed class ProviderHoldSeedDiscovery(bool hasHistory)
                 ? [ReadArchive(pending[0].Payload)]
                 : await Task.WhenAll(pending.Select(archive => Task.Run(() => ReadArchive(archive.Payload), token)));
             archiveDecodeTicks += Stopwatch.GetTimestamp() - decodeStarted;
-            var archiveStarted = Stopwatch.GetTimestamp();
-            var marked = pending.Where((archive, index) => !archive.ValidateTimeline &&
-                decoded[index]?.Tasks?.Any(task => task.HistoryInTable.ValueKind == JsonValueKind.Object) == true)
-                .Select(archive => archive.Id).ToArray();
-            var facts = await discovery.ReadHistoryFactsAsync(connection, marked, options, token);
-            archiveTicks += Stopwatch.GetTimestamp() - archiveStarted;
             for (var index = 0; index < pending.Count; index++)
             {
                 var (id, payload, archivedAt, validateTimeline) = pending[index];
-                archiveStarted = Stopwatch.GetTimestamp();
-                if (!validateTimeline && decoded[index] is { } candidate &&
-                    discovery.TryDeferSuccessArchive(id, candidate, facts))
-                {
-                    archiveTicks += Stopwatch.GetTimestamp() - archiveStarted;
-                    continue;
-                }
+                var archiveStarted = Stopwatch.GetTimestamp();
                 var replay = decoded[index] is { } document
                     ? await discovery.TryProjectArchiveAsync(connection, id, document, replayOptions, token,
                         observe, validateTimeline)
@@ -295,151 +282,6 @@ internal sealed class ProviderHoldSeedDiscovery(bool hasHistory)
             EXISTS (SELECT 1 FROM goal_task_history h WHERE h.goal_id = documents.id
                 AND h.kind = 'verification' AND {VerificationPredicate("h.entry_json")}) OR
             """ : "");
-
-    private sealed class HistoryFacts
-    {
-        internal int Dispatches;
-        internal int Verifications;
-        internal bool Invalid;
-        internal DateTimeOffset? LatestSuccess;
-    }
-
-    // Read sequence numbers for marker validation, but leave dispatch bodies and
-    // full success receipts in SQLite until replay selects the archive.
-    private async Task<Dictionary<(string Goal, string Task), HistoryFacts>> ReadHistoryFactsAsync(
-        SqliteConnection connection, string[] ids, JsonSerializerOptions options, CancellationToken token)
-    {
-        var facts = new Dictionary<(string Goal, string Task), HistoryFacts>();
-        if (!hasHistory || ids.Length == 0) return facts;
-        using var command = connection.CreateCommand();
-        command.CommandText = $"""
-            SELECT h.goal_id, h.task_id, h.kind, h.sequence,
-                CASE WHEN h.kind = 'verification' THEN
-                    CASE WHEN json_valid(h.entry_json) THEN {VerificationSql("h.entry_json")} ELSE 'invalid' END
-                END
-            FROM json_each($ids) candidate CROSS JOIN goal_task_history h
-            WHERE h.goal_id = candidate.value
-            ORDER BY candidate.key, h.task_id, h.kind, h.sequence
-            """;
-        command.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
-        using var reader = await command.ExecuteReaderAsync(token);
-        while (await reader.ReadAsync(token))
-        {
-            var key = (reader.GetString(0), reader.GetString(1));
-            if (!facts.TryGetValue(key, out var task)) facts.Add(key, task = new());
-            if (reader.GetString(2) == "dispatch")
-            {
-                task.Invalid |= reader.GetInt64(3) != task.Dispatches++;
-                continue;
-            }
-            task.Invalid |= reader.GetInt64(3) != task.Verifications++;
-            if (reader.IsDBNull(4) || task.Invalid) continue;
-            try
-            {
-                var receipt = JsonSerializer.Deserialize<TaskVerificationSnapshot>(reader.GetString(4), options);
-                if (receipt is { ExitCode: 0, CompletionVerdictVerifiedSuccess: true })
-                {
-                    if (task.LatestSuccess is null || receipt.CompletedAt > task.LatestSuccess)
-                        task.LatestSuccess = receipt.CompletedAt;
-                }
-                else if (IsRefusal(receipt)) task.Invalid = true;
-            }
-            catch (JsonException)
-            {
-                task.Invalid = true;
-            }
-        }
-        return facts;
-    }
-
-    private sealed record HistoryCounts([property: System.Text.Json.Serialization.JsonRequired] int? Verification,
-        [property: System.Text.Json.Serialization.JsonRequired] int? Dispatch,
-        bool LatestVerificationInTable = false, bool LatestDispatchInTable = false);
-
-    private bool TryDeferSuccessArchive(string id, ProviderHoldSeedEvidenceReader.GoalFields goal,
-        Dictionary<(string Goal, string Task), HistoryFacts> facts)
-    {
-        if (goal.Id != id || goal.IsMetadataOnly) return false;
-        if (goal.TimelineInTable.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
-        {
-            if (goal.Timeline?.Any(evt => IsMarker(evt.Message)) == true) return false;
-        }
-        else if (goal.TimelineInTable.ValueKind != JsonValueKind.Number ||
-            !goal.TimelineInTable.TryGetInt32(out var count) || count < 0) return false;
-
-        // Publish nothing until all tasks agree that this archive has successes only.
-        var successes = new List<(string Task, DateTimeOffset At, string[] Providers)>();
-        foreach (var task in goal.Tasks ?? [])
-        {
-            var latest = (DateTimeOffset?)null;
-            var lastDispatch = task.LastDispatch;
-            var lastVerification = task.LastVerification;
-            var dispatches = task.DispatchHistory;
-            var verifications = task.VerificationHistory;
-            if (task.HistoryInTable.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
-            {
-                if (!hasHistory) return false;
-                HistoryCounts? marker;
-                try { marker = task.HistoryInTable.Deserialize<HistoryCounts>(); }
-                catch (JsonException) { return false; }
-                var rows = facts.GetValueOrDefault((id, task.Id));
-                if (marker is null || rows?.Invalid == true ||
-                    (marker.Verification ?? 0) != (rows?.Verifications ?? 0) ||
-                    (marker.Dispatch ?? 0) != (rows?.Dispatches ?? 0) ||
-                    (marker.LatestVerificationInTable && marker.Verification is null or 0) ||
-                    (marker.LatestDispatchInTable && marker.Dispatch is null or 0)) return false;
-                latest = rows?.LatestSuccess;
-                dispatches = null;
-                verifications = null;
-                if (marker.LatestDispatchInTable) lastDispatch = null;
-                if (marker.LatestVerificationInTable) lastVerification = null;
-            }
-            foreach (var receipt in (verifications ?? []).Append(lastVerification))
-            {
-                if (IsRefusal(receipt)) return false;
-                if (receipt is { ExitCode: 0, CompletionVerdictVerifiedSuccess: true } &&
-                    (latest is null || receipt.CompletedAt > latest)) latest = receipt.CompletedAt;
-            }
-            if (latest is null) continue;
-            var providers = (dispatches ?? []).Append(lastDispatch)
-                .Select(dispatch => dispatch?.ProviderName ?? dispatch?.WorkerName).OfType<string>()
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            successes.Add((task.Id, latest.Value, providers));
-        }
-        if (successes.Count == 0) return false;
-        foreach (var (task, at, providers) in successes)
-        {
-            _successes[(id, task)] = at;
-            if (providers.Length > 0) _inlineProviders[(id, task)] = providers;
-        }
-        _deferredArchives.Add(id);
-        return true;
-    }
-
-    internal async Task ProjectSelectedArchivesAsync(SqliteConnection connection, IEnumerable<string> ids,
-        JsonSerializerOptions options, CancellationToken token, Action<GoalSnapshotReadObservation>? observe)
-    {
-        if (_deferredArchives.Count == 0) return;
-        _deferredArchives.IntersectWith(ids);
-        if (_deferredArchives.Count == 0) return;
-        var replay = ProviderHoldSeedEvidenceReader.ArchiveReplayOptions(options);
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT candidate.value, a.snapshot_json FROM json_each($ids) candidate
-            LEFT JOIN goal_snapshot_archive a ON a.goal_id = candidate.value
-            """;
-        command.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(_deferredArchives));
-        using var reader = await command.ExecuteReaderAsync(token);
-        while (await reader.ReadAsync(token))
-        {
-            var id = reader.GetString(0);
-            if (reader.IsDBNull(1) ||
-                ProviderHoldSeedEvidenceReader.TryReadArchiveDocument(reader.GetValue(1), replay, token) is not { } document)
-                FailedArchiveProjections.Add(new(id));
-            else
-                await TryProjectArchiveAsync(connection, id, document, replay, token, observe, validateTimeline: false);
-        }
-    }
 
     private async Task<bool?> TryProjectArchiveAsync(SqliteConnection connection, string id,
         ProviderHoldSeedEvidenceReader.GoalFields document,
