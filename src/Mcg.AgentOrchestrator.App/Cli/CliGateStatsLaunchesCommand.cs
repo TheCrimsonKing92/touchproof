@@ -75,6 +75,10 @@ internal static class CliGateStatsLaunchesCommand
         var shapeTotals = new Dictionary<(string Site, string Git, string Shape), decimal>();
         var imageTotals = new Dictionary<string, decimal[]>(StringComparer.Ordinal);
         var declineTotals = new Dictionary<(string Site, string Reason), decimal>();
+        var reconcileSites = bySite && classFilter is null;
+        decimal remainder = 0;
+        decimal noProvider = 0, beyondClasses = 0, beyondSites = 0;
+        var hasCauses = false;
         foreach (var attempt in attempts)
         foreach (var file in attempt)
         {
@@ -91,6 +95,9 @@ internal static class CliGateStatsLaunchesCommand
                 if (line.StartsWith("LAUNCH_LOCK_SUMMARY ", StringComparison.Ordinal) || line == "LAUNCH_LOCK_SUMMARY")
                 {
                     hasSummary = true;
+                    if (reconcileSites && GateLaunchSummaryTotals.Fields(line).TryGetValue("launches", out var launches) &&
+                        CostGoalLaunchSampleReader.Count(launches, out var summaryCount))
+                        remainder += summaryCount;
                     attemptWaits[attempt.Key].Add(line);
                     continue;
                 }
@@ -106,9 +113,22 @@ internal static class CliGateStatsLaunchesCommand
                 }
                 if (bySite)
                 {
+                    if (reconcileSites && line.StartsWith(LaunchLockTelemetry.UnattributedMarker, StringComparison.Ordinal) &&
+                        TryParseFields(line, LaunchLockTelemetry.UnattributedMarker, 4, out var fields) &&
+                        fields.TryGetValue("no_provider", out var missing) && CostGoalLaunchSampleReader.Count(missing, out var providers) &&
+                        fields.TryGetValue("beyond_top_classes", out var classes) && CostGoalLaunchSampleReader.Count(classes, out var classCount) &&
+                        fields.TryGetValue("beyond_top_sites", out var sites) && CostGoalLaunchSampleReader.Count(sites, out var siteCount))
+                    {
+                        hasCauses = true;
+                        noProvider += providers;
+                        beyondClasses += classCount;
+                        beyondSites += siteCount;
+                        continue;
+                    }
                     if (!line.StartsWith("LAUNCH_LOCK_BY_SITE", StringComparison.Ordinal)) continue;
                     if (!TryParseSite(line, out var className, out var site, out var subcommand, out var count))
                     { skipped++; continue; }
+                    if (reconcileSites) remainder -= count;
                     if (classFilter is null || string.Equals(classFilter, className, StringComparison.Ordinal))
                         siteTotals[(site, subcommand)] = siteTotals.GetValueOrDefault((site, subcommand)) + count;
                     continue;
@@ -160,6 +180,11 @@ internal static class CliGateStatsLaunchesCommand
                          .ThenBy(pair => pair.Key.Git, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
                 output.WriteLine(FormattableString.Invariant(
                     $"site={pair.Key.Site}\tgit={pair.Key.Git}\tlaunches={pair.Value}"));
+            if (remainder > 0)
+                output.WriteLine(FormattableString.Invariant($"site=__remainder__\tgit=-\tlaunches={remainder}"));
+            if (hasCauses)
+                output.WriteLine(FormattableString.Invariant(
+                    $"{LaunchLockTelemetry.UnattributedMarker} no_provider={noProvider} beyond_top_classes={beyondClasses} beyond_top_sites={beyondSites}"));
         }
         else if (byShape)
         {

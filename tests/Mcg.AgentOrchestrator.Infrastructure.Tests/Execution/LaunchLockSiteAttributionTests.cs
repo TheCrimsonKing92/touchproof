@@ -92,6 +92,68 @@ public sealed class LaunchLockSiteAttributionTests
     }
 
     [Fact]
+    public void Teardown_Unattributed_CountsOnlyMissingProviderAndExcludedRows()
+    {
+        var site = "Initial";
+        var attribution = new LaunchLockAttribution(_ => new LaunchLockSite(site, "-"));
+        var process = new LaunchLockCounters();
+        void Launch(int count)
+        {
+            for (var i = 0; i < count; i++)
+                LaunchLockTelemetry.RecordInto(process, attribution, LaunchLockEntryPoint.GitCli, 0, 0);
+        }
+
+        Launch(3);
+        attribution.SetProvider(() => null);
+        Launch(1);
+        attribution.SetProvider(() => throw new InvalidOperationException());
+        Launch(1);
+        var key = "Heavy";
+        attribution.SetProvider(() => key);
+        for (var i = 1; i <= 12; i++)
+        {
+            site = $"Helper.Run{i}";
+            Launch(i);
+        }
+        for (var i = 1; i <= 49; i++)
+        {
+            key = $"Class{i}";
+            Launch(13 + i);
+        }
+        key = "Excluded";
+        for (var i = 1; i <= 11; i++)
+        {
+            site = $"Excluded.Run{i}";
+            Launch(1);
+        }
+        key = "Smallest";
+        Launch(2);
+
+        var snapshot = process.Snapshot();
+        Assert.Equal(1958, snapshot.Launches);
+        var classes = attribution.Snapshot();
+        var sites = attribution.SiteSnapshot();
+        Assert.Equal("LAUNCH_LOCK_UNATTRIBUTED pid=42 no_provider=3 beyond_top_classes=13 beyond_top_sites=3",
+            LaunchLockTelemetry.FormatUnattributed(attribution, classes, sites, 42));
+
+        var expected = new List<string> { LaunchLockTelemetry.FormatSummary(snapshot, 42) };
+        var images = attribution.ImageSnapshot();
+        foreach (var row in LaunchLockTelemetry.ReportedClasses(classes))
+        {
+            expected.AddRange(LaunchLockTelemetry.FormatByClass([row], 42));
+            expected.Add(LaunchLockImageCounters.Format(row.Key, images[row.Key], 42));
+        }
+        expected.AddRange(LaunchLockSiteFormatter.FormatBySite(classes, sites, 42));
+        expected.AddRange(LaunchLockSiteFormatter.FormatByShape(classes, attribution.ShapeSnapshot(), 42));
+        Assert.Equal(expected, LaunchLockTelemetry.FormatTeardownLines(snapshot, attribution, 42));
+
+        var live = LaunchLockTelemetry.FormatTeardownLines(LaunchLockTelemetry.Process.Snapshot(),
+            LaunchLockTelemetry.Attribution, 42);
+        Assert.Matches(@"^LAUNCH_LOCK_UNATTRIBUTED pid=42 no_provider=\d+ beyond_top_classes=\d+ beyond_top_sites=\d+$",
+            Assert.Single(live, line => line.StartsWith("LAUNCH_LOCK_UNATTRIBUTED ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task GitContext_NestedAndConcurrent_RestoresWithoutLeaking()
     {
         using (LaunchLockSiteCapture.BeginGit(["status"]))

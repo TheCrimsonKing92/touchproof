@@ -17,7 +17,7 @@ public sealed class GateStatsLaunchesBySiteTests : CliTaskQueryTestSupport
             "site=Other.Run\tgit=-\tlaunches=12",
             "site=Helper.Git\tgit=diff\tlaunches=2",
             "site=Helper.Git\tgit=log\tlaunches=2",
-            "attempts=2\tskipped=0"
+            "site=__remainder__\tgit=-\tlaunches=354", "attempts=2\tskipped=0"
         }, fixture.Report("--by-site"));
         Assert.Equal(new[]
         {
@@ -33,11 +33,12 @@ public sealed class GateStatsLaunchesBySiteTests : CliTaskQueryTestSupport
             "site=Helper.Git\tgit=status\tlaunches=11",
             "site=Helper.Git\tgit=diff\tlaunches=2",
             "site=Other.Run\tgit=-\tlaunches=2",
+            "site=__remainder__\tgit=-\tlaunches=173",
             "attempts=1\tskipped=0"
         }, fixture.Report("--by-site", "--last", "1"));
         Assert.Equal(new[]
         {
-            "site=Helper.Git\tgit=status\tlaunches=18", "attempts=2\tskipped=0"
+            "site=Helper.Git\tgit=status\tlaunches=18", "site=__remainder__\tgit=-\tlaunches=354", "attempts=2\tskipped=0"
         }, fixture.Report("--by-site", "--top", "1"));
     }
 
@@ -70,12 +71,12 @@ public sealed class GateStatsLaunchesBySiteTests : CliTaskQueryTestSupport
         {
             "class=A\tgates=1\tlaunches=3\tgit_cli_launches=2\tcreate_ms_total=1.000\twait_ms_total=unknown\twait_max_ms=unknown", "attempts=1\tskipped=0"
         }, original);
-        Assert.Equal(new[] { "attempts=1\tskipped=0" }, fixture.Report("--by-site"));
+        Assert.Equal(new[] { "site=__remainder__\tgit=-\tlaunches=100", "attempts=1\tskipped=0" }, fixture.Report("--by-site"));
         File.AppendAllLines(path, [Line("A", "Helper.Git", "status", 3), "LAUNCH_LOCK_BY_SITE invalid"]);
         Assert.Equal(original, fixture.Report());
         Assert.Equal(new[]
         {
-            "site=Helper.Git\tgit=status\tlaunches=3", "attempts=1\tskipped=1"
+            "site=Helper.Git\tgit=status\tlaunches=3", "site=__remainder__\tgit=-\tlaunches=97", "attempts=1\tskipped=1"
         }, fixture.Report("--by-site"));
     }
 
@@ -117,7 +118,54 @@ public sealed class GateStatsLaunchesBySiteTests : CliTaskQueryTestSupport
             "LAUNCH_LOCK_BY_CLASS invalid");
         Assert.Equal(new[]
         {
-            "site=Helper.Git\tgit=status\tlaunches=3", "attempts=1\tskipped=1"
+            "site=Helper.Git\tgit=status\tlaunches=3", "site=__remainder__\tgit=-\tlaunches=97", "attempts=1\tskipped=1"
+        }, fixture.Report("--by-site"));
+    }
+
+    [Fact]
+    public void Launches_BySite_ReconcilesLanesAndSumsPreservedCauses()
+    {
+        using var fixture = new Fixture();
+        var path = fixture.Write("goal", 1, "alpha");
+        var output = string.Join(Environment.NewLine,
+            "LAUNCH_LOCK_SUMMARY pid=42 launches=100",
+            Line("A", "Helper.Run", "-", 55),
+            "LAUNCH_LOCK_UNATTRIBUTED pid=42 no_provider=5 beyond_top_classes=30 beyond_top_sites=10",
+            "LAUNCH_LOCK_UNATTRIBUTED pid=7 no_provider=99 beyond_top_classes=99 beyond_top_sites=99");
+        AcceptanceLaunchLockSummary.Preserve(output, null,
+            Path.GetFileNameWithoutExtension(path).Replace(".launch-lock-summary", ".trx", StringComparison.Ordinal), path);
+        fixture.Write("goal", 1, "beta", Line("A", "Helper.Run", "-", 90),
+            "LAUNCH_LOCK_UNATTRIBUTED pid=42 no_provider=1 beyond_top_classes=2 beyond_top_sites=7",
+            "LAUNCH_LOCK_UNATTRIBUTED pid=42 no_provider=99 beyond_top_classes=2 beyond_top_sites=bad");
+
+        var report = fixture.Report("--by-site");
+        Assert.Equal(new[]
+        {
+            "site=Helper.Run\tgit=-\tlaunches=145",
+            "site=__remainder__\tgit=-\tlaunches=55",
+            "LAUNCH_LOCK_UNATTRIBUTED no_provider=6 beyond_top_classes=32 beyond_top_sites=17",
+            "attempts=1\tskipped=0"
+        }, report);
+        Assert.Equal(200, report.Where(line => line.StartsWith("site=", StringComparison.Ordinal))
+            .Sum(line => int.Parse(line.Split('=').Last(), System.Globalization.CultureInfo.InvariantCulture)));
+        Assert.Equal(new[] { "site=Helper.Run\tgit=-\tlaunches=145", "attempts=1\tskipped=0" },
+            fixture.Report("--by-site", "--class", "A"));
+        Assert.Equal(new[] { "attempts=1\tskipped=0" }, fixture.Report());
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(101)]
+    public void Launches_CoveredSummary_PrintsZeroCausesWithoutRemainder(int count)
+    {
+        using var fixture = new Fixture();
+        fixture.Write("goal", 1, "alpha", Line("A", "Helper.Run", "-", count),
+            "LAUNCH_LOCK_UNATTRIBUTED pid=42 no_provider=0 beyond_top_classes=0 beyond_top_sites=0");
+        Assert.Equal(new[]
+        {
+            $"site=Helper.Run\tgit=-\tlaunches={count}",
+            "LAUNCH_LOCK_UNATTRIBUTED no_provider=0 beyond_top_classes=0 beyond_top_sites=0",
+            "attempts=1\tskipped=0"
         }, fixture.Report("--by-site"));
     }
 
