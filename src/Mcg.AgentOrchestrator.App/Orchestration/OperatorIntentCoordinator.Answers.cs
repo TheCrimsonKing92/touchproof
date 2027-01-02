@@ -634,7 +634,7 @@ internal sealed partial class OperatorIntentCoordinator
              string.Equals(question?.ForkKind, AcceptanceCriterionFeasibility.ForkKind, StringComparison.OrdinalIgnoreCase)) &&
             !AcceptanceCriterionFeasibility.TryParseDisposition(answer, out _))
         {
-            return $"feasibility-disposition-missing: Clarification '{item.Id}' requires one of these answer forms: {FeasibilityAnswerForm.Text}";
+            return FeasibilityDispositionMissing(item.Id);
         }
 
         if (spec is not null && question is null)
@@ -642,6 +642,9 @@ internal sealed partial class OperatorIntentCoordinator
 
         return $"clarification-resolution-refused: The resolver returned false for open clarification '{item.Id}' (status: {status}).";
     }
+
+    private static string FeasibilityDispositionMissing(string itemId) =>
+        $"feasibility-disposition-missing: Clarification '{itemId}' requires one of these answer forms: {FeasibilityAnswerForm.Text}";
 
     private string? PrepareScopeGrant(Goal goal, OperatorScopeGrant grant) =>
         PrepareScopeGrantEdit(goal, grant)?.Invoke(goal.AuthoritativeBrief.Text);
@@ -790,7 +793,7 @@ internal sealed partial class OperatorIntentCoordinator
         var text = $"{payload.Text.Trim()}\n\nSupersede reason (operator intent {intent.Id}):\n{reason.Trim()}";
         var prior = decisions.GetDecisionStateAsync($"answer-{intent.Id}").GetAwaiter().GetResult();
         // The collaboration store and the kernel checkpoint can survive a crash independently.
-        // Check the intent-tagged replacement even when a decision receipt already exists.
+        // Check the stored replacement even when a decision receipt already exists.
         switch (payload.TargetKind)
         {
             case OperatorAnswerTargetKind.Clarification:
@@ -798,18 +801,23 @@ internal sealed partial class OperatorIntentCoordinator
                 if (!CollaborationItemLifecycle.IsTerminal(item.Status) || item.AuthoritativeAnswer is not { } answer)
                     throw new InvalidOperationException("The clarification has no answer to supersede.");
                 var question = goal.RefinedSpec?.OpenQuestions.FirstOrDefault(candidate => candidate.Id == item.CorrelationKey);
-                // The reason block would invalidate a disposition or become part of its value.
                 if (HasFrozenFactHeader(payload.Text) || HasFrozenFactHeader(answer.Text))
                     throw new InvalidOperationException("Frozen-fact rulings cannot use --supersede.");
-                if (FeasibilityAnswerForm.IsFeasibilityClarification(item) ||
-                    string.Equals(question?.ForkKind, AcceptanceCriterionFeasibility.ForkKind, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Feasibility clarifications cannot use --supersede.");
-                if (answer.Text != text)
+                var isFeasibility = FeasibilityAnswerForm.IsFeasibilityClarification(item) ||
+                    string.Equals(question?.ForkKind, AcceptanceCriterionFeasibility.ForkKind, StringComparison.OrdinalIgnoreCase);
+                if (isFeasibility)
+                {
+                    text = payload.Text.Trim();
+                    if (!AcceptanceCriterionFeasibility.TryParseDisposition(text, out _))
+                        throw new InvalidOperationException(FeasibilityDispositionMissing(item.Id));
+                }
+                // An original disposition can already have the same text as the replacement.
+                if (answer.Text != text || (isFeasibility && answer.SupersedeReason is null))
                 {
                     var store = decisions as CollaborationItemStore
                         ?? throw new InvalidOperationException("Clarification supersede requires a collaboration item store.");
                     store.SupersedeClarificationAsync(goal.Id.Value, item.Id, text, HumanInputAnswerOrigin.Operator,
-                        goal.AuthoritativeBrief.Version).GetAwaiter().GetResult();
+                        goal.AuthoritativeBrief.Version, supersedeReason: isFeasibility ? reason.Trim() : null).GetAwaiter().GetResult();
                 }
                 break;
             case OperatorAnswerTargetKind.HumanInput:

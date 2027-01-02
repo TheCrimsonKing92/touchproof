@@ -125,18 +125,79 @@ public sealed class AttentionAnswerSupersedeTests : CliTaskQueryTestSupport
         Assert.Contains("New evidence", (await fixture.HistoryAsync()).Text, StringComparison.Ordinal);
     }
 
+    private const string FeasibilityBody = "Question: Which scope?\nFork kind: feasibility";
+
     [Theory]
-    [InlineData("OPERATOR-OWNED")]
-    [InlineData("re-scope: Check the mapper")]
-    public async Task Feasibility_supersede_preserves_the_original_disposition(string replacement)
+    [InlineData("re-scope: Check the mapper", "OPERATOR-OWNED")]
+    [InlineData("OPERATOR-OWNED", "re-scope: Check the mapper")]
+    public async Task Feasibility_supersede_records_the_bare_disposition(string original, string replacement)
     {
-        using var fixture = await CreateAsync(false, "OPERATOR-OWNED", "Question: Which scope?\nFork kind: feasibility");
-        fixture.Answer(replacement, "--supersede", "--reason", "New evidence");
+        using var fixture = await CreateAsync(false, original, FeasibilityBody);
+        fixture.Answer($"  {replacement}  ", "--supersede", "--reason", "New evidence");
+        fixture.Drain();
+        var intent = Assert.Single(await fixture.Intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Applied, intent.Status);
+        var store = CollaborationItemStore.ForDirectory(fixture.Workspace.OrchestratorDirectory);
+        var item = Assert.Single(await store.ListAsync(fixture.Goal.Id.Value), candidate => candidate.Id == fixture.Target);
+        Assert.Equal(replacement, item.Resolution);
+        Assert.True(AcceptanceCriterionFeasibility.TryParseDisposition(item.Resolution, out _));
+        Assert.Equal(replacement, item.AuthoritativeAnswer!.Text);
+    }
+
+    [Fact]
+    public async Task Feasibility_supersede_keeps_the_reason_apart_after_reopen()
+    {
+        using var fixture = await CreateAsync(false, "OPERATOR-OWNED", FeasibilityBody);
+        fixture.Answer("OPERATOR-OWNED", "--supersede", "--reason", "New evidence");
+        fixture.Drain();
+
+        var reopened = CollaborationItemStore.ForDirectory(fixture.Workspace.OrchestratorDirectory);
+        var item = Assert.Single(await reopened.ListAsync(fixture.Goal.Id.Value), candidate => candidate.Id == fixture.Target);
+        var history = item.AnswerHistory!;
+        Assert.Equal(2, history.Count);
+        Assert.Equal("OPERATOR-OWNED", history[0].Text);
+        Assert.Null(history[0].SupersedeReason);
+        Assert.Equal(history[1].Id, history[0].SupersededByAnswerId);
+        Assert.Equal("New evidence", history[1].SupersedeReason);
+        Assert.Equal("OPERATOR-OWNED", history[1].Text);
+        Assert.Equal("OPERATOR-OWNED", item.Resolution);
+    }
+
+    [Fact]
+    public async Task Feasibility_supersede_rejects_a_replacement_that_is_not_a_disposition()
+    {
+        using var fixture = await CreateAsync(false, "OPERATOR-OWNED", FeasibilityBody);
+        // The CLI validates the disposition before submission. Exercise a persisted intent directly.
+        var payload = new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.Clarification, fixture.Target,
+            fixture.Goal.Id.Value, "Check the mapper instead", OperatorActorKind.Human, SupersedeReason: "New evidence");
+        var id = Guid.NewGuid().ToString("N");
+        await fixture.Intents.EnqueueAsync(new OperatorIntentRecord(id, id, OperatorIntentVerbs.Answer,
+            fixture.Goal.Id.Value, null, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [],
+            "operator", "cli", "local-process", DateTimeOffset.UtcNow, ActorKind: OperatorActorKind.Human));
         fixture.Drain();
         var intent = Assert.Single(await fixture.Intents.ListForGoalAsync(fixture.Goal.Id.Value));
         Assert.Equal(OperatorIntentStatus.Rejected, intent.Status);
-        Assert.Contains("Feasibility", intent.Outcome, StringComparison.Ordinal);
+        Assert.Contains("feasibility-disposition-missing", intent.Outcome, StringComparison.Ordinal);
         Assert.Equal((1, "OPERATOR-OWNED"), await fixture.HistoryAsync());
+    }
+
+    [Fact]
+    public async Task Feasibility_supersede_replay_after_store_write_adds_no_second_replacement()
+    {
+        using var fixture = await CreateAsync(false, "OPERATOR-OWNED", FeasibilityBody);
+        const string replacement = "re-scope: Check the mapper";
+        fixture.Answer(replacement, "--supersede", "--reason", "New evidence");
+
+        // Simulate a crash after committing the replacement but before recording the decision.
+        var store = CollaborationItemStore.ForDirectory(fixture.Workspace.OrchestratorDirectory);
+        var written = await store.SupersedeClarificationAsync(fixture.Goal.Id.Value, fixture.Target, replacement,
+            HumanInputAnswerOrigin.Operator, fixture.Goal.AuthoritativeBrief.Version, supersedeReason: "New evidence");
+        fixture.Drain();
+        var intent = Assert.Single(await fixture.Intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Applied, intent.Status);
+        Assert.Equal((2, replacement), await fixture.HistoryAsync());
+        var recovered = Assert.Single(await store.ListAsync(fixture.Goal.Id.Value), candidate => candidate.Id == fixture.Target);
+        Assert.Equal(written.AuthoritativeAnswer!.Id, recovered.AuthoritativeAnswer!.Id);
     }
 
     [Theory]

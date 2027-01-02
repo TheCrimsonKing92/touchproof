@@ -303,7 +303,8 @@ public sealed partial class CollaborationItemStore
         string replacementAnswer,
         HumanInputAnswerOrigin origin,
         int? briefVersion = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? supersedeReason = null)
     {
         if (origin != HumanInputAnswerOrigin.Operator)
             throw new UnauthorizedAccessException("Only operator-origin answers can supersede a clarification.");
@@ -356,7 +357,8 @@ public sealed partial class CollaborationItemStore
                     replacementAnswer.Trim(),
                     DateTimeOffset.UtcNow,
                     origin,
-                    BriefVersion: briefVersion);
+                    BriefVersion: briefVersion,
+                    SupersedeReason: string.IsNullOrWhiteSpace(supersedeReason) ? null : supersedeReason.Trim());
                 history[priorIndex] = history[priorIndex] with { SupersededByAnswerId = replacement.Id };
                 history.Add(replacement);
 

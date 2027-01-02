@@ -468,6 +468,7 @@ public sealed record HumanInputBriefSupersession(int BriefVersion, string Reason
 /// The authoritative brief version at write time, or <see langword="null"/> when the persistence caller
 /// does not have authoritative goal context. The store never fabricates provenance.
 /// </param>
+/// <param name="SupersedeReason">The operator's reason when stored separately from the answer text.</param>
 public sealed record HumanInputAnswerRecord(
     string Id,
     string Text,
@@ -476,7 +477,8 @@ public sealed record HumanInputAnswerRecord(
     string? SupersededByAnswerId = null,
     int? BriefVersion = null,
     bool IsAutoDefaulted = false,
-    PlannerBriefAmendmentDisposition? AmendmentDisposition = null)
+    PlannerBriefAmendmentDisposition? AmendmentDisposition = null,
+    string? SupersedeReason = null)
 {
     public bool IsRetracted => SupersededByAnswerId is not null;
 }
