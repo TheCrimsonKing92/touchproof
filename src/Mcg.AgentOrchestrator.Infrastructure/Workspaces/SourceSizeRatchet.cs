@@ -156,7 +156,7 @@ internal static class SourceSizeRatchet
             // Goal 92222bb6 adds five lines to wire the stored main-drift gate and dispatch roster.
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.cs", 1491),
             // Goal 0e30d5e9 extracted impact-plan mapping to PreReviewEvidenceContextBuilder.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.PreReviewEvidence.cs", 440),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.PreReviewEvidence.cs", 439),
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.ReviewRecovery.cs", 358),
             // Goal 568eb0fe prevents terminal RED replay from preparing another retry and retains
             // exhausted retry outcomes at the existing acceptance completion boundary.
@@ -234,7 +234,7 @@ internal static class SourceSizeRatchet
             // Goal dfe3e2e6: wire acceptance-only admission and checkpointing into the relaunch drain.
             // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
             // Goal 10286051: one janitorial-phase line starts the off-tick drift scan; the logic lives in MainDriftScanService.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2484),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2483),
             // Goal 354522f1 tick persistence partial measured at 467 lines.
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.TickPersistence.cs", 467),
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.DependencyReadmission.cs", 355),
@@ -599,7 +599,7 @@ internal static class SourceSizeRatchet
             // Goal 2cf85ceb: one property wires the separately owned Planner amendment hold attention.
             // Goal e41dbcbb places the integration lease and the later read-only head check at the admission and attempt boundaries.
             // Goal 92222bb6 adds 41 lines for receipt observation and dispatch hold wiring in existing partials.
-            new SourceClassCeiling("ConductorDriver", 11567, 64),
+            new SourceClassCeiling("ConductorDriver", 11566, 64),
             // Goal b7c2f833: epic-at-creation validation and post-commit inheritance call sites
             // require handler glue; resolution/assignment remain in the separate EpicAtCreation type.
             // Measured 12223 total lines across the existing 30 partial files after integrating main; no extra headroom.
@@ -762,7 +762,7 @@ internal static class SourceSizeRatchet
             // Goal dfe3e2e6: wire the drain admission rule into the loop and share the acceptance batch phases.
             // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
             // Goal 10286051: one janitorial-phase line starts the off-tick drift scan; the logic lives in MainDriftScanService.
-            new SourceClassCeiling("ConductorBatchLoop", 7446, 49),
+            new SourceClassCeiling("ConductorBatchLoop", 7445, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.

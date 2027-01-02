@@ -50,7 +50,7 @@ internal sealed partial class ConductorDriver
         GoalLifecycleState fromState, out ConductorAdvanceResult result)
     {
         result = null!;
-        var preparedHold = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-continuation", () =>
+        var preparedHold = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-hold-before", () =>
             FindingEvidenceContinuationCoordinator.HoldBeforeUnchangedCandidateDispatch(this, goal, fromState, UnchangedCandidatePlanningAttempts, _testImpactPlanMemo));
         if (preparedHold is not null)
         {
@@ -58,10 +58,10 @@ internal sealed partial class ConductorDriver
             return true;
         }
         if (fromState != GoalLifecycleState.WorkspaceReady) { ResetUnchangedCandidateHold(goal.Id); return false; }
-        ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-continuation", () => FindingEvidenceContinuationCoordinator.PrepareReadyFindingEvidenceContinuations(this, goal, policy));
+        ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-prepare-ready", () => FindingEvidenceContinuationCoordinator.PrepareReadyFindingEvidenceContinuations(this, goal, policy));
         var ready = ReadyCandidateTasks(goal);
         if (ready.Length == 0) { ResetUnchangedCandidateHold(goal.Id); return false; }
-        var readyHold = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-continuation", () => FindingEvidenceContinuationCoordinator.HoldInvalidFindingEvidenceContinuation(this, goal, ready, fromState,
+        var readyHold = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-hold-invalid", () => FindingEvidenceContinuationCoordinator.HoldInvalidFindingEvidenceContinuation(this, goal, ready, fromState,
             "Finding evidence continuation held: selected evidence no longer qualifies for the recorded review decision."));
         if (readyHold is not null)
         {
@@ -87,7 +87,7 @@ internal sealed partial class ConductorDriver
                 var countBefore = reinstated.Count;
                 foreach (var task in ready)
                 {
-                    if (kernel.ReinstateUnchangedCandidateVerdict(goal.Id, task.Id, identity) is { } restored)
+                    if (ConductorTickStepLedger.MeasureWalkSubstep("candidate-unchanged-reinstate", () => kernel.ReinstateUnchangedCandidateVerdict(goal.Id, task.Id, identity)) is { } restored)
                         reinstated.Add(restored);
                 }
                 goal = kernel.GetGoal(goal.Id);
@@ -106,7 +106,7 @@ internal sealed partial class ConductorDriver
                 return true;
             }
         }
-        if (RecoveryRetryIssuer.CheckAdmission(goal, goalPrefix, policy, fromState, ready, identity, kernel) is { } escalation)
+        if (ConductorTickStepLedger.MeasureWalkSubstep("candidate-unchanged-admission", () => RecoveryRetryIssuer.CheckAdmission(goal, goalPrefix, policy, fromState, ready, identity, kernel)) is { } escalation)
         {
             result = escalation;
             return true;
@@ -114,8 +114,8 @@ internal sealed partial class ConductorDriver
         var reasons = ready.Select(task => UnchangedCandidateRule.Evaluate(goal, task, identity)).ToArray();
         if (reasons.Any(reason => reason is null)) { ResetUnchangedCandidateHold(goal.Id); return false; }
         var typed = reasons[0]!;
-        var (routed, outcome) = UnchangedCandidateFindingRoute.EvaluateAndRoute(goal, goalPrefix, policy, fromState, ready[0].Id, typed,
-            GetCurrentGoal, _retryTask, ExecuteDispatchAndStart, kernel, _recordTaskNote, RecordEscalation);
+        var (routed, outcome) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-unchanged-route", () => UnchangedCandidateFindingRoute.EvaluateAndRoute(goal, goalPrefix, policy, fromState, ready[0].Id, typed,
+                GetCurrentGoal, _retryTask, ExecuteDispatchAndStart, kernel, _recordTaskNote, RecordEscalation));
         if (routed) ResetUnchangedCandidateHold(goal.Id);
         else TrackUnchangedCandidateHold(goal, ready[0], typed);
         result = outcome;

@@ -383,7 +383,8 @@ internal sealed class MainFullVerificationAttemptCoordinator
             var verificationStore = new MainFullVerificationStore(workspace.RunEventStorePath);
             var runner = new MainFullVerificationRunner(workspace, verifier, acceptance,
                 new SelectedExecutionBackstopStore(events), new EscapedFailureLedger(events),
-                readTrainSources: tree => MainFullVerificationRunner.ReadTrainReuseSources(tree, grouped.ReadAll(), trains.TryReadReceipt));
+                readTrainSources: tree => MainFullVerificationRunner.ReadTrainReuseSources(tree, grouped.ReadAll(), trains.TryReadReceipt),
+                conductEvents: gateEvents);
             while (!token.IsCancellationRequested)
             {
                 if (runner.TryReserve(attempt.Commit, token, attempt.ShardPlan) is { } run)

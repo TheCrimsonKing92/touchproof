@@ -92,6 +92,7 @@ internal sealed partial class ConductorBatchLoop
     internal SelectedExecutionBackstopCoordinator? SelectedExecutionBackstop { init => _selectedExecutionBackstop = value; }
     private readonly Func<string?> _readRelaunchDrainCap;
     private readonly Func<int> _countLiveGroupedGates;
+    private readonly ConductorGoalAdvanceRetry _advanceRetry;
     private readonly Func<double> _writeJitter;
     private readonly Func<string, ConductorGoalReloadObservation> _goalReloadObservation;
     private readonly TimeSpan _blockedRecheckHeartbeatInterval;
@@ -146,7 +147,8 @@ internal sealed partial class ConductorBatchLoop
         TimeProvider? drainClock = null,
         Func<IReadOnlyList<string>>? reconcileDrainedSweepRemedies = null,
         Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? readPendingSchemaStepKinds = null,
-        PendingSelfRelaunchState? initialPendingSelfRelaunch = null, string? runningBuildCommit = null, PendingSelfRelaunchState.HeadSuppression? relaunchHeadSuppression = null, MainFullVerificationCoordinator? mainFullVerification = null)
+        PendingSelfRelaunchState? initialPendingSelfRelaunch = null, string? runningBuildCommit = null, PendingSelfRelaunchState.HeadSuppression? relaunchHeadSuppression = null, MainFullVerificationCoordinator? mainFullVerification = null,
+        Action<TimeSpan>? advanceLockRetryDelay = null)
     {
         _sweep = measuredSweepWithCheckpointHolds is not null
             ? measuredSweepWithCheckpointHolds
@@ -193,6 +195,7 @@ internal sealed partial class ConductorBatchLoop
         _countLiveGroupedGates = countLiveGroupedGates ?? (() => 0);
         _readPendingSchemaStepKinds = readPendingSchemaStepKinds;
         _writeJitter = writeJitter ?? Random.Shared.NextDouble;
+        _advanceRetry = new(advanceLockRetryDelay ?? Thread.Sleep, _writeJitter);
         _goalReloadObservation = goalReloadObservation ?? (_ => new ConductorGoalReloadObservation.Missing());
         _blockedRecheckHeartbeatInterval = blockedRecheckHeartbeatInterval ?? DefaultBlockedRecheckHeartbeatInterval;
         (_workspace, _runningBuildCommit, _relaunchHeadSuppression) = (workspace, runningBuildCommit, relaunchHeadSuppression ?? new());
@@ -2061,24 +2064,15 @@ internal sealed partial class ConductorBatchLoop
     }
 
     private bool TryAdvanceGoal(
-        Func<ConductorAdvanceResult?> advance,
-        AgentOrchestratorKernel kernel,
-        ConductorDriver driver,
-        Goal goal,
-        ConductorAutonomyPolicy policy,
-        int totalTicks,
-        string label,
-        List<string> changedGoalLines,
-        Dictionary<string, string> lastGoalDisposition,
-        HashSet<GoalId> changedGoalIds,
-        HashSet<string> escalatedGoals,
-        HashSet<string> reapedGoals,
+        Func<ConductorAdvanceResult?> advance, AgentOrchestratorKernel kernel,
+        ConductorDriver driver, Goal goal, ConductorAutonomyPolicy policy,
+        int totalTicks, string label, List<string> changedGoalLines,
+        Dictionary<string, string> lastGoalDisposition, HashSet<GoalId> changedGoalIds,
+        HashSet<string> escalatedGoals, HashSet<string> reapedGoals,
         Dictionary<string, BatchSetAsideEntry> setAsideGoals,
         Dictionary<string, BatchSetAsideEntry> selfClearedSetAsideEntries,
-        Dictionary<string, int> dispatchRecordWriteSkips,
-        HashSet<string> dispatchRecordWriteSkippedGoals,
-        HashSet<GoalId> dispatchRecordWriteBoundGoalIds,
-        List<string> tickLines,
+        Dictionary<string, int> dispatchRecordWriteSkips, HashSet<string> dispatchRecordWriteSkippedGoals,
+        HashSet<GoalId> dispatchRecordWriteBoundGoalIds, List<string> tickLines,
         ref int tickHeld,
         ref int tickEscalated,
         Action<string> finishGoalWalk,
@@ -2086,7 +2080,12 @@ internal sealed partial class ConductorBatchLoop
     {
         try
         {
-            var advanceResult = advance();
+            if (!_advanceRetry.TryAdvance(advance, kernel, goal.Id, totalTicks, label, tickLines,
+                    ref tickHeld, finishGoalWalk, out var advanceResult))
+            {
+                result = null!;
+                return false;
+            }
             _slotContentionHolds.Clear(goal.Id);
             if (advanceResult is null)
             {
