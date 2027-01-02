@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.App.ReadModels;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Terminal.Gui.Views;
 using Xunit;
 
 // Parallel-safe: fixed record inputs, isolated workspace and AsyncLocal console capture.
@@ -98,6 +99,23 @@ public sealed class EpicProgramCoverageLineTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public void DialogSelectsTitleAndFieldsAfterProgramCoverage()
+    {
+        var ordinary = Build(false);
+        ordinary = ordinary with { Epic = ordinary.Epic with { Id = "b", Title = "Beta" } };
+        var model = new OwnerConsoleEpicViewModel(OwnerConsoleEpicWindow.AllTime, null, [Build(), ordinary], LoadedAt: Now);
+        using var header = new Label();
+        using var hint = new Label();
+        using var body = new ListView();
+        var rendered = OwnerConsoleEpicDialogRenderer.Format(header, hint, body, new OwnerConsoleListRenderer(),
+            "", "", model, OwnerConsoleEpicLoadState.Loaded, false, null, model.Window, null, "b", 1, 0, true, false, 100);
+
+        var selected = Assert.IsType<int>(body.SelectedItem);
+        Assert.Equal("> Beta", rendered.Lines[selected]);
+        Assert.Equal("b", rendered.FieldRows[selected].Identity);
     }
 
     [Fact]
