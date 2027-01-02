@@ -45,8 +45,6 @@ internal sealed class MainFullVerificationRunner(
                 return new((_, _) => throw new InvalidOperationException("A remote shard reservation requires a shard execution."),
                     claim, shards.Select((shard, index) => ReserveShardExecution(shard, index == 0 ? claim : null)).ToArray());
 
-            RecordDecision(commit, "decision=host-fallback");
-
             Func<string?, CancellationToken, MainFullVerificationResult> ReserveShardExecution(
                 MainVerificationShard shard, MainVerificationRemoteShardRunner.Claim? reserved) =>
                 (previous, token) =>
@@ -59,6 +57,7 @@ internal sealed class MainFullVerificationRunner(
         try
         {
             var lease = AcquireLocalLease(commit, cancellationToken, TimeSpan.Zero);
+            if (remote is not null) RecordDecision(commit, "decision=host-fallback");
             if (shards is not { Length: > 0 })
                 return new((previous, token) => Execute(commit, previous, lease, token), lease);
 
@@ -75,7 +74,7 @@ internal sealed class MainFullVerificationRunner(
                             RecordDecision(commit, "decision=host-fallback");
                             return Execute(commit, previous, lease, token, shard);
                         }
-                        return Execute(commit, previous, null, token, shard, remote, acquired);
+                        return Execute(commit, previous, lease, token, shard, remote, acquired);
                     }).ToArray());
         }
         catch (DotnetBuildSlotsBusyException) { return null; }
@@ -425,8 +424,9 @@ internal sealed class MainFullVerificationRunner(
 
             if (shard is not null)
             {
-                if (lease is not null) return ExecuteLocalShard(lease);
+                if (claim is null && lease is not null) return ExecuteLocalShard(lease);
 
+                string? fallbackReason = null;
                 if (claim is not null)
                 {
                     MainVerificationRemoteShardRunner.Outcome outcome;
@@ -438,22 +438,26 @@ internal sealed class MainFullVerificationRunner(
                         var result = ExecuteShard(shard, _ => verification, accepted =>
                         {
                             conclusiveExecution = true;
-                            return ConcludeAttempt(accepted, null);
+                            return ConcludeAttempt(accepted, lease);
                         });
                         if (conclusiveExecution) return result;
-                        ReportRemoteNotRun(commit, result.Detail!);
+                        fallbackReason = result.Detail!;
                     }
                     else
                     {
-                        ReportRemoteNotRun(commit, outcome.Reason!);
+                        fallbackReason = outcome.Reason!;
                     }
+                    ReportRemoteNotRun(commit, fallbackReason);
                 }
 
-                RecordDecision(commit, "decision=host-fallback");
-                using var fallback = TryAcquireFallbackLease(commit, cancellationToken);
-                return fallback is null
-                    ? new("incomplete", MainFullVerificationAttemptCoordinator.SlotUnavailable, FromRunException: true)
-                    : ExecuteLocalShard(fallback);
+                using var fallback = lease is null ? TryAcquireFallbackLease(commit, cancellationToken) : null;
+                if ((lease ?? fallback) is not { } local)
+                    return new("incomplete", MainFullVerificationAttemptCoordinator.SlotUnavailable, FromRunException: true);
+
+                RecordDecision(commit, fallbackReason is null
+                    ? "decision=host-fallback"
+                    : $"decision=host-fallback reason={fallbackReason}");
+                return ExecuteLocalShard(local);
 
                 MainFullVerificationResult ExecuteLocalShard(DotnetBuildEnvironmentLease localLease) =>
                     ExecuteShard(shard, classes => RunAttempt(verifier, checkout, commit, localLease, cancellationToken,

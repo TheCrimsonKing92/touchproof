@@ -391,6 +391,30 @@ public sealed class MainVerificationRemoteShardTests
             .Select(detail => detail.Split("reason=")[1]));
     }
 
+    [Fact]
+    public void InitiallyRefusedRunReusesHeldLeaseWhenLaterRemoteShardLacksProof()
+    {
+        using var fixture = new Fixture();
+        using var otherSlots = fixture.HoldSlots(holdAll: false, keepFree: 0);
+        using var gate = fixture.GateCoordinator();
+        Assert.Equal(Executor, gate.TryClaimIdleExecutor()?.Id);
+        RemoteLaneExecutorConfiguration configuration = new([new(Executor, 60)], ["tests"], null);
+        fixture.Verifier.Verify = owner => Verification(owner, (Assert.Single(owner.MainShardClasses!), true));
+        fixture.RunShards(configuration, [Green, Other], name =>
+        {
+            Assert.False(fixture.IsSlotFree(0));
+            if (name != Other) return;
+            gate.Release(Executor);
+            fixture.Fake.Submit = (_, _) => Task.FromResult(new RemoteLaneSubmission(null, "executor-busy"));
+        });
+
+        Assert.Equal(new[] { (Executor, Other) }, fixture.RemoteAssignments());
+        Assert.Equal(new[] { Green, Other }, fixture.Verifier.PrimaryCalls.SelectMany(classes => classes));
+        Assert.True(fixture.IsSlotFree(0));
+        Assert.Contains(File.ReadLines(fixture.EventPath), line =>
+            line.Contains("decision=host-fallback reason=executor-busy", StringComparison.Ordinal));
+    }
+
     private sealed class Fixture : IDisposable
     {
         internal string EventPath => _workspace.Workspace.ConductEventsLogPath;
