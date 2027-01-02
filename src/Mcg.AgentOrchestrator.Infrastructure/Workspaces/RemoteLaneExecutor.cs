@@ -31,7 +31,7 @@ internal sealed record RemoteLaneRequest(
     string FilterHash, string VerifyingCommitSha, string CandidateTreeSha, string MainSha, string ManifestIdentity,
     int? TestHostTimeoutSeconds = null, RemoteLaneTestHostBudgetDecision? TestHostBudget = null,
     string Kind = "lane", IReadOnlyList<string>? BuildProjects = null,
-    IReadOnlyDictionary<string, string>? TestSettings = null, string? TestSettingsHost = null);
+    IReadOnlyDictionary<string, string>? TestSettings = null, string? TestSettingsHost = null, double? PlannedSeconds = null);
 internal sealed record RemoteLaneResult(
     string ExecutorId, string Lane, string FilterHash, string VerifyingCommitSha, string ObservedTreeSha,
     string MainSha, string ManifestIdentity, int ExitCode, IReadOnlyList<string> TestResultPaths,
