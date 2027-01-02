@@ -21,6 +21,12 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliStreamContract
         try
         {
             var info = Support.Probe(root, mode);
+            if (mode == "streams")
+            {
+                // Decode the probe's explicit UTF-8 bytes independently of the host code page.
+                info.StandardOutputEncoding = new UTF8Encoding(false);
+                info.StandardErrorEncoding = new UTF8Encoding(false);
+            }
             if (mode == "echo")
                 foreach (var arg in new[] { "a b", "a\"b", "trailing " + (char)92, "", "λ" }) info.ArgumentList.Add(arg);
             // GitCli preserves CreateNoWindow=true. The policy wrapper can instead inherit

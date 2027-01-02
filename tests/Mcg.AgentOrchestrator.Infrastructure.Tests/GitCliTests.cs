@@ -316,6 +316,117 @@ public sealed class GitCliTests
         Assert.False(string.IsNullOrWhiteSpace(result.Error));
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(nameof(GitCli.Run))]
+    [Xunit.InlineData(nameof(GitCli.RunWithUtf8Output))]
+    [Xunit.InlineData(nameof(GitCli.RunWithRawUtf8Output))]
+    [Xunit.InlineData(nameof(GitCli.RunDirect))]
+    [Xunit.InlineData(nameof(GitCli.RunForRepository))]
+    [Xunit.InlineData(nameof(GitCli.RunWithEnvironment))]
+    [Xunit.InlineData(nameof(GitCli.RunWithStandardInput))]
+    [Xunit.InlineData(nameof(GitCli.RunExecutable))]
+    public void RunEntryPoint_DefaultsBothStreamsToBomFreeUtf8(string entryPoint)
+    {
+        var repo = CreateSeededRepository();
+        var captured = new List<ProcessStartInfo>();
+        var previous = GitCli.StartInfoObserver;
+        try
+        {
+            GitCli.StartInfoObserver = captured.Add;
+            var result = entryPoint switch
+            {
+                nameof(GitCli.Run) => GitCli.Run(repo, "status", "--porcelain"),
+                nameof(GitCli.RunWithUtf8Output) => GitCli.RunWithUtf8Output(repo, "status", "--porcelain"),
+                nameof(GitCli.RunWithRawUtf8Output) => GitCli.RunWithRawUtf8Output(repo, "status", "--porcelain"),
+                nameof(GitCli.RunDirect) => GitCli.RunDirect(repo, "status", "--porcelain"),
+                nameof(GitCli.RunForRepository) => GitCli.RunForRepository(repo, "status", "--porcelain"),
+                nameof(GitCli.RunWithEnvironment) => GitCli.RunWithEnvironment(repo,
+                    new Dictionary<string, string> { ["GIT_TERMINAL_PROMPT"] = "0" }, "status", "--porcelain"),
+                nameof(GitCli.RunWithStandardInput) => GitCli.RunWithStandardInput(repo, 5_000,
+                    "seed.txt\n", "hash-object", "--stdin"),
+                nameof(GitCli.RunExecutable) => GitCli.RunExecutable("git", repo, 5_000, "--version"),
+                _ => throw new ArgumentOutOfRangeException(nameof(entryPoint))
+            };
+
+            Assert.True(result.ProcessStarted, result.Error);
+            Assert.True(result.Succeeded, result.Error);
+            var start = Assert.Single(captured);
+            Assert.NotNull(start.StandardOutputEncoding);
+            Assert.Equal(65001, start.StandardOutputEncoding.CodePage);
+            Assert.Empty(start.StandardOutputEncoding.GetPreamble());
+            Assert.NotNull(start.StandardErrorEncoding);
+            Assert.Equal(65001, start.StandardErrorEncoding.CodePage);
+            Assert.Empty(start.StandardErrorEncoding.GetPreamble());
+        }
+        finally
+        {
+            GitCli.StartInfoObserver = previous;
+            DeleteDirectory(repo);
+        }
+    }
+
+    [Xunit.Fact]
+    public void DefaultOutputEncodingsToUtf8_PreservesEachConfiguredStream()
+    {
+        var start = new ProcessStartInfo
+        {
+            CreateNoWindow = true,
+            StandardOutputEncoding = System.Text.Encoding.Latin1,
+            StandardErrorEncoding = System.Text.Encoding.Unicode
+        };
+
+        GitCli.DefaultOutputEncodingsToUtf8(start);
+
+        Assert.Same(System.Text.Encoding.Latin1, start.StandardOutputEncoding);
+        Assert.Same(System.Text.Encoding.Unicode, start.StandardErrorEncoding);
+
+        start.StandardErrorEncoding = null;
+        GitCli.DefaultOutputEncodingsToUtf8(start);
+        Assert.Same(System.Text.Encoding.Latin1, start.StandardOutputEncoding);
+        Assert.NotNull(start.StandardErrorEncoding);
+        Assert.Equal(65001, start.StandardErrorEncoding.CodePage);
+        Assert.Empty(start.StandardErrorEncoding.GetPreamble());
+    }
+
+    [Xunit.Fact]
+    public void RunForRepository_NonAsciiWorktreeName_ReadsIdenticallyTwice()
+    {
+        var repo = CreateSeededRepository();
+        const string name = "detached ü space";
+        var worktree = Path.Combine(repo, name);
+        try
+        {
+            RunGit(repo, "worktree", "add", "--detach", worktree, "HEAD");
+
+            var first = GitCli.RunForRepository(repo, "worktree", "list", "--porcelain");
+            var second = GitCli.RunForRepository(repo, "worktree", "list", "--porcelain");
+
+            Assert.True(first.Succeeded, first.Error);
+            Assert.True(second.Succeeded, second.Error);
+            Assert.Contains(name, first.Output, StringComparison.Ordinal);
+            Assert.Equal(first.Output, second.Output);
+        }
+        finally
+        {
+            DeleteDirectory(repo);
+        }
+    }
+
+    [Xunit.Fact]
+    public void PipeDrain_Utf8CharacterAcrossReadBoundary_PreservesText()
+    {
+        var start = new ProcessStartInfo { CreateNoWindow = true };
+        GitCli.DefaultOutputEncodingsToUtf8(start);
+        // PipeDrain reads 4096 bytes at a time, leaving the second byte of é for the next read.
+        var expected = new string('o', 4095) + "é\n";
+        using var bytes = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(expected));
+        var drain = PipeDrain.Start(bytes, start.StandardOutputEncoding!, "split-utf8");
+
+        Assert.True(drain.Join(Environment.TickCount64 + 5_000), "Split UTF-8 stream did not drain.");
+        Assert.Null(drain.Failure);
+        Assert.Equal(expected, drain.Text);
+    }
+
     internal static string CreateSeededRepository() => SeededGitRepositoryTemplate.CreateCopy();
 
     private static void RunGit(string workingDirectory, params string[] arguments)
