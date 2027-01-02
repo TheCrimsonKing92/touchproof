@@ -17,10 +17,7 @@ internal sealed class ShadowStartGateStep
     internal ShadowStartBaseline? Baseline { get; init; }
     internal Func<ulong?>? ReadBusyMillicores { get; init; }
 
-    internal static Task<AcceptanceCheckResult?> RunIfTriggeredAsync(IReadOnlyList<string>? paths, string? home,
-        string worktree, DotnetTestBuildPhase? phase, IReadOnlyList<AcceptanceCheckResult> checks,
-        TimeSpan timeout, CancellationToken token) =>
-        new ShadowStartGateStep().RunAsync(paths, home, worktree, phase, checks, timeout, token);
+    internal string? CandidateArtifactsPath { get; init; }
 
     internal async Task<AcceptanceCheckResult?> RunAsync(IReadOnlyList<string>? paths, string? home,
         string worktree, DotnetTestBuildPhase? phase, IReadOnlyList<AcceptanceCheckResult> checks,
@@ -35,7 +32,8 @@ internal sealed class ShadowStartGateStep
             snapshot = baseline.ReadSnapshot();
             var limits = snapshot?.LaunchLimits();
             if (phase?.Run is { } build && !build.Result.Passed) return Apparatus(snapshot, "candidate-artifact");
-            var artifacts = phase?.BuildEnvironment?.ArtifactsPath ?? checks.LastOrDefault(c => c.Passed && c.ArtifactsPath is not null)?.ArtifactsPath;
+            var artifacts = CandidateArtifactsPath ?? phase?.BuildEnvironment?.ArtifactsPath ??
+                checks.LastOrDefault(c => c.Passed && c.ArtifactsPath is not null)?.ArtifactsPath;
             if (string.IsNullOrWhiteSpace(artifacts)) return Apparatus(snapshot, "candidate-artifact");
             var outputs = VstestOutputCompletenessProbe.ResolveOutputDirectories(
                 artifacts, App + ".csproj", phase?.BuildArguments ?? []);
