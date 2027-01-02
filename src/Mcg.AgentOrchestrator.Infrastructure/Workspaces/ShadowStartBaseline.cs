@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -83,14 +84,9 @@ internal sealed class ShadowStartBaseline(string directory, string repository)
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         await using var lease = await AcquireAsync(token).ConfigureAwait(false);
         var window = new Window(1, Read().Append(sample).TakeLast(Capacity).ToArray());
-        var temporary = _path + "." + Guid.NewGuid().ToString("N");
-        try
-        {
-            await File.WriteAllBytesAsync(temporary, JsonSerializer.SerializeToUtf8Bytes(window), token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            File.Move(temporary, _path, overwrite: true);
-        }
-        finally { File.Delete(temporary); }
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(window);
+        token.ThrowIfCancellationRequested();
+        AtomicFile.WriteAllBytes(_path, bytes);
     }
 
     private async Task<FileStream> AcquireAsync(CancellationToken token)
