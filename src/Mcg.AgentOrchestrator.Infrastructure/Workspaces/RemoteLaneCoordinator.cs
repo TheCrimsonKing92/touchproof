@@ -117,7 +117,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         => TryClaimIdleExecutor(null, out yieldReason);
 
     private RemoteLaneExecutorEntry? TryClaimIdleExecutor(string? lane, out string? yieldReason,
-        Dictionary<string, RemoteLaneAdmissionRecord>? memoryRefusals = null)
+        Dictionary<string, RemoteLaneAdmissionRecord>? memoryRefusals = null,
+        Func<RemoteLaneExecutorEntry, bool>? candidate = null)
     {
         lock (_gate)
         {
@@ -125,6 +126,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             // OrderBy is stable: equally occupied executors retain configuration order.
             foreach (var entry in SlotAndCostEligibleExecutors(lane))
             {
+                if (candidate is not null && !candidate(entry)) continue;
                 if (_arbiter.YieldReason(entry.Id, _configuration.FocusedEvidence) is { } reason)
                 {
                     if (yieldReason is null || reason == "yield-to-gate" ||
@@ -138,6 +140,12 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             return null;
         }
     }
+
+    internal RemoteLaneExecutorEntry? TryClaimNamedExecutor(string executorId, out string? yieldReason) =>
+        TryClaimIdleExecutor(null, out yieldReason, candidate: entry => entry.Id == executorId);
+
+    internal RemoteLaneExecutorEntry? TryClaimIdleExecutorExcept(string executorId, out string? yieldReason) =>
+        TryClaimIdleExecutor(null, out yieldReason, candidate: entry => entry.Id != executorId);
 
     private IEnumerable<RemoteLaneExecutorEntry> SlotAndCostEligibleExecutors(string? lane) => _configuration.Executors
         .Where(entry => entry.AdmissionEnabled && !_retired.Contains(entry.Id) && HeldSlotCount(entry.Id) < entry.Slots &&

@@ -25,7 +25,8 @@ internal sealed class MainVerificationRemoteShardRunner(
             TimeProvider.System, TimeSpan.FromSeconds(1));
     }
 
-    internal Claim? TryClaim(string commit, CancellationToken token, out string reason)
+    internal Claim? TryClaim(string commit, CancellationToken token, out string reason,
+        string? preferredExecutorId = null, string? excludedExecutorId = null)
     {
         token.ThrowIfCancellationRequested();
         var root = workspace.ExecutionDirectory;
@@ -46,7 +47,15 @@ internal sealed class MainVerificationRemoteShardRunner(
             pollInterval, onOutcome: null, claimClass: RemoteExecutorClaimClass.MainVerification);
         try
         {
-            if (coordinator.TryClaimIdleExecutor(out var yieldReason) is not { } entry)
+            string? yieldReason;
+            var entry = (preferredExecutorId, excludedExecutorId) switch
+            {
+                (null, null) => coordinator.TryClaimIdleExecutor(out yieldReason),
+                ({ } preferred, null) => coordinator.TryClaimNamedExecutor(preferred, out yieldReason),
+                (null, { } excluded) => coordinator.TryClaimIdleExecutorExcept(excluded, out yieldReason),
+                _ => throw new ArgumentException("A claim cannot specify both preference and exclusion.")
+            };
+            if (entry is null)
             {
                 reason = yieldReason ?? "no-idle-executor";
                 return null;
