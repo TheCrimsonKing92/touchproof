@@ -2468,15 +2468,19 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
     internal Task<ProviderHoldSeedHistory> ReadProviderHoldStatusHistoryAsync(CancellationToken cancellationToken = default) =>
         ReadProviderHoldHistoryAsync(forStatus: true, cancellationToken);
 
+    internal bool DeferSuccessOnlyArchives { get; init; } = true;
+    internal Action<ProviderHoldDeferredArchives.Observation>? DeferredArchiveObserver { get; init; }
+
     private async Task<ProviderHoldSeedHistory> ReadProviderHoldHistoryAsync(
         bool forStatus, CancellationToken cancellationToken)
     {
         var timings = forStatus ? null : new Dictionary<string, long>(StringComparer.Ordinal);
         await using var connection = OpenConnection();
+        using var deferred = new ProviderHoldDeferredArchives(DeferredArchiveObserver);
         var candidates = await ProviderHoldSeedDiscovery.ReadAsync(
             connection, SerializerOptions, cancellationToken, _readObserver, filterTextCandidates: true,
             backfillArchiveDiscovery: !forStatus && _connectionProfile == StateDbConnectionProfile.ReadWrite,
-            timings, sparseArchiveTimelines: !forStatus);
+            timings, sparseArchiveTimelines: !forStatus, deferred: DeferSuccessOnlyArchives ? deferred : null);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var (evidence, goals) = await ReadAttemptsAsync(candidates.FailureGoals);
         RecordElapsed("historyFailureReadMs");
@@ -2493,7 +2497,15 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         var recoveryIds = await candidates.FindRecoveryCandidatesAsync(connection, selection, cancellationToken);
         RecordElapsed("historyRecoverySelectMs");
         recoveryIds.ExceptWith(candidates.FailureGoals);
+        await deferred.ProjectSelectedAsync(selection, recoveryIds, (id, document, validateTimeline) =>
+            candidates.TryProjectArchiveAsync(connection, id, document, SerializerOptions, cancellationToken,
+                _readObserver, validateTimeline), timings);
+        if (timings is not null)
+            timings["historyArchiveProjectionMs"] += (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        deferred.BeforeRecoveryRead();
+        started = System.Diagnostics.Stopwatch.GetTimestamp();
         var (recoveryEvidence, recoveryGoals) = await ReadAttemptsAsync(recoveryIds);
+        deferred.Clear();
         RecordElapsed("historyRecoveryReadMs");
         // An orphan refusal may have selected a goal that supplies an unindexed recovery.
         var unindexedFailureHistory = failureHistory.Where(goal =>

@@ -20,7 +20,8 @@ internal sealed class ProviderHoldSeedDiscovery(bool hasHistory)
     internal static async Task<ProviderHoldSeedDiscovery> ReadAsync(SqliteConnection connection,
         JsonSerializerOptions options, CancellationToken token, Action<GoalSnapshotReadObservation>? observe = null,
         bool filterTextCandidates = false, bool backfillArchiveDiscovery = false,
-        Dictionary<string, long>? timings = null, bool sparseArchiveTimelines = false)
+        Dictionary<string, long>? timings = null, bool sparseArchiveTimelines = false,
+        ProviderHoldDeferredArchives? deferred = null)
     {
         var started = Stopwatch.GetTimestamp();
         long archiveTicks = 0;
@@ -149,6 +150,21 @@ internal sealed class ProviderHoldSeedDiscovery(bool hasHistory)
             {
                 var (id, payload, archivedAt, validateTimeline) = pending[index];
                 var archiveStarted = Stopwatch.GetTimestamp();
+                if (decoded[index] is { } held && deferred?.TryHold(id, held, validateTimeline) == true)
+                {
+                    // Keep the original scan order for recovery candidacy and empty classification.
+                    foreach (var task in held.Tasks!)
+                    {
+                        var key = (id, task.Id);
+                        foreach (var verification in (task.VerificationHistory ?? []).Append(task.LastVerification))
+                            discovery.ObserveVerification(key, verification);
+                        if (discovery._successes.ContainsKey(key))
+                            discovery.ObserveProviders(key, (task.DispatchHistory ?? []).Append(task.LastDispatch)
+                                .Select(dispatch => dispatch?.ProviderName ?? dispatch?.WorkerName));
+                    }
+                    archiveTicks += Stopwatch.GetTimestamp() - archiveStarted;
+                    continue;
+                }
                 var replay = decoded[index] is { } document
                     ? await discovery.TryProjectArchiveAsync(connection, id, document, replayOptions, token,
                         observe, validateTimeline)
@@ -283,7 +299,7 @@ internal sealed class ProviderHoldSeedDiscovery(bool hasHistory)
                 AND h.kind = 'verification' AND {VerificationPredicate("h.entry_json")}) OR
             """ : "");
 
-    private async Task<bool?> TryProjectArchiveAsync(SqliteConnection connection, string id,
+    internal async Task<bool?> TryProjectArchiveAsync(SqliteConnection connection, string id,
         ProviderHoldSeedEvidenceReader.GoalFields document,
         JsonSerializerOptions options, CancellationToken token, Action<GoalSnapshotReadObservation>? observe,
         bool validateTimeline)
@@ -314,14 +330,18 @@ internal sealed class ProviderHoldSeedDiscovery(bool hasHistory)
             foreach (var verification in task.VerificationHistory.Append(task.LastVerification))
                 hasReplayEvidence |= ObserveVerification(key, verification);
             if (!_successes.ContainsKey(key)) continue;
-            var providers = task.DispatchHistory.Append(task.LastDispatch)
-                .Select(dispatch => dispatch?.ProviderName ?? dispatch?.WorkerName).OfType<string>()
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (providers.Length > 0) _inlineProviders[key] = providers;
+            ObserveProviders(key, task.DispatchHistory.Append(task.LastDispatch)
+                .Select(dispatch => dispatch?.ProviderName ?? dispatch?.WorkerName));
         }
         if (hasReplayEvidence) ArchiveEvidence.Add(new(id), projection);
         observe?.Invoke(new("provider-seed-archive-projection", id));
         return hasReplayEvidence;
+    }
+
+    private void ObserveProviders((string Goal, string Task) key, IEnumerable<string?> names)
+    {
+        var providers = names.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (providers.Length > 0) _inlineProviders[key] = providers;
     }
 
     internal async Task<HashSet<GoalId>> FindRecoveryCandidatesAsync(SqliteConnection connection,
@@ -385,7 +405,7 @@ internal sealed class ProviderHoldSeedDiscovery(bool hasHistory)
     internal static bool IsRefusal(TaskVerificationSnapshot? verification) =>
         verification is { ExitCode: not 0 } && ProviderHoldEvidence.Read(TaskSpec.RestoreVerification(verification)).Confirmed;
 
-    private static bool IsMarker(string? message) => message?.StartsWith("PROVIDER_BUDGET_", StringComparison.Ordinal) == true;
+    internal static bool IsMarker(string? message) => message?.StartsWith("PROVIDER_BUDGET_", StringComparison.Ordinal) == true;
 
     private static string VerificationPredicate(string value) =>
         $"(json_extract({value}, '$.ExitCode') <> 0 OR json_extract({value}, '$.CompletionVerdictVerifiedSuccess') = 1)";

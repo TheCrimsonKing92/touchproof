@@ -787,6 +787,109 @@ public sealed class ProviderHoldSeedWorkBoundTests
         Assert.Equal(canonical, ProviderUsageHoldView.Read(kernel.ProviderHoldScope, at));
     }
 
+    private static readonly string[] SelectedArchives = [ProviderHoldSeedFixture.Id(806)];
+    private static readonly int[] UnselectedSuccesses = [900, 901];
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Seed_DeferredSuccessArchives_ReportsExactCountsOnSeedLine(bool compressed)
+    {
+        using var fixture = new ProviderHoldSeedFixture();
+        await fixture.PopulateResetCaseAsync(compressed, archiveRecovery: true, unselectedSuccesses: UnselectedSuccesses);
+        var history = await fixture.Repository.ReadProviderHoldSeedHistoryAsync(TestContext.Current.CancellationToken);
+        var lines = new List<string>();
+        Assert.NotNull(ProviderHoldHistoryStartupSeed.Apply(new(), fixture.Repository, lines.Add));
+        var line = Assert.Single(lines, item => item.StartsWith("PROVIDER_HOLD_HISTORY ", StringComparison.Ordinal));
+        var deferred = SelectedArchives.Length + UnselectedSuccesses.Length;
+        Check("historyArchivesDeferred", deferred);
+        Check("historyDeferredSelected", SelectedArchives.Length);
+        Check("historyDeferredProjected", SelectedArchives.Length);
+        Check("historyDeferredDropped", UnselectedSuccesses.Length);
+        Check("historyDeferredRetainedPeak", deferred);
+        Assert.Equal(history.Timings["historyArchivesDeferred"],
+            history.Timings["historyDeferredProjected"] + history.Timings["historyDeferredDropped"]);
+
+        void Check(string name, long expected)
+        {
+            Assert.Equal(expected, history.Timings[name]);
+            Assert.Contains($"{name}={expected}", line.Split(' '));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Seed_DeferredSuccessArchives_ProjectOnlySelectedAndMatchEagerReplay(bool compressed)
+    {
+        using var fixture = new ProviderHoldSeedFixture();
+        using var reference = new ProviderHoldSeedFixture();
+        await fixture.PopulateResetCaseAsync(compressed, archiveRecovery: true, unselectedSuccesses: UnselectedSuccesses);
+        await reference.PopulateResetCaseAsync(compressed, archiveRecovery: true, unselectedSuccesses: UnselectedSuccesses);
+        var reads = new List<GoalSnapshotReadObservation>();
+        var eagerReads = new List<GoalSnapshotReadObservation>();
+        var repository = new SqliteOrchestratorStateRepository(fixture.Database, statementObserver: null,
+            telemetryOptions: null, readObserver: reads.Add);
+        var eager = new SqliteOrchestratorStateRepository(reference.Database, statementObserver: null,
+            telemetryOptions: null, readObserver: eagerReads.Add) { DeferSuccessOnlyArchives = false };
+        var actual = await repository.ReadProviderHoldSeedHistoryAsync(TestContext.Current.CancellationToken);
+        var expected = await eager.ReadProviderHoldSeedHistoryAsync(TestContext.Current.CancellationToken);
+        foreach (var id in UnselectedSuccesses.Select(ProviderHoldSeedFixture.Id))
+        {
+            Assert.DoesNotContain(reads, row => IsProjection(row, id));
+            Assert.Single(eagerReads, row => IsProjection(row, id));
+        }
+        foreach (var id in SelectedArchives)
+        {
+            Assert.Single(reads, row => IsProjection(row, id));
+            Assert.Single(eagerReads, row => IsProjection(row, id));
+            Assert.Contains(actual.Recoveries, attempt => attempt.GoalId == id);
+        }
+        Assert.Equal(expected.Attempts, actual.Attempts);
+        Assert.Equal(expected.Recoveries, actual.Recoveries);
+        Assert.Equal(expected.MarkerGoals.OrderBy(id => id.Value), actual.MarkerGoals.OrderBy(id => id.Value));
+        Assert.Equal(JsonSerializer.Serialize(expected.Evidence.OrderBy(row => row.GoalId)),
+            JsonSerializer.Serialize(actual.Evidence.OrderBy(row => row.GoalId)));
+
+        var kernel = new AgentOrchestratorKernel();
+        var eagerKernel = new AgentOrchestratorKernel();
+        var seeded = Seed(repository, kernel);
+        var baseline = Seed(eager, eagerKernel);
+        Assert.Equal(baseline.Selection.Sources.Order(StringComparer.Ordinal), seeded.Selection.Sources.Order(StringComparer.Ordinal));
+        Assert.Equal(baseline.Selection.Dependencies.Order(StringComparer.Ordinal), seeded.Selection.Dependencies.Order(StringComparer.Ordinal));
+        Assert.Equal(baseline.Index.RequiredGoals.Order(StringComparer.Ordinal), seeded.Index.RequiredGoals.Order(StringComparer.Ordinal));
+        Assert.Equal(eagerKernel.ProviderHoldHistory.Retained.Select(goal => goal.Id.Value).Order(StringComparer.Ordinal),
+            kernel.ProviderHoldHistory.Retained.Select(goal => goal.Id.Value).Order(StringComparer.Ordinal));
+
+        static bool IsProjection(GoalSnapshotReadObservation row, string id) =>
+            row.Operation == "provider-seed-archive-projection" && row.GoalId == id;
+    }
+
+    [Fact]
+    public async Task Seed_DeferredSuccessArchives_ReleaseUnselectedBeforeRecoveryRead()
+    {
+        using var fixture = new ProviderHoldSeedFixture();
+        await fixture.PopulateResetCaseAsync(true, archiveRecovery: true, unselectedSuccesses: UnselectedSuccesses);
+        var observations = new List<ProviderHoldDeferredArchives.Observation>();
+        var repository = new SqliteOrchestratorStateRepository(fixture.Database)
+        {
+            DeferredArchiveObserver = observations.Add
+        };
+        var history = await repository.ReadProviderHoldSeedHistoryAsync(TestContext.Current.CancellationToken);
+        var checkpoint = observations.Last();
+        Assert.Equal(UnselectedSuccesses.Select(ProviderHoldSeedFixture.Id).Order(StringComparer.Ordinal),
+            observations.SkipLast(1).Select(item =>
+            {
+                Assert.Equal("released", item.Phase);
+                return Assert.Single(item.Held);
+            }).Order(StringComparer.Ordinal));
+        Assert.Equal("recovery-read", checkpoint.Phase);
+        Assert.Equal(SelectedArchives, checkpoint.Held);
+        Assert.Equal(history.Timings["historyDeferredSelected"], (long)checkpoint.Held.Count);
+        foreach (var id in UnselectedSuccesses.Select(ProviderHoldSeedFixture.Id))
+            Assert.DoesNotContain(id, checkpoint.Held);
+    }
+
     private static ProviderHoldHistoryStartupSeed.Result Seed(ProviderHoldSeedFixture fixture, AgentOrchestratorKernel kernel) =>
         Seed(fixture.Repository, kernel);
 
@@ -905,7 +1008,7 @@ internal sealed class ProviderHoldSeedFixture : IDisposable
     }
 
     internal async Task PopulateResetCaseAsync(bool? legacyArchive, bool staleTimeline = false, int unrelatedArchives = 0,
-        bool archiveRecovery = false)
+        bool archiveRecovery = false, IReadOnlyList<int>? unselectedSuccesses = null)
     {
         var goal = MakeUnrelated(805);
         var marker = ProviderBudgetHoldSchedules.FormatReset(new(
@@ -918,6 +1021,8 @@ internal sealed class ProviderHoldSeedFixture : IDisposable
             sources.Add(MakeHold(0));
             archives.Add(Make(806, At.AddDays(1), Credentials[0], success: true));
         }
+        foreach (var index in unselectedSuccesses ?? [])
+            archives.Add(Make(index, At.AddSeconds(-1), Credentials[0], success: true));
         await SaveAsync([.. sources, .. archives]);
         if (legacyArchive is not { } compressed) return;
 
@@ -949,8 +1054,12 @@ internal sealed class ProviderHoldSeedFixture : IDisposable
         {
             using var removeIndexedSuccess = connection.CreateCommand();
             removeIndexedSuccess.CommandText = "DELETE FROM model_fit_history WHERE goal_id = $id";
-            removeIndexedSuccess.Parameters.AddWithValue("$id", Id(806));
-            removeIndexedSuccess.ExecuteNonQuery();
+            var successId = removeIndexedSuccess.Parameters.Add("$id", SqliteType.Text);
+            foreach (var index in (unselectedSuccesses ?? []).Append(806))
+            {
+                successId.Value = Id(index);
+                removeIndexedSuccess.ExecuteNonQuery();
+            }
         }
         if (!staleTimeline) return;
         command.Parameters.Clear();
