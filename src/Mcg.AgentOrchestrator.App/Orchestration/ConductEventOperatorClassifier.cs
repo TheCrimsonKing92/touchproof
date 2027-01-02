@@ -114,6 +114,8 @@ internal static class ConductEventOperatorClassifier
                 TypedFileable(tokens) == "false" ? null : Decision,
             "board-fill-draft" when StartsWithToken("BOARD_BELOW_TARGET") => Decision,
             "board-fill-draft" when StartsWithToken("BOARD_TARGET_RECOVERED") => Outcome,
+            "board-fill-draft" when StartsWithToken("BOARD_FILL_PROGRAM_STARVED") => Decision,
+            "board-fill-draft" when StartsWithToken("BOARD_FILL_PROGRAM_COVERED") => Outcome,
             "board-fill-filed" when StartsWithToken("BOARD_FILL_FILED") =>
                 StructuredField(tokens, "result") == "refused" && StructuredField(tokens, "terminal") == "false"
                     ? null : Decision,

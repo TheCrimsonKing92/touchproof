@@ -17,6 +17,7 @@ internal sealed partial class ConductorBoardFillHost
     private readonly Func<ConductorAutonomyPolicy> _policy;
     private readonly ConductEventLogWriter _events;
     private readonly BoardBelowTargetMonitor _belowTarget = new();
+    private readonly BoardFillProgramStarvationMonitor _programStarvation = new();
     private readonly BoardFillEpicMissingQuestion _epicMembership;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Func<string?> _mainHead;
@@ -29,7 +30,7 @@ internal sealed partial class ConductorBoardFillHost
     private readonly Action<string, string>? _appendBacklogNote;
     private readonly Func<string, string, IReadOnlyList<string>?>? _changedFiles;
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly Func<BoardFillProgramCoverage.Snapshot>? _programCoverage;
+    private readonly Func<BoardFillProgramCoverage.Snapshot?>? _programCoverage;
     private BoardFillDraftRound? _running;
     private Task<BoardFillRoundResult>? _round;
     private AgentOrchestratorKernel? _kernel;
@@ -62,7 +63,7 @@ internal sealed partial class ConductorBoardFillHost
         ICollaborationItemStore? epicAttention = null,
         Func<IReadOnlyList<BoardFillDraftRound>, DateTimeOffset, IReadOnlyList<string>, IReadOnlyList<BacklogItem>>? schedulingBacklog = null,
         Func<string, IReadOnlyList<Goal>, IReadOnlyList<BoardFillLandedTestEvidence>?>? landedTestEvidence = null,
-        Func<BoardFillProgramCoverage.Snapshot>? programCoverage = null)
+        Func<BoardFillProgramCoverage.Snapshot?>? programCoverage = null)
     {
         _store = store;
         _programCoverage = programCoverage;
@@ -176,6 +177,11 @@ internal sealed partial class ConductorBoardFillHost
         var candidates = BoardFillReadyItemSelector.EvaluateCandidates(items, goals, excluded, evaluate, rounds, observedMain,
             rejected: (candidate, reason) => bypassed.TryAdd(candidate.Id, reason)).ToArray();
         ReportReadiness(candidates, now);
+        var coverage = _programCoverage?.Invoke()?.WithOpenItems(items);
+        var readyIds = candidates.Where(candidate => candidate.Ready.Eligible).Select(candidate => candidate.Item.Id);
+        var programs = BoardFillProgramCoverage.StarvationInputs(coverage, readyIds, goals);
+        foreach (var transition in _programStarvation.Observe(programs, now))
+            _events.AppendRequired("board-fill-draft", null, transition.Detail, now, transition.EventId);
         if (!admission.Allowed) return admission.Reason;
 
         var preferredOrder = ReadPreferredOrder(items, now);
@@ -202,7 +208,7 @@ internal sealed partial class ConductorBoardFillHost
                 bypassed.TryAdd(skipped.Id, $"near-duplicate:{reference.Kind}:{reference.Id}");
                 AnnotateNearDuplicate(skipped, reference);
             }).ToArray();
-        var choice = BoardFillProgramCoverage.Select(ordered, goals, ordered.Length == 0 ? null : _programCoverage?.Invoke());
+        var choice = BoardFillProgramCoverage.Select(ordered, goals, ordered.Length == 0 ? null : coverage);
         var item = choice.Item;
         if (item is null)
         {
