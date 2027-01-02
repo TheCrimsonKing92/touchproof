@@ -197,7 +197,7 @@ public sealed class PlannerClassSelectorRefusalTests
     [Theory]
     [InlineData("Mcg.Fixture.GlobalTests", "GlobalTests")]
     [InlineData("Mcg.Fixture.GlobalTests.Method", "GlobalTests.Method")]
-    public void QualifiedSelectorForGlobalClass_RefusesWithExactFullName(string selector, string correction)
+    public void QualifiedSelectorForGlobalClass_RewritesToExactFullName(string selector, string correction)
     {
         using var fixture = new Fixture();
         var root = Directory.GetParent(fixture.ManifestPath)!.Parent!.FullName;
@@ -209,10 +209,7 @@ public sealed class PlannerClassSelectorRefusalTests
 
         fixture.Record(Directive([selector]));
 
-        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
-        var diagnostic = fixture.Planner.LastVerification!.OrchestratorFailureReason!;
-        Assert.Contains($"'{selector}' (use {correction})", diagnostic);
-        Assert.DoesNotContain("match no declared test class", diagnostic);
+        AssertRewrite(fixture, selector, correction, "GlobalTests");
     }
 
     [Theory]
@@ -231,19 +228,21 @@ public sealed class PlannerClassSelectorRefusalTests
     }
 
     [Theory]
-    [InlineData("Tests.Present")]
-    [InlineData("Tests.Present.Runs")]
-    [InlineData("fixture.Tests.Present")]
-    public void DotBoundarySuffixSelector_RefusesWithListedFullName(string selector)
+    [InlineData("Tests.Present", false)]
+    [InlineData("Tests.Present.Runs", false)]
+    [InlineData("fixture.Tests.Present", false)]
+    [InlineData("Tests.Present", true)]
+    [InlineData("Tests.Present.Runs", true)]
+    [InlineData("fixture.Tests.Present", true)]
+    public void DotBoundarySuffixSelector_RewritesToListedFullName(string selector, bool legacy)
     {
         using var fixture = new Fixture("Create tests.Present later.");
         fixture.Kernel.SetTestClassListingSource((_, _) => ["Fixture.Tests.Present"]);
 
-        fixture.Record(Directive([selector]));
+        fixture.Record(Directive([selector]), legacy);
 
-        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
         var correction = selector.EndsWith(".Runs", StringComparison.Ordinal) ? "Fixture.Tests.Present.Runs" : "Fixture.Tests.Present";
-        Assert.Contains($"'{selector}' (use {correction})", fixture.Planner.LastVerification!.OrchestratorFailureReason!);
+        AssertRewrite(fixture, selector, correction, "Fixture.Tests.Present");
     }
 
     [Theory]
@@ -316,6 +315,115 @@ public sealed class PlannerClassSelectorRefusalTests
             verification.OrchestratorFailureReason!);
         Assert.Empty(fixture.Goal.GateTestObligations);
         Assert.Empty(fixture.Kernel.ExportSnapshot().HumanInputRequests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AmbiguousShortSelector_RefusesNamingBothCandidates(bool legacy)
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.SetTestClassListingSource((_, _) => ["Beta.Tests.Present", "Alpha.Tests.Present"]);
+
+        fixture.Record(Directive(["Tests.Present"]), legacy);
+
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
+        Assert.Contains("'Tests.Present' (use Alpha.Tests.Present or Beta.Tests.Present)",
+            fixture.Planner.LastVerification!.OrchestratorFailureReason!);
+        Assert.Empty(fixture.Goal.GateTestObligations);
+        Assert.Empty(RewriteNotes(fixture));
+    }
+
+    [Theory]
+    [InlineData("legacy")]
+    [InlineData("single")]
+    [InlineData("batch")]
+    public void MixedSingleAndAmbiguousSelectors_RefuseWithoutRewrite(string mode)
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.SetTestClassListingSource((_, _) => ["Fixture.Tests.Present", "GlobalTests", "Other.GlobalTests"]);
+        var output = mode == "batch"
+            ? Directive(["Tests.Present"], "first") + "\n" + Directive(["Wrong.GlobalTests"], "second")
+            : Directive(["Tests.Present", "Wrong.GlobalTests"]);
+
+        fixture.Record(output, mode == "legacy");
+
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
+        var diagnostic = fixture.Planner.LastVerification!.OrchestratorFailureReason!;
+        Assert.Contains("'Tests.Present' (use Fixture.Tests.Present)", diagnostic);
+        Assert.Contains("'Wrong.GlobalTests' (use GlobalTests or Other.GlobalTests)", diagnostic);
+        Assert.Empty(fixture.Goal.GateTestObligations);
+        Assert.Empty(fixture.Kernel.ExportSnapshot().HumanInputRequests);
+        Assert.Empty(RewriteNotes(fixture));
+    }
+
+    [Fact]
+    public void RewrittenSelector_PayloadMatchesTestNamesAndReplayDoesNotConflict()
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.SetTestClassListingSource((_, _) => ["Fixture.Tests.Present"]);
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(Directive(["Tests.Present"]), AgentRole.Planner);
+        var version = fixture.Goal.AuthoritativeBrief.Version;
+
+        Assert.Null(fixture.Kernel.RecordPlannerEvidenceBatch(fixture.Goal, fixture.Planner, batch, version, out _));
+        var obligation = Assert.Single(fixture.Goal.GateTestObligations);
+        Assert.NotNull(obligation.PlannerIdentity);
+        Assert.Equal(["Fixture.Tests.Present"], obligation.Selectors);
+        Assert.Equal(obligation.Selectors, obligation.PlannerEvidence!.Selectors);
+        Assert.Null(fixture.Kernel.RecordPlannerEvidenceBatch(fixture.Goal, fixture.Planner, batch, version, out _));
+        AssertRewrite(fixture, "Tests.Present", "Fixture.Tests.Present", "Fixture.Tests.Present");
+    }
+
+    [Theory]
+    [InlineData("Tests.Present", "Fixture.Tests.Present")]
+    [InlineData("Tests.Present.Runs", "Fixture.Tests.Present")]
+    [InlineData("fixture.Tests.Present", "Fixture.Tests.Present")]
+    [InlineData("Mcg.Fixture.GlobalTests", "GlobalTests")]
+    [InlineData("Mcg.Fixture.GlobalTests.Method", "GlobalTests")]
+    public void RewriteCorrection_EqualsRefusalNamedCorrection(string selector, string entry)
+    {
+        var rewrite = PlannerClassSelectorRewrite.Rewrite([selector], "", [entry]);
+        var refusal = PlannerQualifiedClassSelectorRefusal.Refusal([selector], "", [entry]);
+
+        Assert.NotNull(rewrite);
+        Assert.Contains($"'{selector}' (use {rewrite.Map[selector].Candidate})", refusal!);
+        Assert.Equal(entry, rewrite.Map[selector].ListingEntry);
+        Assert.Null(PlannerClassSelectorRewrite.Rewrite([selector], "", [entry, $"Other.{entry}"]));
+    }
+
+    [Fact]
+    public void RewriteDoesNotHideMismatchedPayload()
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.SetTestClassListingSource((_, _) => ["Fixture.Tests.Present"]);
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(Directive(["Tests.Present"]), AgentRole.Planner);
+        var original = Assert.Single(batch.Directives);
+        var mismatched = original with
+        {
+            PlannerEvidence = original.PlannerEvidence! with { Selectors = ["Fixture.Tests.Present"] }
+        };
+        batch = batch with { Directive = mismatched, Directives = [mismatched] };
+
+        var diagnostic = fixture.Kernel.RecordPlannerEvidenceBatch(fixture.Goal, fixture.Planner,
+            batch, fixture.Goal.AuthoritativeBrief.Version, out _);
+
+        Assert.Contains("Planner ownership requires", diagnostic!);
+        Assert.Empty(fixture.Goal.GateTestObligations);
+        Assert.Empty(RewriteNotes(fixture));
+    }
+
+    private static IEnumerable<string> RewriteNotes(Fixture fixture) =>
+        fixture.Goal.Timeline.Where(item => item.Kind == ProgressKind.TaskNote &&
+            item.Message.StartsWith("PLANNER_GATE_SELECTOR_REWRITTEN", StringComparison.Ordinal))
+            .Select(item => item.Message);
+
+    private static void AssertRewrite(Fixture fixture, string selector, string correction, string entry)
+    {
+        AssertRecorded(fixture, correction);
+        var note = Assert.Single(RewriteNotes(fixture));
+        Assert.Contains($"original='{selector}'", note);
+        Assert.Contains($"corrected='{correction}'", note);
+        Assert.Contains($"listing_entry='{entry}'", note);
     }
 
     private static void AssertRecorded(Fixture fixture, string selector)

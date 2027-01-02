@@ -274,12 +274,10 @@ public sealed partial class AgentOrchestratorKernel
                 ?? HumanInputRequest.BuildQuestionFingerprint(rawQuestion);
             if (kind == HumanWaitKind.ProspectiveAcceptanceEvidence && GateTestObligation.IsAcceptanceGateOwner(owner) && testNames is { Count: > 0 })
             {
-                if (!PlannerEvidenceRecorder.TryValidateLegacySelectors(this, _plannerEvidenceSources,
-                        goal, task, verification, testNames)) return;
                 var obligation = new GateTestObligation(fingerprint, goal.AuthoritativeBrief.Version,
-                    testNames?.ToArray() ?? [], task.Id.Value, rawQuestion, _clock.UtcNow, RepositoryKey: parsedHumanInput.Directive?.PlannerEvidence?.Repository);
-                goal.RecordGateTestObligation(obligation);
-                Append(goal, taskId, ProgressKind.TaskNote, obligation.RecordingNote);
+                    testNames.ToArray(), task.Id.Value, rawQuestion, _clock.UtcNow, RepositoryKey: parsedHumanInput.Directive?.PlannerEvidence?.Repository);
+                if (!PlannerEvidenceRecorder.TryRecordLegacyObligation(this, _plannerEvidenceSources, goal, task,
+                        verification, obligation, note => Append(goal, taskId, ProgressKind.TaskNote, note))) return;
             }
             else
             {

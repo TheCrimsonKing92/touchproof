@@ -29,14 +29,33 @@ internal sealed class PlannerEvidenceRecorder(
         task.RequiredRole == AgentRole.Planner && task.LastDispatch is { BriefSnapshot: not null } dispatch &&
         dispatch.BriefVersion != goal.AuthoritativeBrief.Version && task.LastProcess is not { IsRunning: true };
 
-    internal static bool TryValidateLegacySelectors(AgentOrchestratorKernel kernel, PlannerEvidenceSources sources,
-        Goal goal, TaskSpec task, TaskVerificationRecord verification, IReadOnlyList<string> selectors)
+    internal static bool TryRecordLegacyObligation(AgentOrchestratorKernel kernel, PlannerEvidenceSources sources,
+        Goal goal, TaskSpec task, TaskVerificationRecord verification, GateTestObligation obligation, Action<string> appendNote)
     {
-        var diagnostic = sources.Refusal(selectors, goal, task);
-        if (diagnostic is null) return true;
+        var selectors = obligation.Selectors;
+        var identities = PlannerTestIdentityListing.Snapshot(selectors, goal, task, sources.TestIdentities);
+        var classes = PlannerTestClassListing.Snapshot(selectors, goal, task, sources.TestClasses);
+        var brief = goal.AuthoritativeBrief.Text;
+        var rewrite = PlannerClassSelectorRewrite.Rewrite(selectors, brief, classes);
+        var recorded = rewrite?.Apply(selectors) ?? selectors;
+        var diagnostic = PlannerCommandSelectorValidation.Refusal(recorded, goal, task, sources.DeclaredChecks, identities) ??
+            PlannerCommandSelectorValidation.ClassRefusal(recorded, brief, classes);
+        if (diagnostic is not null)
+        {
+            PlannerEvidenceCompletion.Reject(kernel, goal, task, verification, diagnostic);
+            return false;
+        }
 
-        PlannerEvidenceCompletion.Reject(kernel, goal, task, verification, diagnostic);
-        return false;
+        var replay = goal.GateTestObligations.Any(existing => existing.HasSameIdentity(obligation) &&
+            existing.Selectors.SequenceEqual(recorded, StringComparer.Ordinal));
+        goal.RecordGateTestObligation(obligation with { Selectors = recorded });
+        if (!replay && rewrite is not null)
+        {
+            foreach (var note in rewrite.Notes(selectors))
+                appendNote(note);
+        }
+        appendNote(obligation.RecordingNote);
+        return true;
     }
 
     // Called by host execution paths only. Validation completes before any obligation is published.
@@ -49,15 +68,16 @@ internal sealed class PlannerEvidenceRecorder(
             return "Planner evidence requires a Planner task.";
         if (batch.EvidenceLineCount > 1 && dispatchBriefVersion is null)
             return "Plural Planner evidence requires authoritative dispatch brief provenance; replan with a new dispatch.";
-        var gateDirectives = batch.Directives.Where(directive =>
+        static bool IsGate(HumanInputDirective directive) =>
             directive.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
-            GateTestObligation.IsAcceptanceGateOwner(directive.EvidenceOwner));
-        var gateSelectors = gateDirectives.SelectMany(directive => directive.TestNames ?? []);
-        var homeGateSelectors = gateDirectives
-            .Where(directive => GateTestObligationRepositoryKey.IsHome(directive.PlannerEvidence?.Repository))
-            .SelectMany(directive => directive.TestNames ?? []);
-        var listing = PlannerTestIdentityListing.Snapshot(gateSelectors, goal, task, testIdentityListingSource);
-        var classListing = PlannerTestClassListing.Snapshot(homeGateSelectors, goal, task, testClassListingSource);
+            GateTestObligation.IsAcceptanceGateOwner(directive.EvidenceOwner);
+        static bool IsHomeGate(HumanInputDirective directive) =>
+            IsGate(directive) && GateTestObligationRepositoryKey.IsHome(directive.PlannerEvidence?.Repository);
+
+        var gates = batch.Directives.Where(IsGate).ToArray();
+        var originals = gates.Where(IsHomeGate).SelectMany(d => d.TestNames ?? []).ToArray();
+        var listing = PlannerTestIdentityListing.Snapshot(gates.SelectMany(d => d.TestNames ?? []), goal, task, testIdentityListingSource);
+        var classListing = PlannerTestClassListing.Snapshot(originals, goal, task, testClassListingSource);
         lock (requestLock)
         {
             if (dispatchBriefVersion is not null && dispatchBriefVersion != goal.AuthoritativeBrief.Version)
@@ -67,10 +87,13 @@ internal sealed class PlannerEvidenceRecorder(
             if (batch.Directives.Any(directive => directive.Kind == HumanWaitKind.PlannerBriefAmendment &&
                     directive.AmendmentCriterionIndex is not > 0))
                 return "Planner brief amendment requires a positive criterion index.";
+            var rewrite = PlannerClassSelectorRewrite.Rewrite(originals, goal.AuthoritativeBrief.Text, classListing);
+            var newSelectors = new HashSet<string>(StringComparer.Ordinal);
             var items = new List<(HumanInputDirective Directive, PlannerEvidenceIdentity? Identity)>();
             var setAsideNotes = new List<string>();
-            foreach (var directive in batch.Directives)
+            foreach (var original in batch.Directives)
             {
+                var directive = original;
                 if (directive.Kind == HumanWaitKind.PlannerBriefAmendment) continue;
                 if (directive.PlannerEvidence is not { } payload)
                     return "Planner evidence transport is missing a validated payload; replan.";
@@ -80,6 +103,15 @@ internal sealed class PlannerEvidenceRecorder(
                 {
                     setAsideNotes.Add(note);
                     continue;
+                }
+                if (rewrite is { Map.Count: > 0 } && IsHomeGate(original) && original.TestNames is { } names)
+                {
+                    // A short name and its full name can collapse to the same value.
+                    // Preserve the ownership check on the submitted pair before substitution.
+                    if (dispatchBriefVersion is not null && !(payload.Selectors ?? []).SequenceEqual(names, StringComparer.Ordinal))
+                        return "Planner ownership requires a schema-valid post-implementation acceptance-gate directive.";
+                    payload = payload with { Selectors = payload.Selectors is null ? null : rewrite.Apply(payload.Selectors) };
+                    directive = original with { TestNames = rewrite.Apply(names), PlannerEvidence = payload };
                 }
                 var identity = dispatchBriefVersion is { } version
                     ? new PlannerEvidenceIdentity(goal.Id.Value, task.Id.Value, version, payload.CriterionIndex, payload.EvidenceKey)
@@ -97,9 +129,17 @@ internal sealed class PlannerEvidenceRecorder(
                     if (conflictingLocations.Length > 0)
                         return $"Conflicting stored Planner evidence criterion={payload.CriterionIndex} key={payload.EvidenceKey}; {string.Join("; ", conflictingLocations)}; re-emit the original payload or request a new brief.";
                 }
+                if (directive != original && !goal.GateTestObligations.Any(stored =>
+                        (identity is null ? stored.PlannerIdentity is null && stored.Id == original.QuestionFingerprint &&
+                            stored.BriefVersion == goal.AuthoritativeBrief.Version : stored.PlannerIdentity == identity) &&
+                        payload.SemanticallyEquals(stored.PlannerEvidence)))
+                    newSelectors.UnionWith(original.TestNames!);
                 items.Add((directive, identity));
             }
 
+            var validatedGates = items.Select(item => item.Directive).Where(IsGate);
+            var gateSelectors = validatedGates.SelectMany(d => d.TestNames ?? []);
+            var homeGateSelectors = validatedGates.Where(IsHomeGate).SelectMany(d => d.TestNames ?? []);
             var selectorDiagnostic = PlannerCommandSelectorValidation.Refusal(
                 gateSelectors, goal, task, declaredGateCheckSource, listing) ??
                 PlannerCommandSelectorValidation.ClassRefusal(homeGateSelectors, goal.AuthoritativeBrief.Text, classListing) ??
@@ -108,11 +148,13 @@ internal sealed class PlannerEvidenceRecorder(
 
             // Requests are not authority. Validate the entire ownership delta now,
             // but publish it only after the host accepts this Planner round.
-            if (setAsideNotes.Count > 0)
+            if (setAsideNotes.Count > 0 || rewrite is { Map.Count: > 0 })
                 batch = batch with { Directives = items.Select(item => item.Directive).ToArray() };
             var ownershipDiagnostic = PlanOwnership(goal, task, batch, dispatchBriefVersion, clock.UtcNow, out _);
             if (ownershipDiagnostic is not null) return ownershipDiagnostic;
 
+            foreach (var note in rewrite?.Notes(newSelectors) ?? [])
+                append(goal, task.Id, ProgressKind.TaskNote, note);
             foreach (var note in setAsideNotes)
                 append(goal, task.Id, ProgressKind.TaskNote, note);
             foreach (var (directive, identity) in items)
