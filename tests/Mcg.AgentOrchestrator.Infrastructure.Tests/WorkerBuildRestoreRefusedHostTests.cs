@@ -119,7 +119,7 @@ public sealed class WorkerBuildRestoreRefusedHostTests
         Assert.True(invocation.CustodyReleased);
         Assert.Single(invocation.Children!);
         Assert.Equal(1, launches);
-        fixture.AssertCompilerImages(invocation);
+        fixture.AssertCompilerImages(invocation, Path.GetFileNameWithoutExtension(WorkerShell.Executable));
         return invocation;
     }
 
@@ -152,7 +152,7 @@ public sealed class WorkerBuildRestoreRefusedHostTests
         Assert.Equal(invocation.Diagnostic, response.Diagnostic);
         if (severalRoots)
             Assert.Contains(line, response.Diagnostic.Split(Environment.NewLine));
-        fixture.AssertCompilerImages(invocation);
+        fixture.AssertCompilerImages(invocation, Path.GetFileNameWithoutExtension(WorkerShell.Executable));
         return invocation;
     }
 

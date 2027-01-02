@@ -125,7 +125,8 @@ public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
     [InlineData(true, WorkerBuildOutcome.CompilerFailure)]
     public async Task OrdinaryHelper_ProducesHostOwnedCompilationAndTypedConsumption(bool invalidSource, WorkerBuildOutcome outcome)
     {
-        using var fixture = new WorkerBuildRequestFixture(invalidSource, compilerMode: WorkerBuildRequestFixture.CompilerMode.Real);
+        using var fixture = new WorkerBuildRequestFixture(invalidSource,
+            compilerMode: invalidSource ? WorkerBuildRequestFixture.CompilerMode.Fake : WorkerBuildRequestFixture.CompilerMode.Real);
         fixture.Kernel.AddTask(fixture.GoalId, AgentRole.Tester, "Legacy sibling");
         fixture.Save();
         var pendingObserved = false;

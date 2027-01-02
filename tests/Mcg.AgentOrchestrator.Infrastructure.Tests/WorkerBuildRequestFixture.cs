@@ -179,7 +179,8 @@ internal sealed class WorkerBuildRequestFixture : IDisposable
     private ProcessStartInfo FakeCompilerStartInfo(string project, ProcessStartInfo compiler)
     {
         Assert.Contains(project, _fakeCompilerProjects);
-        var info = new ProcessStartInfo(WorkerShell.Executable)
+        var untilStopped = _compilerMode == CompilerMode.FakeUntilStopped;
+        var info = new ProcessStartInfo(untilStopped ? WorkerShell.Executable : Path.Combine(Environment.SystemDirectory, "cmd.exe"))
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -187,20 +188,35 @@ internal sealed class WorkerBuildRequestFixture : IDisposable
         };
         info.Environment.Clear();
         foreach (var variable in compiler.Environment) info.Environment[variable.Key] = variable.Value;
-        var command = _compilerMode == CompilerMode.FakeUntilStopped
+        if (untilStopped)
+        {
             // Never complete on a timer: only the host's owned-group stop ends this child.
-            ? "$gate = [Threading.ManualResetEvent]::new($false); $null = $gate.WaitOne()"
-            : _compilerFailure
-                ? "[Console]::WriteLine('Feature.cs(2,1): error CS1002: ; expected'); exit 1"
-                : "[Console]::WriteLine('Feature -> bin/Debug/net10.0/Feature.dll'); [Console]::WriteLine('Build succeeded.'); exit 0";
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand",
-            Convert.ToBase64String(Encoding.Unicode.GetBytes(command)) }) info.ArgumentList.Add(arg);
+            const string command = "$gate = [Threading.ManualResetEvent]::new($false); $null = $gate.WaitOne()";
+            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                Convert.ToBase64String(Encoding.Unicode.GetBytes(command)) }) info.ArgumentList.Add(arg);
+        }
+        else
+        {
+            // cmd parses the raw /c tail. Escape the arrow and keep separators tight to avoid trailing spaces.
+            info.Arguments = _compilerFailure
+                ? "/d /c echo Feature.cs(2,1): error CS1002: ; expected& exit 1"
+                : "/d /c echo Feature -^> bin/Debug/net10.0/Feature.dll& echo Build succeeded.& exit 0";
+        }
         return info;
     }
 
     internal void AssertCompilerImages(WorkerBuildInvocation invocation) =>
+        AssertCompilerImages(invocation, _compilerMode switch
+        {
+            CompilerMode.Real => "dotnet",
+            CompilerMode.Fake => "cmd",
+            CompilerMode.FakeUntilStopped => Path.GetFileNameWithoutExtension(WorkerShell.Executable),
+            _ => throw new ArgumentOutOfRangeException(nameof(_compilerMode))
+        });
+
+    internal void AssertCompilerImages(WorkerBuildInvocation invocation, string expectedImage) =>
         Assert.All(invocation.Children ?? [], child => Assert.Equal(
-            _compilerMode == CompilerMode.Real ? "dotnet" : Path.GetFileNameWithoutExtension(WorkerShell.Executable),
+            expectedImage,
             Path.GetFileNameWithoutExtension(child.ImagePath), ignoreCase: true));
 
     internal async Task<WorkerBuildInvocation> RunHelper(Action<WorkerBuildInvocation>? observe = null, bool assertAdapterExit = true,
