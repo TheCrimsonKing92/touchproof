@@ -52,6 +52,7 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
     {
         var attribution = LaunchLockTelemetry.Attribution;
         attribution.SetProvider(static () => Xunit.TestContext.Current.TestClass?.TestClassName ?? "(none)");
+        attribution.SetMethodProvider(static () => Xunit.TestContext.Current.TestMethod?.MethodName);
         return attribution;
     }
 

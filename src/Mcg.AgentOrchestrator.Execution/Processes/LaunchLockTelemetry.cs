@@ -133,6 +133,22 @@ internal sealed record LaunchLockClassSnapshot(
 internal sealed class LaunchLockAttribution
 {
     private Func<string?>? provider;
+    private Func<string?>? methodProvider;
+    internal LaunchLockMethodLedger Methods { get; } = new();
+    internal bool HasMethodProvider => Volatile.Read(ref methodProvider) is not null;
+
+    internal void SetMethodProvider(Func<string?>? value) => Volatile.Write(ref methodProvider, value);
+
+    internal string CaptureMethod()
+    {
+        try
+        {
+            var method = Volatile.Read(ref methodProvider)?.Invoke();
+            if (!string.IsNullOrWhiteSpace(method)) return method;
+        }
+        catch { /* Attribution is best effort. */ }
+        return "unattributed";
+    }
     private readonly ConcurrentDictionary<string, ClassCounters> counters = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Site, string Reason), long> scannerDeclines = new();
     private readonly Func<LaunchLockEntryPoint, LaunchLockSite> captureSite;
@@ -198,6 +214,8 @@ internal sealed class LaunchLockAttribution
             catch { site = new("Unknown.Unknown", "-"); }
         }
         if (site is { } captured) current.RecordSite(captured);
+        try { Methods.For(key, CaptureMethod()).RecordLaunch(site is { Git: not "-" }); }
+        catch { /* Diagnostics must never prevent a launch. */ }
     }
 
     internal IReadOnlyList<LaunchLockClassSnapshot> Snapshot() =>
@@ -253,6 +271,7 @@ internal sealed class LaunchLockAttribution
 
 internal static class LaunchLockTelemetry
 {
+    internal const int MaxMethodRows = 100;
     internal const string UnattributedMarker = "LAUNCH_LOCK_UNATTRIBUTED";
     internal const string ScannerDeclineMarker = "LAUNCH_LOCK_SCANNER_DECLINE";
     private static readonly AsyncLocal<Capture?> ActiveCapture = new();
@@ -330,6 +349,9 @@ internal static class LaunchLockTelemetry
             }
             foreach (var line in attribution.FormatScannerDeclines(processId))
                 yield return line;
+            if (attribution.IsActive && attribution.HasMethodProvider)
+                foreach (var line in attribution.Methods.Format(processId, MaxMethodRows))
+                    yield return line;
         }
     }
 

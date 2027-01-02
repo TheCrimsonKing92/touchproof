@@ -65,6 +65,8 @@ internal static class AcceptanceLaunchLockSummary
                      line.StartsWith(BySitePrefix, StringComparison.Ordinal) ||
                      line.StartsWith(ByShapePrefix, StringComparison.Ordinal) ||
                      line.StartsWith(ByImagePrefix, StringComparison.Ordinal) ||
+                     line.StartsWith("LAUNCH_LOCK_BY_METHOD ", StringComparison.Ordinal) ||
+                     line.StartsWith("LAUNCH_LOCK_METHOD_SUMMARY ", StringComparison.Ordinal) ||
                      line.StartsWith(LaunchLockTelemetry.UnattributedMarker + " ", StringComparison.Ordinal) ||
                      line.StartsWith(ScannerDeclinePrefix, StringComparison.Ordinal) ||
                      line.StartsWith("LAUNCH_LOCK_CPU_BY_CLASS ", StringComparison.Ordinal) ||

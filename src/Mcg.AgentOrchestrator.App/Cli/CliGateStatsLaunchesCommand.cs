@@ -14,11 +14,18 @@ internal static class CliGateStatsLaunchesCommand
         var bySite = false;
         var byShape = false;
         var byImage = false;
+        var byMethod = false;
         var scannerDeclines = false;
         string? classFilter = null;
         for (var i = 2; i < args.Count; i++)
         {
             var flag = args[i];
+            if (flag == "--by-method")
+            {
+                if (byMethod) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
+                byMethod = true;
+                continue;
+            }
             if (flag == "--by-image")
             {
                 if (byImage) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
@@ -56,9 +63,9 @@ internal static class CliGateStatsLaunchesCommand
                 value <= 0 || !flags.TryAdd(flag, value))
                 throw new ArgumentException(CliCommandHelp.GateStatsUsage);
         }
-        if (classFilter is not null && !bySite && !byShape) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
-        if ((byImage && (bySite || byShape)) || (bySite && byShape) ||
-            (scannerDeclines && (bySite || byShape || byImage)))
+        if (classFilter is not null && !bySite && !byShape && !byMethod)
+            throw new ArgumentException(CliCommandHelp.GateStatsUsage);
+        if (new[] { bySite, byShape, byImage, byMethod, scannerDeclines }.Count(selected => selected) > 1)
             throw new ArgumentException(CliCommandHelp.GateStatsUsage);
 
         var skipped = 0;
@@ -74,6 +81,7 @@ internal static class CliGateStatsLaunchesCommand
         // Decimal keeps sums exact even when several valid Int64 fields exceed Int64 in aggregate.
         var shapeTotals = new Dictionary<(string Site, string Git, string Shape), decimal>();
         var imageTotals = new Dictionary<string, decimal[]>(StringComparer.Ordinal);
+        var methodTotals = new Dictionary<(string Class, string Method), MethodTotal>();
         var declineTotals = new Dictionary<(string Site, string Reason), decimal>();
         var reconcileSites = bySite && classFilter is null;
         decimal remainder = 0;
@@ -99,6 +107,18 @@ internal static class CliGateStatsLaunchesCommand
                         CostGoalLaunchSampleReader.Count(launches, out var summaryCount))
                         remainder += summaryCount;
                     attemptWaits[attempt.Key].Add(line);
+                    continue;
+                }
+                if (byMethod)
+                {
+                    const string marker = "LAUNCH_LOCK_BY_METHOD";
+                    if (line != marker && !line.StartsWith(marker + " ", StringComparison.Ordinal)) continue;
+                    if (!TryParseMethod(line, out var identity, out var sample))
+                    { skipped++; continue; }
+                    if (classFilter is not null && classFilter != identity.Class) continue;
+                    var prior = methodTotals.GetValueOrDefault(identity);
+                    methodTotals[identity] = new(prior.Launches + sample.Launches, prior.Git + sample.Git,
+                        prior.Cpu + sample.Cpu, prior.Kernel + sample.Kernel);
                     continue;
                 }
                 if (byImage)
@@ -165,7 +185,15 @@ internal static class CliGateStatsLaunchesCommand
                 attemptWaits[attempt.Key].Add(line: null);
         }
 
-        if (byImage)
+        if (byMethod)
+        {
+            foreach (var pair in methodTotals.OrderByDescending(pair => pair.Value.Launches)
+                         .ThenBy(pair => pair.Key.Class, StringComparer.Ordinal)
+                         .ThenBy(pair => pair.Key.Method, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
+                output.WriteLine(FormattableString.Invariant(
+                    $"class={pair.Key.Class}\tmethod={pair.Key.Method}\tlaunches={pair.Value.Launches}\tgit_launches={pair.Value.Git}\tchild_cpu_ms={pair.Value.Cpu:F3}"));
+        }
+        else if (byImage)
         {
             foreach (var pair in imageTotals.OrderByDescending(pair => pair.Value.Sum())
                          .ThenBy(pair => pair.Key, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
@@ -280,11 +308,34 @@ internal static class CliGateStatsLaunchesCommand
         return true;
     }
 
-    private static bool TryParseFields(string line, string marker, int fieldCount, out Dictionary<string, string> fields)
+    private readonly record struct MethodTotal(decimal Launches, decimal Git, decimal Cpu, decimal Kernel);
+
+    private static bool TryParseMethod(string line, out (string Class, string Method) identity, out MethodTotal sample)
+    {
+        identity = default;
+        sample = default;
+        if (!TryParseFields(line, "LAUNCH_LOCK_BY_METHOD", null, out var fields) ||
+            !fields.TryGetValue("class", out var name) || !fields.TryGetValue("method", out var method) ||
+            name.Contains('\uFFFD') || method.Contains('\uFFFD') ||
+            !fields.TryGetValue("launches", out var count) || !CostGoalLaunchSampleReader.Count(count, out var launches) ||
+            !fields.TryGetValue("git_launches", out var gitCount) || !CostGoalLaunchSampleReader.Count(gitCount, out var git) ||
+            !fields.TryGetValue("child_cpu_ms", out var cpuText) || !TryMilliseconds(cpuText, out var cpu) ||
+            !fields.TryGetValue("child_kernel_ms", out var kernelText) || !TryMilliseconds(kernelText, out var kernel))
+            return false;
+        identity = (name, method);
+        sample = new(launches, git, cpu, kernel);
+        return true;
+    }
+
+    private static bool TryMilliseconds(string text, out decimal value) =>
+        decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value) &&
+        value <= long.MaxValue;
+
+    private static bool TryParseFields(string line, string marker, int? fieldCount, out Dictionary<string, string> fields)
     {
         var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         fields = new(StringComparer.Ordinal);
-        if (tokens.Length != fieldCount + 1 || tokens[0] != marker) return false;
+        if (tokens.Length == 0 || tokens[0] != marker || (fieldCount.HasValue && tokens.Length != fieldCount + 1)) return false;
         foreach (var token in tokens.Skip(1))
         {
             var separator = token.IndexOf('=');

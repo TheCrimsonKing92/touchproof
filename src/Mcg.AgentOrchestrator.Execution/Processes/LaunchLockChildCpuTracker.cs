@@ -13,9 +13,18 @@ internal sealed class LaunchLockChildCpuTracker(LaunchLockClassCpuLedger ledger)
     internal Token? Capture(LaunchLockAttribution attribution)
     {
         if (!attribution.IsActive) return null;
-        var key = LaunchLockClassCpuLedger.Normalize(attribution.CaptureCpuClass());
+        var name = attribution.CaptureCpuClass();
+        var key = LaunchLockClassCpuLedger.Normalize(name);
         ledger.BeginChild(key);
-        return new Token(ledger, key);
+        // Keep the launch-time bucket even when the exit callback runs under another test.
+        LaunchLockMethodLedger.Counters? method = null;
+        try
+        {
+            method = attribution.Methods.For(name ?? "(none)", attribution.CaptureMethod());
+            method.BeginChild();
+        }
+        catch { ReportFailure(); }
+        return new Token(ledger, key, method);
     }
 
     internal static void Track(SafeHandle handle) => Live.Observe(handle);
@@ -98,13 +107,16 @@ internal sealed class LaunchLockChildCpuTracker(LaunchLockClassCpuLedger ledger)
         catch { /* Diagnostics must not prevent a launch. */ }
     }
 
-    internal sealed class Token(LaunchLockClassCpuLedger ledger, string key)
+    internal sealed class Token(LaunchLockClassCpuLedger ledger, string key,
+        LaunchLockMethodLedger.Counters? method = null)
     {
         private int completed;
         internal void Exited(TimeSpan? cpu, long? kernelMilliseconds = null)
         {
             if (Interlocked.Exchange(ref completed, 1) != 0) return;
             ledger.CompleteChild(key, cpu, kernelMilliseconds);
+            try { method?.CompleteChild(cpu, kernelMilliseconds); }
+            catch { ReportFailure(); }
         }
     }
 }
