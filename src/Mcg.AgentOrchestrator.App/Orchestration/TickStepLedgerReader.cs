@@ -8,6 +8,31 @@ internal sealed record TickStepObservation(DateTimeOffset Timestamp, int? Tick, 
 internal static class TickStepLedgerReader
 {
     private const string Head = "PHASE_TIMING";
+
+    internal sealed record GoalWalk(int Tick, double ElapsedMs, int Goals, string? Slowest, string? WalkSteps);
+
+    internal static string? Field(string line, string key)
+    {
+        var start = line.IndexOf(" " + key + "=", StringComparison.Ordinal);
+        if (start < 0) return null;
+        start += key.Length + 2;
+        var end = line.IndexOf(' ', start);
+        return line[start..(end < 0 ? line.Length : end)];
+    }
+
+    internal static GoalWalk? ReadGoalWalk(string line)
+    {
+        var detail = line.StartsWith(Head + " ", StringComparison.Ordinal) ? line : ReadEvent(line)?.Detail;
+        if (detail is null || Field(detail, "phase") != "per-goal-walk" ||
+            Field(detail, "goal") is not null ||
+            !int.TryParse(Field(detail, "tick"), out var tick) || tick <= 0 ||
+            !int.TryParse(Field(detail, "goals"), out var goals) || goals < 0 ||
+            !double.TryParse(Field(detail, "elapsed_ms"), NumberStyles.Float, CultureInfo.InvariantCulture,
+                out var elapsed) || !double.IsFinite(elapsed) || elapsed < 0)
+            return null;
+
+        return new(tick, elapsed, goals, Field(detail, "slowest"), Field(detail, "walk_steps"));
+    }
     private static readonly Dictionary<string, IReadOnlyList<string>> StepGroups = new(StringComparer.Ordinal)
     {
         ["prewalk_steps"] = ConductorTickStepLedger.PrewalkNames,

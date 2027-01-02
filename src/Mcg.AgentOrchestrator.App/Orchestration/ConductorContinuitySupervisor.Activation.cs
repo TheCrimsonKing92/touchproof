@@ -63,10 +63,146 @@ internal sealed partial class ConductorContinuitySupervisor
             ? Math.Max(1, count)
             : DefaultActivationHealthyTicks;
 
+    private string? _attributionTarget;
+    private (string Path, string Payload)? _attributionDrain;
+    private ActivationAttributionStore? _attributionStore;
+    private ActivationAttributionStore.Pending? _pendingAttribution;
+    internal Action<bool>? AttributionAdmissionChanged { get; init; }
+    internal Action<string>? RequestAttributionRelaunch { get; init; }
+
+    private void RecoverAttribution(string directory)
+    {
+        _attributionStore = new(directory);
+        if (_attributionStore.Read() is not { } saved) return;
+        if (saved.Decision is not null)
+        {
+            _attributionStore.Release(saved);
+            return;
+        }
+        _pendingAttribution = saved;
+        AttributionAdmissionChanged?.Invoke(true);
+        // A lost observation stream cannot prove the restored child's first tick.
+        FinishAttribution(null, saved.Deadline <= _timeProvider.GetUtcNow() ? "deadline" : "observation-interrupted");
+    }
+
+    private void BeginAttribution(string failed, string retained, ActivationStallAttribution.Tick? stalled)
+    {
+        var pending = new ActivationAttributionStore.Pending(Guid.NewGuid().ToString("N"), failed, retained,
+            _timeProvider.GetUtcNow() + _tickStallBudget, stalled);
+        _attributionStore!.Write(pending);
+        _pendingAttribution = pending;
+        AttributionAdmissionChanged?.Invoke(true);
+        TryAppendConductEvent($"ACTIVATION_ATTRIBUTION_PENDING id={pending.Id} failedCommit={failed} deadline={pending.Deadline:O}");
+    }
+
+    // Only the supervisor loop decides. Output callbacks publish observations under the monitor lock.
+    private void FinishAttribution(ActivationStallAttribution.Tick? restored, string? forced)
+    {
+        if (_pendingAttribution is not { } pending) return;
+        if (_timeProvider.GetUtcNow() >= pending.Deadline) forced = "deadline";
+        var result = ActivationStallAttribution.Classify(pending.Stalled, restored, forced);
+        var status = result.StateDriven ? "state-driven" : "candidate-driven";
+        var evidence = Sanitize($"id={pending.Id} failedCommit={pending.Failed} restoredCommit={pending.Retained} {result.Evidence}");
+        var line = $"ACTIVATION_ATTRIBUTION_{status.ToUpperInvariant().Replace('-', '_')} {evidence}";
+        eventStore.AppendAsync(new RunEventAppend(RunEventTypes.ConductorSupervision, null,
+            "activation-attribution", status, line, System.Text.Json.JsonSerializer.Serialize(new { pending.Id, evidence }),
+            _timeProvider.GetUtcNow())).GetAwaiter().GetResult();
+        var terminal = pending with { Decision = status, Evidence = evidence };
+        _attributionStore!.Write(terminal);
+        _pendingAttribution = null;
+        TryAppendConductEvent(line);
+        try
+        {
+            if (!result.StateDriven)
+                CompensateFailedActivation(pending.Failed);
+            else if (_raiseActivationAttention is not null)
+                _raiseActivationAttention(evidence);
+            else
+                CollaborationItemStore.ForDirectory(_attributionStore.DirectoryPath)
+                    .RaiseAsync(CollaborationItemType.Decision, null, "Activation stall reproduced on retained build",
+                        evidence, $"activation-attribution:{pending.Id}").GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            TryAppendConductEvent($"ACTIVATION_ATTRIBUTION_EFFECT_FAILED id={pending.Id} reason={Sanitize(ex.Message)}");
+        }
+        finally
+        {
+            _attributionStore.Release(terminal);
+            AttributionAdmissionChanged?.Invoke(false);
+        }
+        if (result.StateDriven)
+        {
+            try
+            {
+                var workspace = ActivationRevertWorkspaceFactory?.Invoke() ??
+                    AdoptedBuildPushTrigger.ResolveHomeWorkspace(OrchestratorProjectRegistry.CreateDefault());
+                var target = ConductorGitRevisionReader.ReadRequiredCommit(workspace.ExecutionDirectory,
+                    $"refs/heads/{workspace.IntegrationBranch}");
+                if (RequestAttributionRelaunch is { } request)
+                    request(target);
+                else
+                    RequestAttributionDrain(stopFilePath ?? workspace.ConductorStopFilePath, pending.Id);
+                _attributionTarget = target;
+                TryAppendConductEvent($"ACTIVATION_ATTRIBUTION_RELAUNCH_SCHEDULED id={pending.Id} target={target}");
+            }
+            catch (Exception ex)
+            {
+                TryAppendConductEvent($"ACTIVATION_ATTRIBUTION_RELAUNCH_FAILED id={pending.Id} reason={Sanitize(ex.Message)}");
+            }
+        }
+    }
+
+    // Ask the running child to quiesce through its normal drain boundary only after
+    // the comparison. An existing operator drain takes precedence over renewal.
+    private void RequestAttributionDrain(string stopPath, string id)
+    {
+        if (ConductorSupervisorStopDecision.Basis(stopPath, null) is { } reason)
+            throw new InvalidOperationException(reason);
+        var path = ConductorDrainSignal.PathFor(stopPath);
+        var payload = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            TimeoutSeconds = ConductorDrainSignal.DefaultTimeoutSeconds,
+            AttributionId = id
+        });
+        var temporary = path + "." + id;
+        try
+        {
+            File.WriteAllText(temporary, payload);
+            File.Move(temporary, path);
+            _attributionDrain = (path, payload);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    private void ReleaseAttributionDrain()
+    {
+        if (_attributionDrain is not { } drain) return;
+        _attributionDrain = null;
+        try
+        {
+            if (File.Exists(drain.Path) && File.ReadAllText(drain.Path) == drain.Payload)
+                File.Delete(drain.Path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            TryAppendConductEvent($"ACTIVATION_ATTRIBUTION_DRAIN_RELEASE_FAILED reason={Sanitize(ex.Message)}");
+        }
+    }
+
     private sealed class ActivationMonitor
     {
         private readonly Func<DateTimeOffset> _utcNow;
         private readonly object _gate = new();
+        private readonly ActivationStallAttribution.Collector _timings = new();
+
+        internal ActivationStallAttribution.Tick? Timings(bool first = false)
+        {
+            lock (_gate) return first ? _timings.First : _timings.Latest;
+        }
         private readonly ActivationAdmissionHealthTracker _admissionHealth = new();
         private readonly ActivationAdmissionProbeTracker? _probe;
         private readonly (ConductorActivationSilenceWindow Silence, TimeSpan Ceiling)? _firstTickLimits;
@@ -114,6 +250,7 @@ internal sealed partial class ConductorContinuitySupervisor
                         return;
                     }
                 }
+                if (_started) _timings.Observe(line);
                 var startupProgress = !_started && line.StartsWith("STARTUP_PROGRESS phase=", StringComparison.Ordinal);
                 if (startupProgress) _lastStartupProgressAt = _lastLineAt;
                 var probeChanged = false;
@@ -269,9 +406,12 @@ internal sealed partial class ConductorContinuitySupervisor
         string? ProbeSkippedReason = null,
         ConductorDumpCaptureResult? Dump = null);
 
-    private static bool HasDeliberateStopArtifact(string artifactPath)
+    private bool HasDeliberateStopArtifact(string artifactPath)
     {
         var artifact = ConductorContinuityExitArtifact.TryRead(artifactPath);
+        // A comparison can request renewal on tick one, before the adoption threshold.
+        if (_attributionDrain is not null && artifact?.StopReason == ConductorDrainSignal.DrainedReason)
+            return true;
         return artifact?.StopReason is
             "stop-file" or "stop-file-during-sleep" or "stop-while-idle" or
             "stop-after-operator-intent" or "max-duration" or "max-iter" or
@@ -299,6 +439,16 @@ internal sealed partial class ConductorContinuitySupervisor
         {
             cancellationToken.ThrowIfCancellationRequested();
             var snapshot = monitor.Snapshot(readProgress);
+            if (!checkAdmissionHealth && _pendingAttribution is { } pending)
+            {
+                if (_timeProvider.GetUtcNow() >= pending.Deadline)
+                    FinishAttribution(monitor.Timings(first: true), "deadline");
+                else if (snapshot.FirstTick is { Expired: not FirstTickLimit.None })
+                    FinishAttribution(null, "first-tick-expired");
+                else if (snapshot.Ticks > 0 && (!runTask.IsCompleted || snapshot.Ticks >= _activationHealthyTicks ||
+                    HasDeliberateStopArtifact(artifactPath)))
+                    FinishAttribution(monitor.Timings(first: true), null);
+            }
             if (!probeDecisionRecorded && snapshot.ProbeDecisionLine is { } decision)
             {
                 TryAppendConductEvent(decision.Format());
@@ -377,6 +527,16 @@ internal sealed partial class ConductorContinuitySupervisor
                         probeDeadlineCapped = true;
                     }
                 }
+                if (!checkAdmissionHealth && _pendingAttribution is { } observation)
+                {
+                    var remaining = observation.Deadline - _timeProvider.GetUtcNow();
+                    if (remaining <= TimeSpan.Zero) continue;
+                    if (remaining < timeout)
+                    {
+                        timeout = remaining;
+                        probeDeadlineCapped = true;
+                    }
+                }
                 using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var deadline = _activationDelay(timeout, deadlineCts.Token);
                 var completed = await Task.WhenAny(runTask, snapshot.Changed, deadline).ConfigureAwait(false);
@@ -443,7 +603,7 @@ internal sealed partial class ConductorContinuitySupervisor
         }
     }
 
-    private string? ResolveActivationProbeStateDirectory(string artifactPath)
+    private string? ResolveActivationProbeStateDirectory(string artifactPath, bool allowHomeFallback = true)
     {
         try
         {
@@ -451,6 +611,7 @@ internal sealed partial class ConductorContinuitySupervisor
             if (Path.GetDirectoryName(artifactPath) is { } continuity &&
                 Path.GetFileName(continuity) == "continuity")
                 return Path.GetDirectoryName(continuity);
+            if (!allowHomeFallback) return ActivationRevertWorkspaceFactory?.Invoke().OrchestratorDirectory;
             return (ActivationRevertWorkspaceFactory?.Invoke() ??
                 AdoptedBuildPushTrigger.ResolveHomeWorkspace(OrchestratorProjectRegistry.CreateDefault())).OrchestratorDirectory;
         }
@@ -579,7 +740,8 @@ internal sealed partial class ConductorContinuitySupervisor
         ConductorActivationRevertReason? reason,
         string detail,
         ConductorActivationSilenceWindow? silenceWindow = null,
-        ConductorDumpCaptureResult? dump = null)
+        ConductorDumpCaptureResult? dump = null,
+        ActivationStallAttribution.Tick? stalled = null)
     {
         var (primaryRole, secondaryRole) = status == "superseded"
             ? ("superseded", "successor") : ActivationBuildRoles(status);
@@ -601,7 +763,13 @@ internal sealed partial class ConductorContinuitySupervisor
                 now))
             .GetAwaiter().GetResult();
         if (status == "reverted")
-            CompensateFailedActivation(primaryBuild.CommitSha);
+        {
+            if (reason == ConductorActivationRevertReason.TickStall && _attributionStore is { } store &&
+                !store.WasStateDriven(primaryBuild.CommitSha))
+                BeginAttribution(primaryBuild.CommitSha, secondaryBuild?.CommitSha ?? "unknown", stalled);
+            else
+                CompensateFailedActivation(primaryBuild.CommitSha);
+        }
         try { homeBuildPublisher?.Record(status, primaryBuild); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {

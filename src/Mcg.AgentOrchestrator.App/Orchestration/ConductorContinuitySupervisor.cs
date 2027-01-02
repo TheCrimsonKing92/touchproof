@@ -210,6 +210,10 @@ internal sealed partial class ConductorContinuitySupervisor(
             }
         }
         var activationTickGapTimeout = ResolveActivationTickGapTimeout(args);
+        var stateRoot = WorkspaceInvocationBinding.Parse(args).ExpectedStateDirectory ??
+            ResolveActivationProbeStateDirectory(Path.Combine(artifactDirectory, "conduct.json"), allowHomeFallback: false);
+        if (stateRoot is not null) RecoverAttribution(stateRoot);
+        ActivationStallAttribution.Tick? priorTimings = null;
         InitializeOutputSilenceBudget(args);
 
         try
@@ -448,6 +452,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                         catch (Exception ex)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
+                            FinishAttribution(null, "restore-launch-failed");
                             RecordActivation("failed-both", attempt, failedActivationBuild!, currentBuild,
                                 ConductorActivationRevertReason.SuccessorExited,
                                 $"restored-build-launch-failed {ex.GetType().Name}:{ex.Message}", silenceWindow);
@@ -462,6 +467,9 @@ internal sealed partial class ConductorContinuitySupervisor(
                             () => Volatile.Read(ref liveProcessId), outputDirectory, restoreCts,
                             activationTickGapTimeout, checkAdmissionHealth: false, cancellationToken)
                             .ConfigureAwait(false);
+                        FinishAttribution(activationMonitor.Timings(first: true),
+                            restore.Adopted ? null : restore.Reason?.ToString() ?? "restore-stopped");
+                        if (_attributionTarget is not null) blockedActivationCommit = null;
                         if (!restore.Adopted && !restore.DeliberateStop)
                         {
                             if (!restore.TerminationConfirmed)
@@ -605,7 +613,10 @@ internal sealed partial class ConductorContinuitySupervisor(
                             restoring = true;
                             candidateBuild.Lease?.Dispose();
                             RecordActivation("reverted", attempt, candidateBuild, currentBuild,
-                                activation.Reason, activation.Detail, silenceWindow, dump: activation.Dump);
+                                activation.Reason, activation.Detail, silenceWindow, dump: activation.Dump,
+                                stalled: activationMonitor.Timings() ??
+                                    (candidateBuild.StagedBuildId == currentBuild.StagedBuildId &&
+                                     candidateBuild.CommitSha == currentBuild.CommitSha ? priorTimings : null));
                             TryDeleteArtifact(artifactPath);
                             if (activation.ProcessResult is { } terminated) ConductorGenerationTerminationRecorder.Record(eventStore, _timeProvider, terminated, "activation-reverted", activation.Reason.ToString(), candidateBuild.CommitSha);
                             continue;
@@ -776,11 +787,20 @@ internal sealed partial class ConductorContinuitySupervisor(
                     TryDeleteArtifact(relaunchLaunchPath);
             }
             cancellationToken.ThrowIfCancellationRequested();
+            if (activationMonitor.Timings() is { } completedTick)
+                priorTimings = completedTick;
             var artifact = ConductorContinuityExitArtifact.TryRead(artifactPath);
             TryDeleteArtifact(artifactPath);
 
             var observedZeroExit = result is { ExitCodeObserved: true, ExitCode: 0, ForcedStop: false };
             var observedCleanExit = observedZeroExit && result.TerminationConfirmed;
+            if (_attributionTarget is not null)
+            {
+                ReleaseAttributionDrain();
+                if (observedCleanExit && artifact is { StopReason: ConductorDrainSignal.DrainedReason } &&
+                    ConductorSupervisorStopDecision.Basis(stopFilePath, null) is null)
+                    artifact = artifact with { RestartRequested = true };
+            }
             var inheritedArtifactOnly = activeChild is not null &&
                 result is { ExitCodeObserved: false, TerminationConfirmed: true, ForcedStop: false } &&
                 artifact is not null;
@@ -800,9 +820,13 @@ internal sealed partial class ConductorContinuitySupervisor(
             {
                 if (stallFailure is not null)
                     TryAppendConductEvent($"SUPERVISOR_STALL_RESTART_HONORED attempt={attempt} pid={result.ProcessId} stall={stallFailure}");
+                var attributionTarget = _attributionTarget;
+                _attributionTarget = null;
+                if (attributionTarget is not null) blockedActivationCommit = null;
                 var followingHome = artifact.HomeBuildTarget is not null && homeBuildFollower is not null;
                 // Home refreshes are externally driven, not no-progress renewals.
-                renewalsWithoutProgress = followingHome || artifact.Done > 0 || artifact.LandedGoals > 0 ? 0 : renewalsWithoutProgress + 1;
+                renewalsWithoutProgress = followingHome || attributionTarget is not null ||
+                    artifact.Done > 0 || artifact.LandedGoals > 0 ? 0 : renewalsWithoutProgress + 1;
                 if (renewalsWithoutProgress > maxRenewalsWithoutProgress)
                 {
                     var reason = $"renewal-cap count={renewalsWithoutProgress} max={maxRenewalsWithoutProgress}";
@@ -957,6 +981,12 @@ internal sealed partial class ConductorContinuitySupervisor(
                         stdoutPath,
                         stderrPath);
                 }
+                if (attributionTarget is not null)
+                {
+                    TryAppendConductEvent(pendingSuccessor is null
+                        ? $"ACTIVATION_ATTRIBUTION_RELAUNCH_FAILED target={attributionTarget} reason=staging-unavailable"
+                        : $"ACTIVATION_ATTRIBUTION_RELAUNCH_STAGED requested={attributionTarget} target={pendingSuccessor.RepositoryHead}");
+                }
                 if (stagingFailed && handedOffRelaunch is not null)
                     carriedRelaunch = handedOffRelaunch.ScheduleRetry($"attempt={attempt} carried=true", TryAppendConductEvent,
                         commit => PendingSelfRelaunchState.WriteGivenUp(artifactPath, commit));
@@ -1005,8 +1035,13 @@ internal sealed partial class ConductorContinuitySupervisor(
         }
         finally
         {
-            pendingSuccessor?.RunDirectoryLease?.Dispose();
-            currentBuild.Lease?.Dispose();
+            try { FinishAttribution(null, "supervision-ended"); }
+            finally
+            {
+                ReleaseAttributionDrain();
+                pendingSuccessor?.RunDirectoryLease?.Dispose();
+                currentBuild.Lease?.Dispose();
+            }
         }
     }
 

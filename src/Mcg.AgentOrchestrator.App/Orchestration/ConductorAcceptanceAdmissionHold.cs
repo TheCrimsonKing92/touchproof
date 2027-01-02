@@ -13,6 +13,9 @@ internal sealed class ConductorAcceptanceAdmissionHold
     private readonly int _tick;
     private readonly FleetRestartAdmissionHold? _initialFleetHold;
     private readonly MainFixAdmissionHold? _mainFix;
+    private readonly bool _attributionHeld;
+    private const string AttributionReason = "Activation timing comparison is pending.";
+    private const string AttributionCode = "activation-attribution-pending";
     private bool _fleetHeld;
     private bool _fleetLineEmitted;
     private bool _fleetReadFailureEmitted;
@@ -32,6 +35,9 @@ internal sealed class ConductorAcceptanceAdmissionHold
         // Only a hold seen BEFORE admission may be acknowledged in this tick.
         // A later arrival waits for the next tick, covering check-to-launch races.
         _initialFleetHold = ReadFleetHold();
+        _attributionHeld = File.Exists(ActivationAttributionStore.HoldPath(directory));
+        if (_attributionHeld)
+            _append($"ADMISSION tick={tick} result=held reason={AttributionCode}");
     }
 
     internal static ConductorAcceptanceAdmissionHold ForTick(string directory, Func<DateTimeOffset> now,
@@ -45,20 +51,22 @@ internal sealed class ConductorAcceptanceAdmissionHold
             _selfRelaunchLineEmitted = true;
             _append(ConductorSelfRelaunchAdmissionHold.Format(_tick));
         }
-        return FleetHeld() || deferringStop || pendingSelfRelaunch || MainFixHeld;
+        return FleetHeld() || deferringStop || pendingSelfRelaunch || MainFixHeld || _attributionHeld;
     }
 
     internal bool SuppressDrainAdmission(bool deferringStop, bool withinDrainAdmissionWindow) =>
-        FleetHeld() || deferringStop || !withinDrainAdmissionWindow || MainFixHeld;
+        FleetHeld() || deferringStop || !withinDrainAdmissionWindow || MainFixHeld || _attributionHeld;
 
     internal ConductorAdvanceResult? HoldWalkAdmission(Goal goal, ConductorDriver driver, ConductorAutonomyPolicy policy)
     {
         if (goal.Status == GoalStatus.Verified && FleetHeld())
             return Hold(goal, policy, GoalLifecycleState.Verified, "fleet-restart-drain",
                 "Fleet restart is draining acceptance.");
-        if (!MainFixHeld) return null;
+        if (!MainFixHeld && !_attributionHeld) return null;
 
         var state = GoalLifecycle.ResolveState(goal, driver.GetFacts(goal));
+        if (_attributionHeld && state is GoalLifecycleState.Verified or GoalLifecycleState.Verifying)
+            return Hold(goal, policy, state, AttributionCode, AttributionReason);
         return state is GoalLifecycleState.Verified or GoalLifecycleState.Verifying
             ? Hold(goal, policy, state, MainFixAdmissionHold.ReasonCode, MainFixAdmissionHold.HoldReason)
             : null;
@@ -67,12 +75,14 @@ internal sealed class ConductorAcceptanceAdmissionHold
     internal static ConductorAdvanceResult? HoldRetry(ConductorAcceptanceAdmissionHold? admissionHold,
         bool relaunchHeld, AgentOrchestratorKernel kernel, Goal goal, ConductorAutonomyPolicy policy)
     {
-        if (!relaunchHeld && admissionHold?.MainFixHeld != true) return null;
+        var pending = admissionHold?._attributionHeld == true;
+        if (!relaunchHeld && admissionHold?.MainFixHeld != true && !pending) return null;
 
-        var reason = relaunchHeld
+        var reason = pending ? AttributionReason : relaunchHeld
             ? "Acceptance retry deferred to relaunch successor."
             : MainFixAdmissionHold.HoldReason;
-        var reasonCode = relaunchHeld ? ConductorSelfRelaunchAdmissionHold.Reason : MainFixAdmissionHold.ReasonCode;
+        var reasonCode = pending ? AttributionCode :
+            relaunchHeld ? ConductorSelfRelaunchAdmissionHold.Reason : MainFixAdmissionHold.ReasonCode;
         if (goal.Status == GoalStatus.AcceptanceFailed)
             kernel.RestoreVerifiedForClassifiedAcceptanceFailure(goal.Id, reason);
         return Hold(goal, policy, GoalLifecycleState.Verified, reasonCode, reason);

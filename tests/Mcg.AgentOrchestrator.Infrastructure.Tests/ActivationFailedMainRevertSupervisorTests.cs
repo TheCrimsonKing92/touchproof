@@ -181,6 +181,184 @@ public sealed class ActivationFailedMainRevertSupervisorTests
             Assert.Single(repo.Lines, line => line.StartsWith("ACTIVATION_MAIN_REVERT", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData("deadline")]
+    [InlineData("exit")]
+    [InlineData("short")]
+    [InlineData("repeat")]
+    [InlineData("drain")]
+    [InlineData("early-drain")]
+    public async Task TickStallOrdersDecisionBeforeCompensationOrRelaunch(string scenario)
+    {
+        using var repo = new Repository();
+        using var priorLease = new MemoryStream();
+        using var candidateLease = new MemoryStream();
+        using var repeatLease = new MemoryStream();
+        var builds = new Queue<ConductorPreparedSuccessor>([
+            Build(repo, "retained", repo.FirstParent, priorLease),
+            Build(repo, "candidate", repo.Merge, candidateLease),
+            Build(repo, "repeat", repo.Merge, repeatLease)]);
+        var clock = new RecordingTimeProvider();
+        var host = new StallHost(repo, scenario);
+        var supervisor = new ConductorContinuitySupervisor(host, repo.Events, timeProvider: clock,
+            inspectStores: () => [new("fixture-store", "fixture.db", 1, 1)],
+            stageSuccessor: _ => builds.Dequeue(), activationHealthyTicks: 3,
+            activationStallTimeout: TimeSpan.FromMinutes(10), tickStallBudget: TimeSpan.FromHours(1),
+            tickStallDelay: (_, token) => Task.Delay(Timeout.Infinite, token),
+            activationDelay: (duration, token) =>
+            {
+                if (host.WaitingForDrain)
+                    return Task.Delay(Timeout.Infinite, token);
+                clock.Advance(duration);
+                return Task.CompletedTask;
+            },
+            verifyRunClosure: (folder, _, _) => new(true, folder, 0, 0, "none", "fixture"),
+            raiseActivationAttention: body => repo.Lines.Add("attention " + body),
+            appendConductEvent: (_, _, line) =>
+            {
+                repo.Lines.Add(line);
+                if (line.StartsWith("ACTIVATION_ATTRIBUTION_RELAUNCH_", StringComparison.Ordinal))
+                    host.Relaunch.TrySetResult();
+            })
+        {
+            ActivationRevertWorkspaceFactory = () => repo.Workspace,
+            AttributionAdmissionChanged = held => repo.Lines.Add(held ? "engaged" : "released"),
+            RequestAttributionRelaunch = host.UsesDrain ? null : target => repo.Lines.Add("request " + target),
+            RevertFailedActivation = (_, _, failed) =>
+            {
+                repo.Lines.Add("compensate " + failed);
+                return new(ActivationFailedMainRevert.Outcome.Held, Reason: "fixture");
+            }
+        };
+
+        var exit = await supervisor.RunAsync(["conduct", "--loop"], repo.Root,
+            Path.Combine(repo.Sandbox, "supervision"), "default", "default")
+            .WaitAsync(TestContext.Current.CancellationToken);
+        var decision = Assert.Single(repo.Events.Entries, e => e.Operation == "activation-attribution");
+        var attention = repo.Lines.FindIndex(line => line.StartsWith("attention ", StringComparison.Ordinal));
+        var revert = repo.Lines.IndexOf("compensate " + repo.Merge);
+        var release = repo.Lines.IndexOf("released");
+        var recorded = repo.Lines.IndexOf(decision.Detail);
+        Assert.True(host.HeldAtRestore);
+        Assert.True(repo.Lines.IndexOf("engaged") >= 0 && repo.Lines.IndexOf("engaged") < recorded);
+        Assert.True(recorded < release);
+        Assert.Single(repo.Lines, line => line == "engaged");
+        Assert.Single(repo.Lines, line => line == "compensate " + repo.Merge);
+        Assert.Contains("elapsed_ms=700000", decision.Detail, StringComparison.Ordinal);
+        Assert.False(File.Exists(ActivationAttributionStore.HoldPath(repo.Workspace.OrchestratorDirectory)));
+        if (scenario == "repeat" || host.UsesDrain)
+        {
+            Assert.Equal("state-driven", decision.Status);
+            var evidence = repo.Lines[attention]["attention ".Length..];
+            Assert.EndsWith(evidence, decision.Detail, StringComparison.Ordinal);
+            Assert.Contains("dominant=per-goal-walk", evidence, StringComparison.Ordinal);
+            Assert.Contains("goals=12345678,abcdef01", evidence, StringComparison.Ordinal);
+            Assert.Contains("elapsed_ms=700000", evidence, StringComparison.Ordinal);
+            Assert.Contains("elapsed_ms=594853", evidence, StringComparison.Ordinal);
+            Assert.False(File.Exists(ConductorDrainSignal.PathFor(repo.Workspace.ConductorStopFilePath)));
+            var request = host.UsesDrain
+                ? Assert.Single(repo.Lines, line => line.StartsWith("ACTIVATION_ATTRIBUTION_RELAUNCH_SCHEDULED ", StringComparison.Ordinal))
+                : Assert.Single(repo.Lines, line => line.StartsWith("request ", StringComparison.Ordinal));
+            if (scenario == "repeat") Assert.Equal("request " + repo.Merge, request);
+            Assert.True(recorded < attention && attention < release && release < repo.Lines.IndexOf(request));
+            Assert.Contains(repo.Lines, line => line.StartsWith("ACTIVATION_ATTRIBUTION_RELAUNCH_SCHEDULED ",
+                StringComparison.Ordinal) && line.Contains(repo.Merge, StringComparison.Ordinal));
+            Assert.Equal(2, repo.Events.Entries.Count(e => e.Operation == "activation" && e.Status == "reverted"));
+            Assert.True(revert > repo.Lines.IndexOf(request) && host.CompensatedBeforeSecondRestore);
+            Assert.Equal(0, exit);
+        }
+        else
+        {
+            Assert.Equal("candidate-driven", decision.Status);
+            Assert.True(recorded < revert && revert < release);
+            if (scenario == "short")
+            {
+                Assert.Contains("elapsed_ms=300", decision.Detail, StringComparison.Ordinal);
+                Assert.Equal(0, exit);
+            }
+            else
+            {
+                Assert.Contains("restored=unavailable", decision.Detail, StringComparison.Ordinal);
+                Assert.True(release < attention);
+                Assert.Contains("Failed restoration", repo.Lines[attention], StringComparison.Ordinal);
+                Assert.Contains(repo.Events.Entries, e => e.Operation == "activation" && e.Status == "failed-both");
+                Assert.Equal(1, exit);
+            }
+        }
+    }
+
+    private sealed class StallHost(Repository repo, string scenario) : IConductorSupervisorProcessHost
+    {
+        internal TaskCompletionSource Relaunch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _launch;
+        internal bool UsesDrain => scenario is "drain" or "early-drain";
+        internal bool WaitingForDrain => UsesDrain && _launch == 4 && Relaunch.Task.IsCompleted;
+        internal bool HeldAtRestore { get; private set; }
+        internal bool CompensatedBeforeSecondRestore { get; private set; }
+
+        public async Task<ConductorSupervisorProcessResult> RunAsync(
+            ConductorSupervisorProcessRequest request, CancellationToken cancellationToken)
+        {
+            var launch = _launch++;
+            var drained = launch == 3 && UsesDrain;
+            var ticks = drained && scenario == "early-drain" ? 1 : 3;
+            if (launch == 3)
+            {
+                Assert.DoesNotContain(request.Arguments, argument =>
+                    argument.StartsWith("--max-duration", StringComparison.OrdinalIgnoreCase));
+                var hold = new ConductorAcceptanceAdmissionHold(repo.Workspace.OrchestratorDirectory,
+                    () => DateTimeOffset.UnixEpoch, repo.Lines.Add, () => 0, 1);
+                HeldAtRestore = hold.Suppress(false, false) && hold.SuppressDrainAdmission(false, true) &&
+                    repo.Lines.Exists(line => line.StartsWith("ACTIVATION_REVERTED ", StringComparison.Ordinal)) &&
+                    !repo.Lines.Contains("compensate " + repo.Merge);
+            }
+            if (launch == 5) CompensatedBeforeSecondRestore = repo.Lines.Contains("compensate " + repo.Merge);
+            if (launch > 0)
+            {
+                var emit = request.OnStandardOutputLine!;
+                emit("LOOP_READY lock=acquired");
+                emit("LOOP_START tick=0");
+                if (launch == 3 && scenario == "exit") return new(3, 103);
+                if (launch is 2 or 4 || (launch == 3 && scenario == "deadline"))
+                {
+                    if (launch != 3) Tick(1, 700000);
+                    var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    using var registration = cancellationToken.Register(() => stopped.TrySetResult());
+                    await stopped.Task;
+                    return new(-1, 100 + launch);
+                }
+                Tick(1, scenario == "short" ? 300 : 594853);
+                if (ticks == 3)
+                {
+                    Tick(2, 50);
+                    Tick(3, 60);
+                }
+
+                void Tick(int tick, int walk)
+                {
+                    emit($"PHASE_TIMING tick={tick} phase=sweep elapsed_ms=100");
+                    emit($"PHASE_TIMING tick={tick} phase=per-goal-walk elapsed_ms={walk} goals=2 slowest=abcdef01:50ms:held walk_steps=walk-policy:2:50:1");
+                    emit("GOAL goal=12345678 result=held");
+                    emit("GOAL goal=abcdef01 result=held");
+                    emit($"TICK_END tick={tick} advanced=0 held=2 escalated=0 done=0 ts=2027-01-01T00:00:00Z");
+                    emit($"TICK_END tick={tick} activation=true ts=2027-01-01T00:00:01Z");
+                }
+            }
+            if (drained)
+            {
+                await Relaunch.Task.WaitAsync(cancellationToken);
+                var path = ConductorDrainSignal.PathFor(repo.Workspace.ConductorStopFilePath);
+                var signal = new ConductorDrainSignal(path, TimeProvider.System, ignoreInitial: false);
+                Assert.True(signal.Observe());
+            }
+            var restart = launch < 2 || (launch == 3 && scenario == "repeat");
+            ConductorContinuityExitArtifact.Write(request.ExitArtifactPath,
+                new(drained ? ConductorDrainSignal.DrainedReason : restart ? "max-duration" : "stop-file",
+                    ticks, 1, RestartRequested: restart));
+            return new(0, 100 + launch);
+        }
+    }
+
     private static async Task RunFailedSuccessor(
         Repository repo,
         Func<string, string, string, ActivationFailedMainRevert.Result>? revert = null,
