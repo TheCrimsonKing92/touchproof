@@ -174,10 +174,17 @@ internal sealed class LaunchLockAttribution
     internal void Record(LaunchLockEntryPoint entry, long createTicks, LaunchLockSite site)
         => RecordCore(entry, createTicks, 0, capture: false, site);
 
+    private long noProvider;
+    internal long NoProviderLaunches => Interlocked.Read(ref noProvider);
+
     private void RecordCore(LaunchLockEntryPoint entry, long createTicks, long waitTicks, bool capture, LaunchLockSite? site = null)
     {
         var currentProvider = Volatile.Read(ref provider);
-        if (currentProvider is null) return;
+        if (currentProvider is null)
+        {
+            Interlocked.Increment(ref noProvider);
+            return;
+        }
         string? key;
         try { key = currentProvider(); }
         catch { return; } // Diagnostics must never prevent a process launch.
@@ -246,6 +253,7 @@ internal sealed class LaunchLockAttribution
 
 internal static class LaunchLockTelemetry
 {
+    internal const string UnattributedMarker = "LAUNCH_LOCK_UNATTRIBUTED";
     internal const string ScannerDeclineMarker = "LAUNCH_LOCK_SCANNER_DECLINE";
     private static readonly AsyncLocal<Capture?> ActiveCapture = new();
     internal static LaunchLockCounters Process { get; } = new();
@@ -307,7 +315,8 @@ internal static class LaunchLockTelemetry
                 foreach (var line in FormatByClass([row], processId)) yield return line;
                 yield return LaunchLockImageCounters.Format(row.Key, images[row.Key], processId);
             }
-            foreach (var line in LaunchLockSiteFormatter.FormatBySite(classes, attribution.SiteSnapshot(), processId))
+            var sites = attribution.SiteSnapshot();
+            foreach (var line in LaunchLockSiteFormatter.FormatBySite(classes, sites, processId))
                 yield return line;
             foreach (var line in LaunchLockSiteFormatter.FormatByShape(classes, attribution.ShapeSnapshot(), processId))
                 yield return line;
@@ -317,10 +326,24 @@ internal static class LaunchLockTelemetry
                 foreach (var line in LaunchLockClassCpuLedger.Live.FormatCpuByClass(processId)) yield return line;
                 foreach (var line in LaunchLockClassMemoryLedger.Live.FormatMemoryByClass(processId)) yield return line;
                 yield return GitAncestryMemo.FormatSummary(processId);
+                yield return FormatUnattributed(attribution, classes, sites, processId);
             }
             foreach (var line in attribution.FormatScannerDeclines(processId))
                 yield return line;
         }
+    }
+
+    internal static string FormatUnattributed(LaunchLockAttribution attribution,
+        IReadOnlyList<LaunchLockClassSnapshot> classes, IReadOnlyList<LaunchLockSiteSnapshot> sites, int processId)
+    {
+        var reported = ReportedClasses(classes).ToArray();
+        var beyondClasses = classes.Sum(row => row.Launches) - reported.Sum(row => row.Launches);
+        var byClass = sites.ToLookup(row => row.Key, StringComparer.Ordinal);
+        // Ties at the site formatter's cutoff have equal counts regardless of site order.
+        var beyondSites = reported.Sum(row => byClass[row.Key].OrderByDescending(site => site.Launches)
+            .Skip(10).Sum(site => site.Launches));
+        return FormattableString.Invariant(
+            $"{UnattributedMarker} pid={processId} no_provider={attribution.NoProviderLaunches} beyond_top_classes={beyondClasses} beyond_top_sites={beyondSites}");
     }
 
     internal static IEnumerable<LaunchLockClassSnapshot> ReportedClasses(IReadOnlyList<LaunchLockClassSnapshot> snapshots) =>
