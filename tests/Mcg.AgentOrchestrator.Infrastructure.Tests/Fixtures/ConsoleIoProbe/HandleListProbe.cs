@@ -17,13 +17,19 @@ internal static class HandleListProbe
                     if (!release.WaitOne(TimeSpan.FromMinutes(10))) throw new TimeoutException("Handle probe release was not signaled.");
                 return 0;
             case "streams":
+            {
                 // Interleaving exceeds both anonymous-pipe buffers; sequential drains deadlock.
+                using var output = Console.OpenStandardOutput();
+                using var error = Console.OpenStandardError();
+                var outputLine = Encoding.UTF8.GetBytes(new string('o', 1024) + "é\n");
+                var errorLine = Encoding.UTF8.GetBytes(new string('e', 1024) + "λ\n");
                 for (var i = 0; i < 1024; i++)
                 {
-                    Console.Out.Write(new string('o', 1024) + "é\n");
-                    Console.Error.Write(new string('e', 1024) + "λ\n");
+                    output.Write(outputLine);
+                    error.Write(errorLine);
                 }
                 return 0;
+            }
             case "exit": Console.Error.Write("probe-error"); return 3;
             case "echo": Console.Write(JsonSerializer.Serialize(args[1..])); return 0;
             case "tree":

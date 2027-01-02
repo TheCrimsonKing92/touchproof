@@ -38,13 +38,10 @@ internal static class OwnerConsoleEpicDialogRenderer
         };
         scroll = Math.Clamp(scroll, 0, Math.Max(0, lines.Count - 1));
         var changed = source.Apply(body, lines);
-        var row = showingDetail ? scroll : epicModel?.Epics.Take(selectedIndex)
-            .Sum(epic => 2 + OwnerConsoleEpicFormatter.Wrap(OwnerConsoleEpicFormatter.Summary(epic), width).Count() +
-                (epic.Plan is null ? 0 : OwnerConsoleEpicFormatter.Wrap(epic.Outcome.Render(), width).Count())) ?? 0;
-        if (!showingDetail && epicModel is { } model && OwnerConsoleEpicFormatter.HasNoActivity(model))
-            row += OwnerConsoleEpicFormatter.Wrap(OwnerConsoleEpicFormatter.NoActivityLine(timeWindow), width).Count();
         if (changed || select)
         {
+            var row = showingDetail ? scroll : fieldRows
+                .FirstOrDefault(entry => entry.Value.Identity == selectedEpicId).Key;
             var selected = lines.Count == 0 ? (int?)null : Math.Clamp(row, 0, lines.Count - 1);
             if (changed || body.SelectedItem != selected) body.SelectedItem = selected;
             // Scrolling can raise ViewportChanged; suppress reentrant formatting here.
